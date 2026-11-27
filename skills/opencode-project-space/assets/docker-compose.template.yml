@@ -1,0 +1,25 @@
+name: opencode-{{PROJECT}}
+
+services:
+  opencode-{{PROJECT}}:
+    image: {{IMAGE}}
+    container_name: {{CONTAINER}}
+    network_mode: host
+    working_dir: /root/workspace{{RESOURCES}}
+    environment:
+      TZ: Asia/Shanghai
+      # 统一约定：opencode serve 的 Basic 认证口令（用户名固定 opencode）
+      OPENCODE_PASSWORD: opencode
+      OPENCODE_SERVER_PASSWORD: opencode
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - {{HOST_DIR}}:/root/workspace
+      - /root/.config/opencode:/root/.config/opencode
+      - /root/.config/LOGON_API_KEY.json:/root/.config/LOGON_API_KEY.json:ro
+      - ./{{PROJECT}}/AGENTS.md:/root/.config/opencode/AGENTS.md
+      - /root/.ssh:/root/.ssh
+      - /root/.agents:/root/.agents
+      - /root/.claude:/root/.claude
+    command: opencode serve --hostname 0.0.0.0 --port {{PORT}}
+    restart: unless-stopped

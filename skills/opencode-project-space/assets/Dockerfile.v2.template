@@ -1,0 +1,15 @@
+FROM node:24-alpine
+
+# 安装 opencode CLI 及 git / ssh 客户端（用于代码拉取与内网 GitLab 认证）
+ARG OPENCODE_VERSION=2.3.2
+ARG NPM_REGISTRY=http://npm.xiaopeng.local:7001/
+RUN apk add --no-cache git openssh-client curl python3 py3-pip bash \
+    && npm config set registry ${NPM_REGISTRY} \
+    && npm install -g @opencode/cli@${OPENCODE_VERSION} \
+    && opencode --version
+
+WORKDIR /workspace
+
+EXPOSE 4097
+
+CMD ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4097"]
