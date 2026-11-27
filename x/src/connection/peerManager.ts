@@ -1,0 +1,318 @@
+import WebSocket from 'ws';
+import type { IncomingMessage } from 'node:http';
+import type { Identity, PeerConfig } from '../config/config';
+import { createLogger, type Logger } from '../logger';
+import { parseEnvelope } from '../protocol/envelope';
+import type { CapabilityEntry, Envelope, MessageType, PayloadByType } from '../protocol/types';
+import { PeerLink, type SendMeta, type SocketLike } from './peerLink';
+import type { NonceStore } from './nonceStore';
+
+export interface PeerManagerOptions {
+  nodeId: string;
+  identity: Identity;
+  peers: PeerConfig[];
+  nonceStore: NonceStore;
+  heartbeatMs?: number;
+  logger?: Logger;
+  localCapabilities: () => CapabilityEntry[];
+  onMessage: (envelope: Envelope, link: PeerLink) => void | Promise<void>;
+  onPeerActive?: (peerId: string, link: PeerLink) => void;
+  onPeerClosed?: (peerId: string) => void;
+  reconnectBaseMs?: number;
+  reconnectMaxMs?: number;
+  maxHop?: number;
+  dialTimeoutMs?: number;
+}
+
+interface DialState {
+  timer?: NodeJS.Timeout;
+  attempts: number;
+  stopped: boolean;
+}
+
+export class PeerManager {
+  private readonly peers = new Map<string, PeerConfig>();
+  private readonly links = new Map<string, PeerLink>();
+  private readonly dials = new Map<string, DialState>();
+  private readonly logger: Logger;
+  private readonly options: PeerManagerOptions;
+  private stopped = false;
+
+  constructor(options: PeerManagerOptions) {
+    this.options = options;
+    this.logger = (options.logger ?? createLogger()).child({ component: 'peerManager' });
+    for (const peer of options.peers) {
+      if (peer.enabled) {
+        this.peers.set(peer.id, peer);
+      }
+    }
+  }
+
+  start(): void {
+    this.stopped = false;
+    for (const peer of this.peers.values()) {
+      if (this.shouldDial(peer)) {
+        this.scheduleDial(peer, 0);
+      }
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    for (const state of this.dials.values()) {
+      state.stopped = true;
+      if (state.timer) {
+        clearTimeout(state.timer);
+      }
+    }
+    this.dials.clear();
+    for (const link of [...this.links.values()]) {
+      link.close('manager stopped');
+    }
+    this.links.clear();
+  }
+
+  getPeerIds(): string[] {
+    return [...this.peers.keys()];
+  }
+
+  getActivePeerIds(): string[] {
+    return [...this.links.values()].filter((l) => l.isActive).map((l) => l.peerId);
+  }
+
+  getLink(peerId: string): PeerLink | undefined {
+    return this.links.get(peerId);
+  }
+
+  isActive(peerId: string): boolean {
+    return this.links.get(peerId)?.isActive ?? false;
+  }
+
+  sendTo<T extends MessageType>(peerId: string, type: T, payload: PayloadByType[T], meta: SendMeta = {}): void {
+    const link = this.links.get(peerId);
+    if (!link || !link.isActive) {
+      throw new Error(`peer ${peerId} is not connected`);
+    }
+    link.send(type, payload, meta);
+  }
+
+  broadcastCapabilities(): void {
+    const entries = this.options.localCapabilities();
+    for (const link of this.links.values()) {
+      if (!link.isActive) {
+        continue;
+      }
+      try {
+        link.send('capability.update', { version: Date.now(), entries });
+      } catch (error) {
+        this.logger.warn('failed to push capabilities', { peerId: link.peerId, error: (error as Error).message });
+      }
+    }
+  }
+
+  /** Accept an upgraded WebSocket. The first frame must be hello from a known peer. */
+  accept(socket: WebSocket, request?: IncomingMessage): void {
+    const remote = request?.socket?.remoteAddress ?? 'unknown';
+    let settled = false;
+    const timeout = setTimeout(() => finish(new Error('inbound handshake timeout')), 10000);
+    timeout.unref?.();
+
+    const cleanup = () => {
+      settled = true;
+      clearTimeout(timeout);
+      socket.removeListener('message', onMessage);
+      socket.removeListener('close', onClose);
+      socket.removeListener('error', onError);
+    };
+
+    const finish = (error?: Error) => {
+      if (settled) {
+        return;
+      }
+      cleanup();
+      if (error) {
+        this.logger.warn('inbound peer rejected', { remote, error: error.message });
+        try {
+          socket.close(1008, error.message.slice(0, 100));
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const onClose = () => finish(new Error('closed before hello'));
+
+    const onError = (error: Error) => finish(error);
+
+    const onMessage = (data: WebSocket.RawData) => {
+      let envelope: Envelope;
+      try {
+        envelope = parseEnvelope(data as Buffer);
+      } catch (error) {
+        finish(error as Error);
+        return;
+      }
+      if (envelope.type !== 'hello') {
+        finish(new Error('first frame must be hello'));
+        return;
+      }
+      const peerId = (envelope.payload as { nodeId?: string }).nodeId ?? envelope.from;
+      const peer = this.peers.get(peerId);
+      if (!peer) {
+        finish(new Error(`unknown peer ${peerId}`));
+        return;
+      }
+      if (envelope.from !== peerId) {
+        finish(new Error('hello sender does not match nodeId'));
+        return;
+      }
+      cleanup();
+      const link = new PeerLink({
+        role: 'responder',
+        localId: this.options.nodeId,
+        peerId,
+        identity: this.options.identity,
+        peerPublicKey: peer.publicKey,
+        socket: socket as unknown as SocketLike,
+        nonceStore: this.options.nonceStore,
+        heartbeatMs: this.options.heartbeatMs,
+        logger: this.logger,
+      });
+      this.attach(link, false);
+      link.start();
+      link.feed(envelope);
+    };
+
+    socket.on('message', onMessage);
+    socket.on('close', onClose);
+    socket.on('error', onError);
+  }
+
+  private shouldDial(peer: PeerConfig): boolean {
+    if (peer.direction === 'inbound') {
+      return false;
+    }
+    if (peer.direction === 'outbound') {
+      return true;
+    }
+    // 'both': deterministic tie-break so only one side dials.
+    return this.options.nodeId < peer.id;
+  }
+
+  private scheduleDial(peer: PeerConfig, delayMs: number): void {
+    if (this.stopped) {
+      return;
+    }
+    const state = this.dials.get(peer.id) ?? { attempts: 0, stopped: false };
+    state.stopped = false;
+    this.dials.set(peer.id, state);
+    state.timer = setTimeout(() => this.dial(peer), delayMs);
+    state.timer.unref?.();
+  }
+
+  private dial(peer: PeerConfig): void {
+    if (this.stopped) {
+      return;
+    }
+    const state = this.dials.get(peer.id);
+    const socket = new WebSocket(peer.url, { perMessageDeflate: false, handshakeTimeout: this.options.dialTimeoutMs ?? 10000 });
+    let opened = false;
+
+    socket.on('open', () => {
+      opened = true;
+      const link = new PeerLink({
+        role: 'initiator',
+        localId: this.options.nodeId,
+        peerId: peer.id,
+        identity: this.options.identity,
+        peerPublicKey: peer.publicKey,
+        socket: socket as unknown as SocketLike,
+        nonceStore: this.options.nonceStore,
+        heartbeatMs: this.options.heartbeatMs,
+        logger: this.logger,
+      });
+      this.attach(link, true);
+      link.start();
+    });
+
+    socket.on('error', (error) => {
+      if (!opened) {
+        this.logger.warn('dial failed', { peerId: peer.id, error: error.message });
+      }
+    });
+
+    socket.on('close', () => {
+      if (!opened) {
+        this.backoff(peer);
+      }
+    });
+  }
+
+  private backoff(peer: PeerConfig): void {
+    if (this.stopped) {
+      return;
+    }
+    const state = this.dials.get(peer.id) ?? { attempts: 0, stopped: false };
+    state.attempts += 1;
+    const base = this.options.reconnectBaseMs ?? 1000;
+    const max = this.options.reconnectMaxMs ?? 30000;
+    const raw = Math.min(max, base * 2 ** Math.max(0, state.attempts - 1));
+    const jitter = 0.5 + Math.random() * 0.5;
+    const delay = Math.round(raw * jitter);
+    this.dials.set(peer.id, state);
+    this.logger.info('scheduling reconnect', { peerId: peer.id, delayMs: delay, attempt: state.attempts });
+    this.scheduleDial(peer, delay);
+  }
+
+  private attach(link: PeerLink, outbound: boolean): void {
+    link.on('active', () => {
+      const existing = this.links.get(link.peerId);
+      if (existing && existing !== link && existing.isActive) {
+        this.logger.warn('duplicate link rejected', { peerId: link.peerId });
+        link.close('duplicate link');
+        return;
+      }
+      this.links.set(link.peerId, link);
+      const state = this.dials.get(link.peerId);
+      if (state) {
+        state.attempts = 0;
+      }
+      this.logger.info('peer connected', { peerId: link.peerId });
+      try {
+        link.send('capability.update', { version: Date.now(), entries: this.options.localCapabilities() });
+      } catch {
+        // ignore
+      }
+      this.options.onPeerActive?.(link.peerId, link);
+    });
+
+    link.on('message', (envelope: Envelope) => {
+      Promise.resolve(this.options.onMessage(envelope, link)).catch((error) => {
+        this.logger.error('message handler failed', {
+          peerId: link.peerId,
+          type: envelope.type,
+          error: (error as Error).message,
+        });
+      });
+    });
+
+    link.on('linkError', (error: Error) => {
+      this.logger.warn('peer link error', { peerId: link.peerId, error: error.message });
+    });
+
+    link.on('closed', () => {
+      const current = this.links.get(link.peerId);
+      if (current === link) {
+        this.links.delete(link.peerId);
+        this.options.onPeerClosed?.(link.peerId);
+      }
+      if (outbound) {
+        const peer = this.peers.get(link.peerId);
+        if (peer) {
+          this.backoff(peer);
+        }
+      }
+    });
+  }
+}
+

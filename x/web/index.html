@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>X · Agent 协作节点</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">X</span>
+    <div>
+      <div class="title">Agent 协作节点</div>
+      <div class="sub" id="nodeInfo">未连接</div>
+    </div>
+  </div>
+  <div class="token-box">
+    <input id="token" type="password" placeholder="访问 Token" autocomplete="off">
+    <button id="connectBtn" class="primary">连接</button>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <button id="newSession" class="primary wide">＋ 新建会话</button>
+    <div class="section-label">会话</div>
+    <div id="sessionList" class="session-list"></div>
+    <div class="section-label">Agent / Peer</div>
+    <div id="capabilities" class="capability-list"></div>
+  </aside>
+
+  <main class="chat">
+    <div class="chat-head">
+      <div>
+        <div class="chat-title" id="chatTitle">未选择会话</div>
+        <div class="chat-sub" id="chatStatus"></div>
+      </div>
+      <div class="actions">
+        <input id="target" class="target-input" placeholder="target: local:oc-1 / peer:x-b">
+        <button id="cancelBtn" class="ghost">取消</button>
+      </div>
+    </div>
+    <div id="routeCard" class="route-card hidden"></div>
+    <div id="approval" class="approval hidden"></div>
+    <div id="messages" class="messages">
+      <div class="empty">连接后新建会话开始</div>
+    </div>
+    <form id="composer" class="composer">
+      <textarea id="input" rows="2" placeholder="输入任务，Enter 发送，Shift+Enter 换行"></textarea>
+      <button class="primary" type="submit">发送</button>
+    </form>
+  </main>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>

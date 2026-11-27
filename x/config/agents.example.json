@@ -1,0 +1,21 @@
+{
+  "instances": [
+    {
+      "id": "oc-1",
+      "baseUrl": "http://127.0.0.1:4097",
+      "workdir": "/workspace/a",
+      "tags": ["default", "java"],
+      "model": "default",
+      "maxConcurrency": 2,
+      "enabled": true
+    },
+    {
+      "id": "oc-2",
+      "baseUrl": "http://127.0.0.1:4098",
+      "workdir": "/workspace/b",
+      "tags": ["frontend"],
+      "maxConcurrency": 1,
+      "enabled": true
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+services:
+  x:
+    build: .
+    ports:
+      - "8788:8788"
+    environment:
+      X_CONFIG_DIR: /app/config
+      X_WEB_DIR: /app/web
+    volumes:
+      - ./config:/app/config
+      - x-data:/app/data
+    depends_on:
+      - opencode-1
+      - opencode-2
+    restart: unless-stopped
+
+  opencode-1:
+    image: ${OPENCODE_IMAGE:-opencode/opencode:latest}
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4097"]
+    expose:
+      - "4097"
+    volumes:
+      - oc1-workspace:/workspace
+    restart: unless-stopped
+
+  opencode-2:
+    image: ${OPENCODE_IMAGE:-opencode/opencode:latest}
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4097"]
+    expose:
+      - "4097"
+    volumes:
+      - oc2-workspace:/workspace
+    restart: unless-stopped
+
+volumes:
+  x-data:
+  oc1-workspace:
+  oc2-workspace:

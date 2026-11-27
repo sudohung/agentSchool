@@ -1,0 +1,188 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { startFakeOpencode, type FakeOpencode } from './helpers/fakeOpencode';
+import { createTestNode, waitFor, sleep, type TestNode } from './helpers/testNode';
+import { generateIdentity } from '../src/connection/crypto';
+
+const cleanups: (() => Promise<void>)[] = [];
+afterAll(async () => {
+  for (const cleanup of cleanups.reverse()) {
+    await cleanup().catch(() => undefined);
+  }
+});
+
+async function waitForEventStream(fake: FakeOpencode): Promise<void> {
+  await waitFor(() => fake.eventClientCount() > 0, 5000, 'opencode event stream');
+}
+
+describe('local execution', () => {
+  it('streams a local agent reply through the session manager', async () => {
+    const fake = await startFakeOpencode({ chunks: ['Hello', ' local'], reasoning: ['thinking...'] });
+    cleanups.push(() => fake.close());
+    const node = await createTestNode({
+      nodeId: 'x-local',
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local-only'], maxConcurrency: 2 }],
+    });
+    cleanups.push(() => node.close());
+    await waitForEventStream(fake);
+
+    const session = node.sessions.createSession({ title: 'local', tags: ['local-only'] });
+    const events: string[] = [];
+    node.sessions.subscribe((event) => events.push(event.type));
+    const decision = await node.sessions.sendMessage(session.id, 'hello there', { tags: ['local-only'] });
+    expect(decision.kind).toBe('local');
+    const text = await node.sessions.waitForCompletion(session.id, 10000);
+    expect(text).toBe('Hello local');
+    expect(events).toContain('chunk');
+    expect(events).toContain('done');
+    expect(fake.prompts[0].text).toBe('hello there');
+    const messages = node.sessions.getMessages(session.id);
+    expect(messages.at(-1)).toMatchObject({ role: 'assistant', content: 'Hello local' });
+    expect(node.sessions.getSession(session.id)?.status).toBe('done');
+
+    await node.sessions.sendMessage(session.id, 'second turn');
+    expect(await node.sessions.waitForCompletion(session.id, 10000)).toBe('Hello local');
+    expect(fake.prompts).toHaveLength(2);
+    expect(fake.prompts[1].sessionId).toBe(fake.prompts[0].sessionId);
+  });
+
+  it('delivers permission events and records approvals', async () => {
+    const fake = await startFakeOpencode({ chunks: ['ok'], emitPermission: true, autoIdle: false });
+    cleanups.push(() => fake.close());
+    const node = await createTestNode({
+      nodeId: 'x-perm',
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local-only'], maxConcurrency: 1 }],
+    });
+    cleanups.push(() => node.close());
+    await waitForEventStream(fake);
+
+    const session = node.sessions.createSession({ title: 'perm' });
+    const permission = new Promise<{ permissionId: string }>((resolve) => {
+      node.sessions.subscribe((event) => {
+        if (event.type === 'permission' && event.sessionId === session.id) {
+          resolve(event.data as { permissionId: string });
+        }
+      });
+    });
+    await node.sessions.sendMessage(session.id, 'run', { tags: ['local-only'] });
+    const payload = await permission;
+    expect(payload.permissionId).toBe('perm-1');
+    await node.sessions.approve(session.id, payload.permissionId, 'once');
+    expect(fake.permissions.at(-1)).toMatchObject({ permissionId: 'perm-1', response: 'once' });
+  });
+});
+
+describe('federation', () => {
+  it('forwards a session from node A to node B and streams the reply back', async () => {
+    const fakeA = await startFakeOpencode({ chunks: ['local reply'] });
+    const fakeB = await startFakeOpencode({ chunks: ['Hello ', 'remote ', 'world'] });
+    cleanups.push(() => fakeA.close(), () => fakeB.close());
+
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+
+    const nodeB = await createTestNode({
+      nodeId: 'x-b',
+      identity: identityB,
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['remote-only'], maxConcurrency: 2 }],
+      peers: [
+        {
+          id: 'x-a',
+          url: 'ws://127.0.0.1:1/peer',
+          publicKey: identityA.publicKey,
+          direction: 'inbound',
+          enabled: true,
+        },
+      ],
+    });
+    cleanups.push(() => nodeB.close());
+
+    const nodeA = await createTestNode({
+      nodeId: 'x-a',
+      identity: identityA,
+      agents: [{ id: 'oc-a', baseUrl: fakeA.url, tags: ['local-only'], maxConcurrency: 2 }],
+      peers: [
+        {
+          id: 'x-b',
+          url: `ws://127.0.0.1:${nodeB.port}/peer`,
+          publicKey: identityB.publicKey,
+          direction: 'outbound',
+          enabled: true,
+        },
+      ],
+    });
+    cleanups.push(() => nodeA.close());
+
+    await waitForEventStream(fakeA);
+    await waitForEventStream(fakeB);
+    await waitFor(() => nodeA.peers.isActive('x-b'), 8000, 'A->B link');
+    await waitFor(
+      () => nodeA.registry.snapshot().some((entry) => entry.source === 'peer' && entry.tags.includes('remote-only')),
+      8000,
+      'B capabilities on A',
+    );
+
+    const session = nodeA.sessions.createSession({ title: 'remote task', tags: ['remote-only'] });
+    const chunks: string[] = [];
+    nodeA.sessions.subscribe((event) => {
+      if (event.type === 'chunk' && event.sessionId === session.id) {
+        chunks.push((event.data as { text: string }).text);
+      }
+    });
+
+    const decision = await nodeA.sessions.sendMessage(session.id, 'please do remote work', { tags: ['remote-only'] });
+    expect(decision.kind).toBe('peer');
+    expect(decision.peerId).toBe('x-b');
+
+    const text = await nodeA.sessions.waitForCompletion(session.id, 15000);
+    expect(text).toBe('Hello remote world');
+    expect(chunks.join('')).toBe('Hello remote world');
+    await fakeB.waitForPrompts(1);
+    expect(fakeB.prompts[0].text).toContain('please do remote work');
+    expect(fakeA.prompts).toHaveLength(0);
+    expect(nodeA.sessions.getSession(session.id)?.status).toBe('done');
+    const messages = nodeA.sessions.getMessages(session.id);
+    expect(messages.at(-1)).toMatchObject({ role: 'assistant', content: 'Hello remote world' });
+
+    await nodeA.sessions.sendMessage(session.id, 'second remote turn');
+    expect(await nodeA.sessions.waitForCompletion(session.id, 15000)).toBe('Hello remote world');
+    await fakeB.waitForPrompts(2);
+    expect(fakeB.prompts[1].sessionId).toBe(fakeB.prompts[0].sessionId);
+    expect(fakeA.prompts).toHaveLength(0);
+  }, 30000);
+
+  it('rejects a peer whose public key does not match the pinned fingerprint', async () => {
+    const fakeB = await startFakeOpencode({ chunks: ['x'] });
+    cleanups.push(() => fakeB.close());
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+    const wrongKey = generateIdentity(1024);
+
+    const nodeB = await createTestNode({
+      nodeId: 'x-b',
+      identity: identityB,
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['remote-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-a', url: 'ws://127.0.0.1:1/peer', publicKey: identityA.publicKey, direction: 'inbound', enabled: true }],
+    });
+    cleanups.push(() => nodeB.close());
+
+    const nodeA = await createTestNode({
+      nodeId: 'x-a',
+      identity: identityA,
+      agents: [{ id: 'oc-a', baseUrl: fakeB.url, tags: ['local-only'], maxConcurrency: 1 }],
+      peers: [
+        {
+          id: 'x-b',
+          url: `ws://127.0.0.1:${nodeB.port}/peer`,
+          publicKey: wrongKey.publicKey,
+          direction: 'outbound',
+          enabled: true,
+        },
+      ],
+    });
+    cleanups.push(() => nodeA.close());
+
+    await sleep(1200);
+    expect(nodeA.peers.isActive('x-b')).toBe(false);
+    expect(nodeB.peers.isActive('x-a')).toBe(false);
+  }, 20000);
+});

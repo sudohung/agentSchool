@@ -1,0 +1,394 @@
+const state = {
+  token: localStorage.getItem('x-token') || '',
+  ws: null,
+  currentSessionId: null,
+  sessions: [],
+  assistantEl: null,
+  assistantText: '',
+  permission: null,
+  reconnectTimer: null,
+  manualClose: false,
+};
+
+const $ = (id) => document.getElementById(id);
+const messagesEl = $('messages');
+const sessionListEl = $('sessionList');
+const toastEl = $('toast');
+
+function toast(text) {
+  toastEl.textContent = text;
+  toastEl.classList.remove('hidden');
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => toastEl.classList.add('hidden'), 2600);
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: {
+      'content-type': 'application/json',
+      ...(state.token ? { authorization: `Bearer ${state.token}` } : {}),
+      ...(options.headers || {}),
+    },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
+function wsUrl() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const token = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
+  return `${proto}//${location.host}/ws${token}`;
+}
+
+function connect() {
+  state.manualClose = false;
+  if (state.ws) {
+    try { state.ws.close(); } catch {}
+  }
+  const ws = new WebSocket(wsUrl());
+  state.ws = ws;
+  $('connectBtn').textContent = '连接中…';
+  ws.onopen = () => {
+    $('connectBtn').textContent = '已连接';
+    setChatSub('connected');
+    refreshSessions();
+  };
+  ws.onclose = () => {
+    $('connectBtn').textContent = '连接';
+    $('nodeInfo').textContent = '未连接';
+    if (!state.manualClose) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = setTimeout(connect, 3000);
+    }
+  };
+  ws.onerror = () => {};
+  ws.onmessage = (event) => {
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    handleMessage(message);
+  };
+}
+
+function send(payload) {
+  if (!state.ws || state.ws.readyState !== 1) {
+    toast('尚未连接');
+    return false;
+  }
+  state.ws.send(JSON.stringify(payload));
+  return true;
+}
+
+async function refreshSessions() {
+  try {
+    const data = await api('/api/sessions');
+    state.sessions = data.sessions || [];
+    renderSessions();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function renderSessions() {
+  sessionListEl.innerHTML = '';
+  if (state.sessions.length === 0) {
+    sessionListEl.innerHTML = '<div class="session-item"><div class="s-meta">暂无会话</div></div>';
+    return;
+  }
+  for (const session of state.sessions) {
+    const el = document.createElement('div');
+    el.className = `session-item${session.id === state.currentSessionId ? ' active' : ''}`;
+    el.innerHTML = `
+      <div class="s-title">${escapeHtml(session.title || session.id)}</div>
+      <div class="s-meta"><span>${escapeHtml(session.status)}</span><span>${session.peerId ? 'peer:' + escapeHtml(session.peerId) : 'local'}</span></div>`;
+    el.onclick = () => selectSession(session.id);
+    sessionListEl.appendChild(el);
+  }
+}
+
+function setChatSub(text) {
+  $('chatStatus').textContent = text || '';
+}
+
+async function selectSession(sessionId) {
+  state.currentSessionId = sessionId;
+  state.assistantEl = null;
+  state.assistantText = '';
+  state.permission = null;
+  $('approval').classList.add('hidden');
+  $('routeCard').classList.add('hidden');
+  renderSessions();
+  try {
+    const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}`);
+    $('chatTitle').textContent = data.session.title || sessionId;
+    setChatSub(`${data.session.status}${data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
+    messagesEl.innerHTML = '';
+    for (const message of data.messages || []) {
+      appendMessage(message.role === 'assistant' ? 'assistant' : 'user', message.content);
+    }
+    if (!data.messages || data.messages.length === 0) {
+      messagesEl.innerHTML = '<div class="empty">发第一条消息开始</div>';
+    }
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function clearEmpty() {
+  const empty = messagesEl.querySelector('.empty');
+  if (empty) empty.remove();
+}
+
+function appendMessage(role, text) {
+  clearEmpty();
+  const el = document.createElement('div');
+  el.className = `msg ${role}`;
+  if (role === 'assistant') {
+    el.innerHTML = '<div class="msg-meta">assistant</div>';
+    const body = document.createElement('div');
+    body.className = 'msg-body';
+    body.textContent = text;
+    el.appendChild(body);
+  } else {
+    el.textContent = text;
+  }
+  messagesEl.appendChild(el);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+  return el;
+}
+
+function ensureAssistant() {
+  if (state.assistantEl) return state.assistantEl;
+  clearEmpty();
+  const el = document.createElement('div');
+  el.className = 'msg assistant';
+  el.innerHTML = '<div class="msg-meta">assistant</div><div class="msg-body"></div>';
+  messagesEl.appendChild(el);
+  state.assistantEl = el;
+  state.assistantText = '';
+  return el;
+}
+
+function appendChunk(kind, text) {
+  const el = ensureAssistant();
+  if (kind === 'reasoning') {
+    let reasoning = el.querySelector('.reasoning:last-of-type');
+    if (!reasoning) {
+      reasoning = document.createElement('div');
+      reasoning.className = 'reasoning';
+      el.appendChild(reasoning);
+    }
+    reasoning.textContent += text;
+  } else {
+    const body = el.querySelector('.msg-body');
+    body.textContent += text;
+    state.assistantText += text;
+  }
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
+function appendTool(data) {
+  const el = ensureAssistant();
+  const chip = document.createElement('div');
+  chip.className = 'tool-chip';
+  chip.textContent = `🔧 ${data.name} · ${data.state}`;
+  el.appendChild(chip);
+}
+
+function showRoute(decision) {
+  const card = $('routeCard');
+  card.classList.remove('hidden');
+  const target = decision.kind === 'peer' ? `peer:${decision.peerId}` : decision.agentId || '-';
+  card.innerHTML = `
+    <div class="r-head">路由：${escapeHtml(decision.kind)} → ${escapeHtml(target)}</div>
+    <div class="r-reason">${escapeHtml(decision.reason)}</div>
+    <div class="r-candidates">候选：${(decision.candidates || []).map((c) => `${escapeHtml(c.agentId)}${c.peerId ? '@' + escapeHtml(c.peerId) : ''}`).join('，') || '无'}</div>`;
+}
+
+function showApproval(data) {
+  state.permission = data;
+  const box = $('approval');
+  box.classList.remove('hidden');
+  box.innerHTML = `
+    <div>权限请求：<strong>${escapeHtml(data.title)}</strong></div>
+    <div class="a-actions">
+      <button class="primary" data-resp="once">允许一次</button>
+      <button class="ghost" data-resp="always">始终允许</button>
+      <button class="ghost" data-resp="reject">拒绝</button>
+    </div>`;
+  for (const button of box.querySelectorAll('button[data-resp]')) {
+    button.onclick = () => {
+      send({ type: 'approve', sessionId: state.currentSessionId, permissionId: data.permissionId, response: button.dataset.resp });
+      box.classList.add('hidden');
+      state.permission = null;
+    };
+  }
+}
+
+function showQuestion(data) {
+  if (data.questionId === 'route') {
+    appendMessage('system', `需要指定执行者：${data.text}`);
+    return;
+  }
+  const el = appendMessage('assistant', `❓ ${data.text}`);
+  const box = document.createElement('div');
+  box.className = 'msg assistant';
+  box.innerHTML = '<input placeholder="输入回答" style="width:320px"><button class="primary" style="margin-left:8px">回答</button>';
+  const input = box.querySelector('input');
+  box.querySelector('button').onclick = () => {
+    if (!input.value.trim()) return;
+    send({ type: 'answer', sessionId: state.currentSessionId, questionId: data.questionId, text: input.value.trim() });
+    box.remove();
+  };
+  messagesEl.appendChild(box);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
+function handleMessage(message) {
+  if (message.type === 'hello') {
+    $('nodeInfo').textContent = `${message.nodeId} · ${(message.capabilities || []).filter((c) => c.source === 'local').length} agents · ${(message.peers || []).length} peers`;
+    renderCapabilities(message.capabilities || []);
+    return;
+  }
+  if (message.type === 'session_created') {
+    if (!state.currentSessionId) {
+      selectSession(message.session.id);
+    }
+    refreshSessions();
+    return;
+  }
+  if (message.type === 'pong') return;
+  if (message.type === 'error' && !message.sessionId) {
+    toast(message.error || 'error');
+    return;
+  }
+  if (!message.sessionId || message.sessionId !== state.currentSessionId) {
+    if (message.type === 'status' || message.type === 'done' || message.type === 'session') {
+      refreshSessions();
+    }
+    return;
+  }
+  switch (message.type) {
+    case 'status':
+      setChatSub(message.data.status);
+      if (message.data.status === 'done' || message.data.status === 'error') refreshSessions();
+      break;
+    case 'route':
+      showRoute(message.data);
+      break;
+    case 'chunk':
+      appendChunk(message.data.kind, message.data.text);
+      break;
+    case 'tool':
+      appendTool(message.data);
+      break;
+    case 'question':
+      showQuestion(message.data);
+      break;
+    case 'permission':
+      showApproval(message.data);
+      break;
+    case 'done': {
+      const el = ensureAssistant();
+      if (!state.assistantText && message.data && message.data.text) {
+        el.querySelector('.msg-body').textContent = message.data.text;
+      }
+      state.assistantEl = null;
+      state.assistantText = '';
+      refreshSessions();
+      break;
+    }
+    case 'error':
+      appendMessage('error', message.data.message || 'error');
+      refreshSessions();
+      break;
+    default:
+      break;
+  }
+}
+
+function renderCapabilities(entries) {
+  const box = $('capabilities');
+  box.innerHTML = '';
+  if (!entries.length) {
+    box.innerHTML = '<div class="cap-item">暂无已注册 agent</div>';
+    return;
+  }
+  for (const entry of entries) {
+    const cls = entry.status === 'healthy' ? 'ok' : entry.status === 'degraded' ? 'deg' : 'bad';
+    const el = document.createElement('div');
+    el.className = 'cap-item';
+    el.innerHTML = `
+      <div class="cap-head">
+        <span><span class="dot ${cls}"></span>${escapeHtml(entry.agentId)}</span>
+        <span class="tags">${entry.source === 'peer' ? 'peer:' + escapeHtml(entry.peerId || '') : 'local'}</span>
+      </div>
+      <div class="tags">${(entry.tags || []).join(' · ') || 'no tags'}${entry.model ? ' · ' + escapeHtml(entry.model) : ''}</div>`;
+    box.appendChild(el);
+  }
+}
+
+async function createSession() {
+  try {
+    const data = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ title: '新会话' }) });
+    await selectSession(data.session.id);
+    refreshSessions();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+$('connectBtn').onclick = () => {
+  state.token = $('token').value.trim();
+  localStorage.setItem('x-token', state.token);
+  connect();
+};
+
+$('newSession').onclick = createSession;
+
+$('cancelBtn').onclick = () => {
+  if (state.currentSessionId) send({ type: 'cancel', sessionId: state.currentSessionId });
+};
+
+$('composer').onsubmit = async (event) => {
+  event.preventDefault();
+  const input = $('input');
+  const text = input.value.trim();
+  if (!text) return;
+  let sessionId = state.currentSessionId;
+  if (!sessionId) {
+    try {
+      const data = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ title: text.slice(0, 40) }) });
+      sessionId = data.session.id;
+      await selectSession(sessionId);
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
+  }
+  appendMessage('user', text);
+  state.assistantEl = null;
+  state.assistantText = '';
+  $('routeCard').classList.add('hidden');
+  send({ type: 'message', sessionId, text, target: $('target').value.trim() || undefined });
+  input.value = '';
+};
+
+$('input').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    $('composer').requestSubmit();
+  }
+});
+
+$('token').value = state.token;
+if (state.token) {
+  connect();
+}

@@ -1,0 +1,11 @@
+{
+  "peers": [
+    {
+      "id": "x-b",
+      "url": "ws://x-b.example.com:8788/peer",
+      "publicKey": "-----BEGIN PUBLIC KEY-----\nREPLACE_WITH_PEER_PUBLIC_KEY\n-----END PUBLIC KEY-----",
+      "direction": "outbound",
+      "enabled": true
+    }
+  ]
+}

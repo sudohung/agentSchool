@@ -1,0 +1,383 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
+import WebSocket, { WebSocketServer } from 'ws';
+import type { XConfig } from '../config/config';
+import { createLogger, type Logger } from '../logger';
+import type { AgentPool } from '../pool/pool';
+import type { CapabilityRegistry } from '../decision/registry';
+import type { SessionManager, SessionEvent } from '../session/sessionManager';
+import type { PeerManager } from '../connection/peerManager';
+import type { Store } from '../store/dao';
+
+export interface AccessServerOptions {
+  config: XConfig;
+  store: Store;
+  pool: AgentPool;
+  registry: CapabilityRegistry;
+  sessions: SessionManager;
+  peers: PeerManager;
+  webDir: string;
+  logger?: Logger;
+}
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+export class AccessServer {
+  private readonly log: Logger;
+  private server?: Server;
+  private wsServer?: WebSocketServer;
+  private peerWsServer?: WebSocketServer;
+  private readonly clients = new Set<WebSocket>();
+  private unsubscribe?: () => void;
+
+  constructor(private readonly options: AccessServerOptions) {
+    this.log = (options.logger ?? createLogger()).child({ component: 'access' });
+  }
+
+  get port(): number | undefined {
+    const address = this.server?.address();
+    return typeof address === 'object' && address ? address.port : undefined;
+  }
+
+  async start(): Promise<void> {
+    const { config } = this.options;
+    this.server = createServer((req, res) => {
+      void this.handleHttp(req, res).catch((error) => {
+        this.log.error('http handler failed', { error: (error as Error).message });
+        if (!res.headersSent) {
+          res.writeHead(500, { 'content-type': 'application/json' });
+        }
+        res.end(JSON.stringify({ error: 'internal error' }));
+      });
+    });
+
+    this.wsServer = new WebSocketServer({ noServer: true });
+    this.peerWsServer = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
+
+    this.server.on('upgrade', (req, socket, head) => {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      if (url.pathname === '/peer') {
+        this.peerWsServer?.handleUpgrade(req, socket, head, (ws) => {
+          this.options.peers.accept(ws, req);
+        });
+        return;
+      }
+      if (url.pathname === '/ws') {
+        if (!this.authorized(req, url)) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        this.wsServer?.handleUpgrade(req, socket, head, (ws) => this.onWebClient(ws));
+        return;
+      }
+      socket.destroy();
+    });
+
+    this.unsubscribe = this.options.sessions.subscribe((event) => this.broadcast(event));
+
+    await new Promise<void>((resolve, reject) => {
+      this.server!.once('error', reject);
+      this.server!.listen(config.port, config.host, () => resolve());
+    });
+    this.log.info('access server listening', { host: config.host, port: config.port });
+  }
+
+  async stop(): Promise<void> {
+    this.unsubscribe?.();
+    for (const client of this.clients) {
+      try {
+        client.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.clients.clear();
+    this.wsServer?.close();
+    this.peerWsServer?.close();
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+    }
+  }
+
+  private onWebClient(ws: WebSocket): void {
+    this.clients.add(ws);
+    ws.on('close', () => this.clients.delete(ws));
+    ws.on('message', (raw) => {
+      void this.handleWebMessage(ws, raw as Buffer).catch((error) => {
+        this.send(ws, { type: 'error', error: (error as Error).message });
+      });
+    });
+    this.send(ws, {
+      type: 'hello',
+      nodeId: this.options.config.nodeId,
+      capabilities: this.options.registry.snapshot(),
+      peers: this.options.peers.getActivePeerIds(),
+    });
+  }
+
+  private async handleWebMessage(ws: WebSocket, raw: Buffer): Promise<void> {
+    let message: Record<string, unknown>;
+    try {
+      message = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+    } catch {
+      this.send(ws, { type: 'error', error: 'invalid json' });
+      return;
+    }
+    switch (message.type) {
+      case 'ping':
+        this.send(ws, { type: 'pong' });
+        return;
+      case 'create_session': {
+        const session = this.options.sessions.createSession({
+          title: typeof message.title === 'string' ? message.title : undefined,
+          tags: Array.isArray(message.tags) ? (message.tags as string[]) : undefined,
+        });
+        this.send(ws, { type: 'session_created', session });
+        return;
+      }
+      case 'message': {
+        const text = String(message.text ?? '');
+        if (!text) {
+          this.send(ws, { type: 'error', error: 'text is required' });
+          return;
+        }
+        let sessionId = typeof message.sessionId === 'string' ? message.sessionId : undefined;
+        if (!sessionId) {
+          sessionId = this.options.sessions.createSession({ title: text.slice(0, 40) }).id;
+          this.send(ws, { type: 'session_created', session: this.options.store.sessions.get(sessionId) });
+        }
+        await this.options.sessions.sendMessage(sessionId, text, {
+          target: typeof message.target === 'string' ? message.target : undefined,
+          tags: Array.isArray(message.tags) ? (message.tags as string[]) : undefined,
+        });
+        return;
+      }
+      case 'cancel':
+        await this.options.sessions.cancel(String(message.sessionId ?? ''));
+        return;
+      case 'approve':
+        await this.options.sessions.approve(
+          String(message.sessionId ?? ''),
+          String(message.permissionId ?? ''),
+          (message.response as 'once' | 'always' | 'reject') ?? 'reject',
+        );
+        return;
+      case 'answer':
+        await this.options.sessions.answerQuestion(
+          String(message.sessionId ?? ''),
+          String(message.questionId ?? ''),
+          String(message.text ?? ''),
+        );
+        return;
+      default:
+        this.send(ws, { type: 'error', error: `unknown client message type ${String(message.type)}` });
+    }
+  }
+
+  private broadcast(event: SessionEvent): void {
+    const payload = JSON.stringify(event);
+    for (const client of this.clients) {
+      if (client.readyState === 1) {
+        client.send(payload);
+      }
+    }
+  }
+
+  private send(ws: WebSocket, data: unknown): void {
+    if (ws.readyState === 1) {
+      ws.send(JSON.stringify(data));
+    }
+  }
+
+  private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const path = url.pathname;
+
+    if (path === '/api/health') {
+      return this.json(res, 200, {
+        ok: true,
+        nodeId: this.options.config.nodeId,
+        fingerprint: this.options.config.identity.fingerprint,
+      });
+    }
+
+    if (path.startsWith('/api/')) {
+      if (!this.authorized(req, url)) {
+        return this.json(res, 401, { error: 'unauthorized' });
+      }
+      return this.handleApi(req, res, url);
+    }
+
+    return this.serveStatic(path, res);
+  }
+
+  private async handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    const method = req.method ?? 'GET';
+    const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
+
+    try {
+      if (method === 'GET' && url.pathname === '/api/sessions') {
+        return this.json(res, 200, { sessions: this.options.sessions.listSessions() });
+      }
+      if (method === 'POST' && url.pathname === '/api/sessions') {
+        const body = await this.readJson(req);
+        const session = this.options.sessions.createSession({
+          title: typeof body.title === 'string' ? body.title : undefined,
+          tags: Array.isArray(body.tags) ? (body.tags as string[]) : undefined,
+        });
+        return this.json(res, 201, { session });
+      }
+      if (method === 'GET' && url.pathname === '/api/capabilities') {
+        return this.json(res, 200, {
+          local: this.options.pool.status(),
+          registry: this.options.registry.snapshot(),
+          peers: this.options.peers.getActivePeerIds(),
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/peers') {
+        return this.json(res, 200, {
+          active: this.options.peers.getActivePeerIds(),
+          configured: this.options.peers.getPeerIds(),
+          capabilities: this.options.registry.snapshot().filter((e) => e.source === 'peer'),
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/metrics') {
+        const memory = process.memoryUsage();
+        return this.json(res, 200, {
+          uptimeSec: Math.round(process.uptime()),
+          memory: { rss: memory.rss, heapUsed: memory.heapUsed },
+          sessions: this.options.store.sessions.list(1000).length,
+          pool: this.options.pool.status(),
+          peers: this.options.peers.getActivePeerIds(),
+        });
+      }
+      if (parts.length >= 4 && parts[1] === 'sessions') {
+        const sessionId = decodeURIComponent(parts[2]);
+        const action = parts[3];
+        if (method === 'GET' && parts.length === 3) {
+          const session = this.options.sessions.getSession(sessionId);
+          if (!session) {
+            return this.json(res, 404, { error: 'session not found' });
+          }
+          return this.json(res, 200, { session, messages: this.options.sessions.getMessages(sessionId) });
+        }
+        if (method === 'GET' && parts.length === 3) {
+          return this.json(res, 404, { error: 'not found' });
+        }
+        if (method === 'GET' && action === 'messages') {
+          return this.json(res, 200, { messages: this.options.sessions.getMessages(sessionId) });
+        }
+        if (method === 'POST' && action === 'messages') {
+          const body = await this.readJson(req);
+          const decision = await this.options.sessions.sendMessage(sessionId, String(body.text ?? ''), {
+            target: typeof body.target === 'string' ? body.target : undefined,
+            tags: Array.isArray(body.tags) ? (body.tags as string[]) : undefined,
+          });
+          return this.json(res, 202, { decision });
+        }
+        if (method === 'POST' && action === 'cancel') {
+          await this.options.sessions.cancel(sessionId);
+          return this.json(res, 202, { ok: true });
+        }
+        if (method === 'POST' && action === 'approve') {
+          const body = await this.readJson(req);
+          await this.options.sessions.approve(
+            sessionId,
+            String(body.permissionId ?? ''),
+            (body.response as 'once' | 'always' | 'reject') ?? 'reject',
+          );
+          return this.json(res, 202, { ok: true });
+        }
+        if (method === 'POST' && action === 'answer') {
+          const body = await this.readJson(req);
+          await this.options.sessions.answerQuestion(sessionId, String(body.questionId ?? ''), String(body.text ?? ''));
+          return this.json(res, 202, { ok: true });
+        }
+      }
+      if (method === 'GET' && parts.length === 3 && parts[1] === 'sessions') {
+        const session = this.options.sessions.getSession(decodeURIComponent(parts[2]));
+        if (!session) {
+          return this.json(res, 404, { error: 'session not found' });
+        }
+        return this.json(res, 200, { session, messages: this.options.sessions.getMessages(session.id) });
+      }
+      return this.json(res, 404, { error: 'not found' });
+    } catch (error) {
+      return this.json(res, 400, { error: (error as Error).message });
+    }
+  }
+
+  private async serveStatic(path: string, res: ServerResponse): Promise<void> {
+    const relative = path === '/' ? 'index.html' : path.replace(/^\/+/, '');
+    const safe = normalize(relative).replace(/^(\.\.(\/|\\|$))+/, '');
+    const file = join(this.options.webDir, safe);
+    if (!file.startsWith(this.options.webDir)) {
+      return this.json(res, 403, { error: 'forbidden' });
+    }
+    try {
+      const data = await readFile(file);
+      res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
+      res.end(data);
+    } catch {
+      this.json(res, 404, { error: 'not found' });
+    }
+  }
+
+  private authorized(req: IncomingMessage, url: URL): boolean {
+    const token = this.options.config.authToken;
+    if (!token) {
+      return true;
+    }
+    const header = req.headers.authorization;
+    if (header?.startsWith('Bearer ') && header.slice(7) === token) {
+      return true;
+    }
+    if (req.headers['x-x-token'] === token) {
+      return true;
+    }
+    return url.searchParams.get('token') === token;
+  }
+
+  private readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      req.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > 2 * 1024 * 1024) {
+          reject(new Error('request body too large'));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        if (chunks.length === 0) {
+          resolve({});
+          return;
+        }
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
+        } catch {
+          reject(new Error('invalid json body'));
+        }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  private json(res: ServerResponse, status: number, data: unknown): void {
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(data));
+  }
+}
+

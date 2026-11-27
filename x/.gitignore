@@ -1,0 +1,7 @@
+node_modules/
+dist/
+data/
+config/keys/
+config/*.local.json
+coverage/
+*.log

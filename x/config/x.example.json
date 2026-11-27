@@ -1,0 +1,12 @@
+{
+  "nodeId": "x-a",
+  "host": "0.0.0.0",
+  "port": 8788,
+  "authToken": "change-me",
+  "dataDir": "data",
+  "maxGlobalConcurrency": 4,
+  "contextBudgetTokens": 32000,
+  "heartbeatMs": 15000,
+  "handshakeNonceTtlMs": 30000,
+  "maxHop": 1
+}

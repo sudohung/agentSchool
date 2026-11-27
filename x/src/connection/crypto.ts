@@ -1,0 +1,98 @@
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  privateDecrypt,
+  publicEncrypt,
+  randomBytes,
+  type KeyObject,
+} from 'node:crypto';
+import type { Identity } from '../config/config';
+
+const OAEP = { padding: 4 /* RSA_PKCS1_OAEP_PADDING */, oaepHash: 'sha256' } as const;
+
+export class CryptoError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CryptoError';
+  }
+}
+
+export function fingerprintOfPublicKey(publicKeyPem: string): string {
+  const key = createPublicKey(publicKeyPem);
+  const der = key.export({ type: 'spki', format: 'der' }) as Buffer;
+  return createHash('sha256').update(der).digest('base64url');
+}
+
+export function generateIdentity(modulusLength = 2048): Identity {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+    modulusLength,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  return { publicKey, privateKey, fingerprint: fingerprintOfPublicKey(publicKey) };
+}
+
+interface SealedBox {
+  v: 1;
+  k: string;
+  i: string;
+  d: string;
+  t: string;
+}
+
+function toKeyObject(pem: string): KeyObject {
+  try {
+    return pem.includes('PRIVATE') ? createPrivateKey(pem) : createPublicKey(pem);
+  } catch {
+    throw new CryptoError('invalid PEM key');
+  }
+}
+
+/** RSA-OAEP wraps an AES-256-GCM key; payload is encrypted with AES-GCM. */
+export function seal(recipientPublicKeyPem: string, plaintext: string): string {
+  const recipient = toKeyObject(recipientPublicKeyPem);
+  const key = randomBytes(32);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const wrapped = publicEncrypt({ key: recipient, ...OAEP }, key);
+  const box: SealedBox = {
+    v: 1,
+    k: wrapped.toString('base64'),
+    i: iv.toString('base64'),
+    d: ct.toString('base64'),
+    t: tag.toString('base64'),
+  };
+  return JSON.stringify(box);
+}
+
+export function open(privateKeyPem: string, sealed: string): string {
+  let box: SealedBox;
+  try {
+    box = JSON.parse(sealed) as SealedBox;
+  } catch {
+    throw new CryptoError('sealed payload is not valid JSON');
+  }
+  if (!box || box.v !== 1 || !box.k || !box.i || !box.d || !box.t) {
+    throw new CryptoError('sealed payload has invalid shape');
+  }
+  const priv = toKeyObject(privateKeyPem);
+  let key: Buffer;
+  try {
+    key = privateDecrypt({ key: priv, ...OAEP }, Buffer.from(box.k, 'base64'));
+  } catch {
+    throw new CryptoError('failed to unwrap session key (wrong private key?)');
+  }
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(box.i, 'base64'));
+    decipher.setAuthTag(Buffer.from(box.t, 'base64'));
+    return Buffer.concat([decipher.update(Buffer.from(box.d, 'base64')), decipher.final()]).toString('utf8');
+  } catch {
+    throw new CryptoError('failed to decrypt payload (tampered or wrong key)');
+  }
+}
