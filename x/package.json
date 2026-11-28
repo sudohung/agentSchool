@@ -15,7 +15,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "keygen": "tsx src/main.ts keygen",
-    "init": "tsx src/main.ts init"
+    "init": "tsx src/main.ts init",
+    "plugin:install": "npm --prefix plugins/opencode install",
+    "plugin:build": "npm --prefix plugins/opencode run build",
+    "plugin:typecheck": "npm --prefix plugins/opencode run typecheck"
   },
   "dependencies": {
     "ws": "^8.18.0",

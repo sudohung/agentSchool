@@ -51,6 +51,8 @@
 - [x] `WS /ws` 鉴权与事件推送
 - [x] HTTP API（sessions/messages/capabilities/peers/metrics/approvals）
 - [x] Web：会话列表、流式消息、路由卡片、审批、能力面板
+- [x] 管理后台：连接列表、新增/连接/断开/删除连接，实时持久化 `config/peers.json`
+- [x] 启动读取 peer 配置并主动连接；不可达/无配置跳过，不阻塞启动
 - [x] Bearer/Cookie token 鉴权（Web 与 peer 隔离）
 
 ### 端到端
@@ -78,9 +80,18 @@
 - [x] 配置校验与启动自检
 - [x] 部署文档（README + Docker Compose）
 
+## M4 插件化 ✅
+
+- [x] `plugins/` 插件目录与统一工具契约
+- [x] OpenCode 插件：构建/加载验证（OpenCode 1.19.3 实测）、工具注册
+- [x] OpenCode 2.x 兼容：同一入口混合导出（1.x `server` / 2.x `setup`），Host.resolve 与 setup 集成测试
+- [x] 插件配置：host options + 环境变量回退（`X_BASE_URL`/`X_TOKEN` 等）
+- [x] 插件集成测试：状态、Agent 发现、同步/异步任务、结果与 peer
+- [x] 文档：安装、配置、工具表、验证与排查
+
 ## 未实现（后置）
 
-- [ ] 对外 MCP 接口
+- [ ] 对外 MCP 接口（OpenCode 已通过插件工具接入）
 - [ ] 多跳 A→B→C 与并行 fan-out/聚合
 - [ ] 动态 peer 发现与协议版本协商/灰度
 - [ ] 真实网络抖动下的补推回放完善（当前为去重 + seq 基础能力）

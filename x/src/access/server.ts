@@ -2,12 +2,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import WebSocket, { WebSocketServer } from 'ws';
-import type { XConfig } from '../config/config';
+import { type PeerConfig, type XConfig } from '../config/config';
 import { createLogger, type Logger } from '../logger';
 import type { AgentPool } from '../pool/pool';
 import type { CapabilityRegistry } from '../decision/registry';
 import type { SessionManager, SessionEvent } from '../session/sessionManager';
 import type { PeerManager } from '../connection/peerManager';
+import type { PeerConfigStore } from '../config/peerConfigStore';
+import { fingerprintOfPublicKey } from '../connection/crypto';
 import type { Store } from '../store/dao';
 
 export interface AccessServerOptions {
@@ -17,6 +19,7 @@ export interface AccessServerOptions {
   registry: CapabilityRegistry;
   sessions: SessionManager;
   peers: PeerManager;
+  peerConfigs: PeerConfigStore;
   webDir: string;
   logger?: Logger;
 }
@@ -250,6 +253,62 @@ export class AccessServer {
           capabilities: this.options.registry.snapshot().filter((e) => e.source === 'peer'),
         });
       }
+      if (url.pathname === '/api/admin/identity' && method === 'GET') {
+        return this.json(res, 200, {
+          nodeId: this.options.config.nodeId,
+          publicKey: this.options.config.identity.publicKey,
+          fingerprint: this.options.config.identity.fingerprint,
+        });
+      }
+      if (url.pathname === '/api/admin/peers' && method === 'GET') {
+        return this.json(res, 200, {
+          nodeId: this.options.config.nodeId,
+          identity: {
+            publicKey: this.options.config.identity.publicKey,
+            fingerprint: this.options.config.identity.fingerprint,
+          },
+          peers: this.options.peers.listPeers(),
+        });
+      }
+      if (url.pathname === '/api/admin/peers' && method === 'POST') {
+        const body = await this.readJson(req);
+        const parsed = this.parsePeerInput(body);
+        if ('error' in parsed) {
+          return this.json(res, 400, { error: parsed.error });
+        }
+        this.options.peerConfigs.upsert(parsed.peer);
+        this.options.peers.addPeer(parsed.peer);
+        this.options.store.peers.upsert({
+          id: parsed.peer.id,
+          baseUrl: parsed.peer.url,
+          publicKeyFp: fingerprintOfPublicKey(parsed.peer.publicKey),
+          status: 'unknown',
+          lastSeen: 0,
+        });
+        return this.json(res, 201, {
+          peer: this.options.peers.getPeerStatus(parsed.peer.id),
+          fingerprint: fingerprintOfPublicKey(parsed.peer.publicKey),
+        });
+      }
+      if (parts.length >= 4 && parts[1] === 'admin' && parts[2] === 'peers') {
+        const peerId = decodeURIComponent(parts[3]);
+        if (method === 'DELETE' && parts.length === 4) {
+          this.options.peers.removePeer(peerId);
+          this.options.peerConfigs.remove(peerId);
+          return this.json(res, 200, { removed: true, id: peerId });
+        }
+        if (method === 'POST' && parts.length === 5 && parts[4] === 'disconnect') {
+          this.options.peers.disconnectPeer(peerId);
+          return this.json(res, 200, { peer: this.options.peers.getPeerStatus(peerId) });
+        }
+        if (method === 'POST' && parts.length === 5 && parts[4] === 'connect') {
+          const result = this.options.peers.connectPeer(peerId);
+          if (result === 'unknown') {
+            return this.json(res, 404, { error: 'peer not found' });
+          }
+          return this.json(res, 200, { result, peer: this.options.peers.getPeerStatus(peerId) });
+        }
+      }
       if (method === 'GET' && url.pathname === '/api/metrics') {
         const memory = process.memoryUsage();
         return this.json(res, 200, {
@@ -330,6 +389,32 @@ export class AccessServer {
     } catch {
       this.json(res, 404, { error: 'not found' });
     }
+  }
+
+  private parsePeerInput(body: Record<string, unknown>): { peer: PeerConfig } | { error: string } {
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    const url = typeof body.url === 'string' ? body.url.trim() : '';
+    const publicKey = typeof body.publicKey === 'string' ? body.publicKey.trim() : '';
+    const direction = (typeof body.direction === 'string' ? body.direction : 'both') as PeerConfig['direction'];
+    const enabled = body.enabled === undefined ? true : Boolean(body.enabled);
+    if (!id || !url || !publicKey) {
+      return { error: 'id, url and publicKey are required' };
+    }
+    if (id === this.options.config.nodeId) {
+      return { error: 'peer id must differ from local nodeId' };
+    }
+    if (!['outbound', 'inbound', 'both'].includes(direction)) {
+      return { error: 'direction must be outbound, inbound or both' };
+    }
+    if (!/^wss?:\/\//i.test(url)) {
+      return { error: 'url must start with ws:// or wss://' };
+    }
+    try {
+      fingerprintOfPublicKey(publicKey);
+    } catch {
+      return { error: 'publicKey must be a valid PEM RSA public key' };
+    }
+    return { peer: { id, url, publicKey, direction, enabled } };
   }
 
   private authorized(req: IncomingMessage, url: URL): boolean {

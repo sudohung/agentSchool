@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": [
+    [
+      "/workspace/agentHarness/agentSchool/x/plugins/opencode",
+      {
+        "baseUrl": "http://127.0.0.1:8788",
+        "token": "change-me",
+        "defaultTags": ["java"],
+        "timeoutMs": 600000,
+        "pollMs": 1000
+      }
+    ]
+  ]
+}

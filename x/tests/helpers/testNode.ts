@@ -1,4 +1,6 @@
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { generateIdentity } from '../../src/connection/crypto';
 import type { AgentInstanceConfig, Identity, PeerConfig, XConfig } from '../../src/config/config';
 import type { LlmDecider } from '../../src/decision/llm';
@@ -9,6 +11,7 @@ import { CapabilityRegistry } from '../../src/decision/registry';
 import { Router } from '../../src/decision/router';
 import { SessionManager, type PeerTransport } from '../../src/session/sessionManager';
 import { AccessServer } from '../../src/access/server';
+import { PeerConfigStore } from '../../src/config/peerConfigStore';
 import { openDatabase, closeDatabase } from '../../src/store/db';
 import { Store } from '../../src/store/dao';
 import { silentLogger } from '../../src/logger';
@@ -36,11 +39,13 @@ export interface TestNode {
   registry: CapabilityRegistry;
   peers: PeerManager;
   access: AccessServer;
+  peerConfigs: PeerConfigStore;
   close(): Promise<void>;
 }
 
 export async function createTestNode(options: CreateNodeOptions): Promise<TestNode> {
   const identity = options.identity ?? generateIdentity();
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'x-node-'));
   const db = openDatabase(':memory:');
   const store = new Store(db);
   const agents: AgentInstanceConfig[] = options.agents.map((agent) => ({
@@ -52,8 +57,8 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     host: '127.0.0.1',
     port: options.port ?? 0,
     authToken: options.authToken,
-    dataDir: '/tmp/x-test',
-    configDir: '/tmp/x-test',
+    dataDir: runtimeDir,
+    configDir: runtimeDir,
     maxGlobalConcurrency: 4,
     contextBudgetTokens: options.contextBudgetTokens ?? 32000,
     heartbeatMs: 15000,
@@ -126,6 +131,8 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     dialTimeoutMs: 3000,
   });
 
+  const peerConfigs = new PeerConfigStore(join(config.configDir, 'peers.json'));
+  peerConfigs.save(config.peers);
   const access = new AccessServer({
     config,
     store,
@@ -133,6 +140,7 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     registry,
     sessions,
     peers: peerManager,
+    peerConfigs,
     webDir: resolve(process.cwd(), 'web'),
     logger: silentLogger,
   });
@@ -154,12 +162,14 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     registry,
     peers: peerManager,
     access,
+    peerConfigs,
     async close() {
       await access.stop();
       await peerManager!.stop();
       sessions.stop();
       await pool.stop();
       closeDatabase(db);
+      rmSync(runtimeDir, { recursive: true, force: true });
     },
   };
 }

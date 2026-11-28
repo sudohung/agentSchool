@@ -1,122 +1,502 @@
-# X — 跨网络 Agent 协作平台
+# X — 跨网络 Agent 协作平台：部署与使用
 
-> 状态：v0.1 已实现（含单元/集成测试） ｜ Node.js 24 + TypeScript
->
-> 详细设计：[docs/design.md](docs/design.md) ｜ 目标与验收：[GOAL.md](GOAL.md) ｜ 任务清单：[TODO.md](TODO.md)
-> 可视化：https://blog.aiden-ng.top/x/ ｜ 飞书：https://bytedance.larkoffice.com/docx/Ex8ldNIe9op5zFxf11JcKA3Pnnc
+X 是一个可部署的 Agent 协作节点：对内驱动本机多个 opencode 实例，对外以 Web 和「另一个 X」为接入端。多个 X 通过 WebSocket 长连接组成联邦，把任务与会话转发到其他网络的 Agent 上执行。
 
-X 是一个可部署的 Agent 协作节点：对内驱动本机多个 opencode 实例，对外以 Web 和「另一个 X」为接入端；X 之间通过 WebSocket 长连接组成联邦，实现跨网络的 Agent 协作。
+- 设计文档：[docs/design.md](docs/design.md)
+- 目标与验收：[GOAL.md](GOAL.md)
+- 任务清单：[TODO.md](TODO.md)
 
-## 能力
+---
 
-- **接入层**：Web 单页（流式消息、路由解释、审批横幅）、HTTP API、WebSocket。
-- **连接层**：挑战应答握手（RSA-OAEP + AES-GCM + 公钥指纹固定）、连接状态机、心跳重连、消息去重、1 跳转发。
-- **决策层**：能力注册表、显式/标签路由、LLM 兜底、上下文预算与摘要。
-- **Agent 池**：多 opencode 实例、健康探测、熔断、并发租约、会话粘性、会话级多轮复用。
-- **会话**：本地执行与跨 X 会话透传，流式 chunk/tool/question/permission，取消与断线补推（seq/corrId）。
-- **持久化**：Node 内置 `node:sqlite`（WAL，单文件）。
+## 1. 部署前准备
 
-## 快速开始
+| 项 | 要求 |
+|---|---|
+| Node.js | ≥ 24（使用内置 `node:sqlite`） |
+| 操作系统 | Linux / macOS（Docker 部署任意支持 Docker 的系统） |
+| 网络 | 每个 X 一个可达地址；只有 X 需要暴露端口，opencode 保持内网 |
+| opencode | 至少一个运行中的 `opencode serve`（默认 4097），X 只连接不托管 |
+| 密钥 | 每个 X 一份 RSA 身份密钥（`config/keys/identity.json`） |
+
+节点角色示意：
+
+```
+浏览器 ──HTTPS/WSS──▶ X-A ──WSS /peer──▶ X-B
+                        │                 │
+                        ▼                 ▼
+                  opencode-1/2       opencode-N
+                  （仅内网）          （仅内网）
+```
+
+> 协议强制 **1 跳**：A 可以调用 B，但 B 不会再把任务转给 C。
+
+---
+
+## 2. 单节点部署（npm）
+
+### 2.1 安装与初始化
 
 ```bash
 cd agentSchool/x
 npm install
 
-# 初始化配置（生成 x.json / agents.json / peers.json / keys/identity.json）
+# npm 11 若拦截 esbuild 安装脚本：
+# npm install-scripts approve esbuild
+
+# 生成配置与身份密钥（默认目录 ./config）
 npm run init -- --node-id x-a --port 8788
-
-# 生成自己的密钥（init 已自动生成，可单独执行）
-npm run keygen
-
-# 查看自己的公钥与指纹
-npx tsx src/main.ts identity
-
-# 启动（需要至少一个可达的 opencode server，见 agents.json）
-npm run dev
-# Web: http://localhost:8788
 ```
 
-`config/x.json` 里的 `authToken` 用于 Web/HTTP；opencode 只应在内网可达。
+`init` 会创建：
 
-> 需要 Node.js ≥ 24（使用内置 `node:sqlite`）。若 npm 11 拦截了 esbuild 的安装脚本，执行一次 `npm install-scripts approve esbuild` 再重试。
+```
+config/
+├── x.json                 # 节点主配置（已生成 authToken=change-me，请修改）
+├── agents.json            # 本机 opencode 实例清单
+├── peers.json             # 对端 X 清单（初始为空）
+└── keys/identity.json     # 本节点 RSA 密钥对 + 公钥指纹（权限 0600）
+```
 
-### 接入另一个 X
+查看本节点公钥（用于配置到对端）：
 
 ```bash
-# 在 A 上把 B 加入 peers（B 的公钥从 B 的 config/keys/identity.json 取）
+npx tsx src/main.ts identity
+# 含私钥，谨慎使用：
+npx tsx src/main.ts identity --private
+```
+
+### 2.2 配置 opencode 实例
+
+编辑 `config/agents.json`：
+
+```json
+{
+  "instances": [
+    {
+      "id": "oc-1",
+      "baseUrl": "http://127.0.0.1:4097",
+      "token": "opencode-token-if-any",
+      "workdir": "/srv/workspace/demo",
+      "tags": ["java", "backend"],
+      "model": "default",
+      "maxConcurrency": 2,
+      "enabled": true
+    }
+  ]
+}
+```
+
+字段说明：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 实例唯一 ID，也是路由 target 使用的名字（`local:oc-1`） |
+| `baseUrl` | opencode server 地址；Docker 部署时用 `http://opencode-1:4097` |
+| `token` | 可选，作为 `Authorization: Bearer` 访问 opencode |
+| `workdir` | 该实例工作目录（仅记录，不改变 opencode 自身目录） |
+| `tags` | 能力标签，路由按精确匹配使用 |
+| `maxConcurrency` | 单实例并发上限 |
+| `enabled` | 是否纳入池 |
+
+### 2.3 修改主配置
+
+`config/x.json` 关键项：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `nodeId` | - | 节点唯一 ID，联邦内不能重复 |
+| `host` / `port` | `0.0.0.0` / `8788` | 监听地址与端口 |
+| `authToken` | `change-me` | Web/HTTP 访问 Token，**必须修改** |
+| `dataDir` | `data` | SQLite 与运行数据目录 |
+| `maxGlobalConcurrency` | `4` | 全局并发上限 |
+| `contextBudgetTokens` | `32000` | 跨 X 会话上下文预算 |
+| `heartbeatMs` | `15000` | 心跳间隔（3 次无响应判定断线） |
+| `handshakeNonceTtlMs` | `30000` | 握手 nonce 有效期 |
+| `maxHop` | `1` | 最大转发跳数 |
+| `llm` | 无 | 可选：路由 LLM 兜底（OpenAI 兼容接口） |
+
+环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_AUTH_TOKEN`、`X_WEB_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
+
+### 2.4 启动
+
+开发/调试：
+
+```bash
+npm run dev          # tsx 直跑
+```
+
+生产：
+
+```bash
+npm run build
+npm start
+```
+
+启动后：
+
+- Web：`http://<host>:8788`
+- 健康检查：`GET /api/health`（无需 Token）
+- 日志：JSON 结构；`X_LOG_PRETTY=1` 输出易读格式
+
+### 2.5 systemd 示例
+
+```ini
+# /etc/systemd/system/x-node.service
+[Unit]
+Description=X agent node
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/x
+Environment=X_CONFIG_DIR=/opt/x/config
+Environment=X_AUTH_TOKEN=replace-with-strong-token
+ExecStart=/usr/bin/node dist/src/main.js serve
+Restart=always
+RestartSec=3
+User=x
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now x-node
+sudo journalctl -u x-node -f
+```
+
+---
+
+## 3. Docker 部署
+
+### 3.1 准备配置
+
+```bash
+cd agentSchool/x
+npm install
+npm run init -- --node-id x-a --port 8788
+# 编辑 config/x.json 的 authToken
+# 编辑 config/agents.json，baseUrl 改为 http://opencode-1:4097
+```
+
+### 3.2 启动
+
+```bash
+docker compose up -d --build
+docker compose logs -f x
+```
+
+- `x` 暴露唯一端口 `8788`；`opencode-1/2` 仅 compose 内网可达。
+- `OPENCODE_IMAGE` 可覆盖默认镜像：
+  ```bash
+  OPENCODE_IMAGE=your-registry/opencode:tag docker compose up -d
+  ```
+- 数据卷：`x-data`（SQLite）、`oc1-workspace`、`oc2-workspace`（Agent 工作目录）。
+- `./config` 直接挂载进容器，宿主机改配置后重启 `x` 即可。
+
+### 3.3 生成/交换密钥（容器内）
+
+```bash
+docker compose exec x node dist/src/main.js identity
+docker compose exec x node dist/src/main.js keygen --force
+```
+
+---
+
+## 4. 两节点联邦部署
+
+以 A（公网）与 B（另一网络）为例。
+
+### 4.1 各自初始化
+
+```bash
+# 机器 A
+npm run init -- --node-id x-a --port 8788
+# 机器 B
+npm run init -- --node-id x-b --port 8788
+```
+
+分别修改 `config/x.json`（`authToken`、`host`）与 `config/agents.json`（opencode 地址与 `tags`）。
+
+建议给 B 的 Agent 打上便于识别的标签，例如：
+
+```json
+{ "id": "oc-b", "baseUrl": "http://127.0.0.1:4097", "tags": ["remote-only", "gpu"], "maxConcurrency": 2 }
+```
+
+### 4.2 交换公钥并登记 peer
+
+在 A 上登记 B：
+
+```bash
+# 把 B 的 config/keys/identity.json 拷到 A（例如 /tmp/x-b-identity.json）
 npx tsx src/main.ts peer-add \
   --id x-b \
   --url ws://B_HOST:8788/peer \
-  --public-key-file ../x-b/config/keys/identity.json \
+  --public-key-file /tmp/x-b-identity.json \
   --direction outbound
-
-# 在 B 上把 A 加入 peers（direction inbound），然后双方重启
 ```
 
-两端 `nodeId` 不同；`direction: both` 时由 `nodeId` 字典序较小的一方主动拨号，避免重复连接。
-
-### Docker
+在 B 上登记 A：
 
 ```bash
-# 先准备 config/（x.json、agents.json、peers.json、keys/identity.json）
-docker compose up -d --build
+npx tsx src/main.ts peer-add \
+  --id x-a \
+  --url ws://A_HOST:8788/peer \
+  --public-key-file /tmp/x-a-identity.json \
+  --direction inbound
 ```
 
-`x` 暴露 8788，opencode-1/2 仅内网。`OPENCODE_IMAGE` 可按实际镜像覆盖。
+`direction` 说明：
 
-## Web / API
+| 值 | 行为 |
+|---|---|
+| `outbound` | 本节点主动拨号 |
+| `inbound` | 只接受对方拨号 |
+| `both`（默认） | `nodeId` 字典序较小的一方主动拨号，避免重复连接 |
 
-- `WS /ws?token=...`：实时消息与事件（`hello/route/chunk/tool/question/permission/done/status`）。
-- `POST /api/sessions`、`GET /api/sessions`、`GET /api/sessions/:id`
-- `POST /api/sessions/:id/messages`（body: `{text, target?, tags?}`）
-- `POST /api/sessions/:id/cancel|approve|answer`
-- `GET /api/capabilities`、`GET /api/peers`、`GET /api/metrics`、`GET /api/health`
+### 4.3 通过管理后台添加连接（可选）
 
-鉴权：`Authorization: Bearer <authToken>` 或 `x-x-token`；WebSocket 用 `?token=`。
+除 CLI 外，也可以在 Web 右上角「连接管理」中操作：
 
-路由目标示例：`local:oc-1`、`peer:x-b`；不传 target 时按能力标签/LLM/回问用户依次决策。
+1. 「本机身份」区域复制本节点公钥，交给对端。
+2. 在「添加 / 更新连接」填写：节点 ID、`ws://`/`wss://` URL、方向、对方公钥（对端 `config/keys/identity.json` 的 `publicKey`）。
+3. 点击「保存并连接」：立即写入 `config/peers.json` 并主动拨号。
+4. 列表里可以查看状态与尝试次数，并进行「连接 / 断开 / 删除」。
 
-## 开发与测试
+管理后台的操作与直接编辑 `peers.json` 等价，重启后依然生效。
+
+### 4.4 重启并确认
 
 ```bash
-npm run typecheck   # tsc --noEmit
-npm test            # vitest（11 个测试文件 / 51 个用例）
-npm run build       # 编译到 dist/
-npm start           # 运行编译产物
+npm run build && npm start    # 两端都重启
 ```
 
-测试覆盖：协议信封与去重、加密与握手（重放/指纹/协议版本）、状态机、SQLite DAO、信号量与熔断、Agent 池调度、上下文预算、路由流水线、本地流式执行、多轮复用、权限审批、Web/HTTP 接入、两节点联邦会话透传与错误公钥拒绝。
+在 A 上：
 
-## 目录
+```bash
+curl -H "Authorization: Bearer <A_TOKEN>" http://127.0.0.1:8788/api/peers
+```
+
+应看到 `active: ["x-b"]`，且 `capabilities` 中出现 B 的 Agent 标签。
+
+### 4.5 发一条跨节点任务
+
+```bash
+# 1) 建立带标签的会话（让路由能找到远端 Agent）
+curl -s -H "Authorization: Bearer <A_TOKEN>" -H 'content-type: application/json' \
+  -d '{"title":"remote task","tags":["remote-only"]}' \
+  http://127.0.0.1:8788/api/sessions
+
+# 2) 发送消息（可用 tags，也可显式 target: peer:x-b）
+curl -s -H "Authorization: Bearer <A_TOKEN>" -H 'content-type: application/json' \
+  -d '{"text":"在 B 上执行这个任务","tags":["remote-only"]}' \
+  http://127.0.0.1:8788/api/sessions/<SESSION_ID>/messages
+```
+
+返回中的 `decision` 会给出路由结果与原因（`kind=peer`、`peerId`、`reason`）。结果通过 WebSocket 流式回传，最终写入 `/api/sessions/:id`。
+
+### 4.6 peers.json 格式与启动行为
+
+连接配置位于 `config/peers.json`（权限 0600）：
+
+```json
+{
+  "peers": [
+    {
+      "id": "x-b",
+      "url": "wss://x-b.example.com/peer",
+      "publicKey": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----",
+      "direction": "outbound",
+      "enabled": true
+    }
+  ]
+}
+```
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `id` | 是 | 对端节点 ID，必须与对端 `x.json` 的 `nodeId` 一致，且不能等于本机 `nodeId` |
+| `url` | 是 | 对端 `/peer` 地址，`ws://` 或 `wss://` |
+| `publicKey` | 是 | 对端 RSA 公钥 PEM，用于握手校验与指纹固定 |
+| `direction` | 否 | `outbound` / `inbound` / `both`（默认 `both`） |
+| `enabled` | 否 | 默认 `true` |
+
+启动行为：
+
+- 读取 `config/peers.json`，对 `outbound`（或 `both` 且本机 `nodeId` 较小时）主动连接。
+- **连接失败不会阻塞启动**，按 1s → 30s 指数退避自动重连；无配置或 `enabled=false` 直接跳过。
+- 指纹不匹配、对端未知或握手失败会关闭连接并记录告警，不会降级为明文信任。
+- 管理后台的「断开」只是停止当前运行时连接与重连（配置保留）；「删除」才会移除配置。
+
+---
+
+## 5. TLS 与反向代理
+
+X 本身提供 `ws://`。公网部署建议由 Nginx/Caddy 终止 TLS，转发 `/ws` 与 `/peer` 时必须启用 WebSocket Upgrade。
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name x-a.example.com;
+
+    ssl_certificate     /etc/ssl/x-a.crt;
+    ssl_certificate_key /etc/ssl/x-a.key;
+
+    location / {
+        proxy_pass http://127.0.0.1:8788;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+此时对端 peer 地址使用 `wss://x-a.example.com/peer`。
+
+---
+
+## 6. 使用 Web
+
+1. 打开 `http://<host>:8788`，输入 `authToken`，点击「连接」。
+2. 左侧「新建会话」。
+3. 在输入框发送任务。若未指定执行者，路由顺序为：显式 target → 本地标签 → 远端标签 → LLM → 回问用户。
+4. 顶部 `target` 输入框可显式指定：
+   - `local:oc-1`：本机某实例
+   - `peer:x-b`：指定远端节点
+   - 留空：走标签/LLM 决策（会话未带标签时可能提示你补充）
+5. 执行中：
+   - 文本/思考过程流式展示
+   - 工具调用以 chip 展示
+   - 权限请求出现审批横幅（允许一次/始终/拒绝）
+   - 「取消」会中止本地 opencode 或通知远端取消
+6. 左侧能力面板展示本机与远端 Agent 的健康状态、标签与来源。
+7. 右上角「连接管理」：
+   - 查看本机 `nodeId`、公钥与指纹（可一键复制）
+   - 查看所有 peer 的 URL、方向、连接状态、重试次数
+   - 添加/更新 peer、连接、断开、删除
+   - 所有变更实时写入 `config/peers.json`
+
+---
+
+## 7. HTTP API
+
+所有 `/api/*` 需要 Token（`Authorization: Bearer <token>` 或 `x-x-token`）。
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/health` | 健康检查（免鉴权） |
+| `GET /api/sessions` | 会话列表 |
+| `POST /api/sessions` | 新建会话 `{title?, tags?}` |
+| `GET /api/sessions/:id` | 会话详情 + 消息历史 |
+| `POST /api/sessions/:id/messages` | 发送消息 `{text, target?, tags?}` |
+| `POST /api/sessions/:id/cancel` | 取消 |
+| `POST /api/sessions/:id/approve` | 审批 `{permissionId, response: once\|always\|reject}` |
+| `POST /api/sessions/:id/answer` | 回答提问 `{questionId, text}` |
+| `GET /api/capabilities` | 本机池状态 + 能力注册表 |
+| `GET /api/peers` | 已配置/已连接 peer + 远端能力 |
+| `GET /api/metrics` | 运行指标 |
+| `GET /api/admin/peers` | 连接列表 + 本机身份 |
+| `POST /api/admin/peers` | 新增/更新连接 `{id,url,publicKey,direction?,enabled?}` |
+| `DELETE /api/admin/peers/:id` | 删除连接（同时断开） |
+| `POST /api/admin/peers/:id/connect` | 主动连接/重连 |
+| `POST /api/admin/peers/:id/disconnect` | 断开并停止自动重连 |
+| `GET /api/admin/identity` | 本机 nodeId、公钥、指纹 |
+
+WebSocket：`ws://<host>:8788/ws?token=<token>`
+
+- 服务端事件：`hello`、`session_created`、`route`、`chunk`、`tool`、`question`、`permission`、`done`、`error`、`status`
+- 客户端消息：`message`、`create_session`、`cancel`、`approve`、`answer`、`ping`
+
+---
+
+## 8. 运维
+
+### 8.1 目录与数据
 
 ```text
-x/
-  src/protocol/     信封、消息类型、校验、去重
-  src/connection/   加密、nonce、握手、状态机、PeerLink、PeerManager
-  src/store/        SQLite 初始化与 DAO
-  src/pool/         OpencodeClient、信号量、熔断、Agent 池
-  src/decision/     能力注册表、路由、LLM、上下文预算
-  src/session/      本地/跨节点会话编排
-  src/access/       HTTP / WebSocket / peer gateway
-  web/              无构建静态前端
-  config/           *.example.json
-  tests/            vitest 单元与集成测试
+config/               部署配置（含 keys/，务必妥善保管与备份）
+data/x.db             SQLite（WAL），会话、消息、peer、能力、待投递事件
+web/                  静态前端
 ```
 
-## 实现说明（与设计稿的差异）
+备份：`config/keys/identity.json`、`config/peers.json`、`data/x.db`。
 
-| 项 | 说明 |
+### 8.2 常用检查
+
+```bash
+curl -s http://127.0.0.1:8788/api/health
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8788/api/metrics
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8788/api/peers
+```
+
+### 8.3 安全清单
+
+- [ ] 修改默认 `authToken`，使用强随机值
+- [ ] 只暴露 X 端口；opencode 不暴露公网
+- [ ] 公网使用 TLS（对端用 `wss://`）
+- [ ] 核对双方公钥指纹（`identity` 输出）
+- [ ] `config/keys/` 权限 0600，不提交到仓库
+- [ ] 按需限制 peer 白名单（`peers.json` 仅登记可信节点）
+
+---
+
+## 9. 常见问题
+
+| 现象 | 排查 |
 |---|---|
-| 前端 | 设计稿为 Vite + React；实际用无构建静态页面（原生 JS），减少依赖与部署步骤，接口保持不变 |
-| SQLite 驱动 | 使用 Node 24 内置 `node:sqlite`，无需原生编译 |
-| 跨 X 多轮 | 远端会话在 idle 后保留（默认 TTL 10min）以支持多轮；上行按 `remoteSessionId` 复用 |
-| 多跳 | 按设计仅支持 1 跳，超出直接拒绝 |
-| MCP | 未实现，先提供 HTTP API（后置） |
+| 启动报 `missing identity` | 执行 `npm run keygen` 或重新 `npm run init` |
+| API 返回 401 | `authToken` 不一致；Bearer 头或 `x-x-token` 是否正确 |
+| 消息被回问「需要指定执行者」 | 会话未带标签且无 LLM；用 `target`（`local:oc-1` / `peer:x-b`）或给会话加 `tags` |
+| `peer not connected` | 检查 URL/防火墙/反代 Upgrade；`/api/peers` 是否 active |
+| 握手失败 `fingerprint mismatch` | 双方 `peers.json` 里的公钥不是对方 `identity.json` 的 `publicKey`，重新 `peer-add` |
+| opencode 健康检查失败 | `agents.json.baseUrl` 是否可达；token 是否正确；容器网络是否互通 |
+| 无响应/超时 | 查看 X 日志与 opencode 日志；确认 `/event` SSE 未被代理缓冲 |
+| `npm install` 后 vitest/tsx 报 esbuild 错误 | `npm install-scripts approve esbuild` 后重试 |
+| 多轮后远端报 `unknown session` | 远端会话默认空闲 10 分钟后回收；重新发消息会提示错误，可新建会话 |
 
-## 关键约定
+---
 
-- 只有 X 暴露公网端口；opencode 一律内网。
-- 不引入 Redis / MQ / 注册中心。
-- X 只连接已存在的 opencode 地址，不负责拉起容器。
-- 会话状态唯一归属上行 X；远端只持有执行态。
-- 公钥指纹不匹配立即断开，不降级。
+## 10. 插件化接入（OpenCode）
+
+`plugins/` 用于放置各类 Agent 宿主的 X 接入插件，当前已实现 OpenCode 插件：
+
+- 目录：`plugins/opencode/`
+- 作用：把 X 注册为 OpenCode 原生工具（`x_status / x_agents / x_run / x_send / x_result / x_cancel / x_approve / x_answer / x_peers`），OpenCode 内的 Agent 可直接调度 X 的本地与跨节点 Agent。
+- 兼容：OpenCode 1.19.3 实测加载通过；OpenCode 2.x 按 `@opencode/plugin@2.4.2` 插件 API 实现（同一入口，1.x 用 `server`、2.x 用 `setup`）。
+
+```bash
+npm run plugin:install
+npm run plugin:build
+```
+
+```jsonc
+// OpenCode 1.x：opencode.json
+"plugin": [
+  ["/abs/path/to/x/plugins/opencode", { "baseUrl": "http://127.0.0.1:8788", "token": "<X authToken>" }]
+]
+
+// OpenCode 2.x：opencode.jsonc
+"plugins": [
+  { "package": "/abs/path/to/x/plugins/opencode",
+    "options": { "baseUrl": "http://127.0.0.1:8788", "token": "<X authToken>" } }
+]
+```
+
+详细说明与工具用法见 [plugins/opencode/README.md](plugins/opencode/README.md)，插件总体约定见 [plugins/README.md](plugins/README.md)。
+
+---
+
+## 11. 能力边界
+
+- 联邦仅 1 跳，不支持 A→B→C。
+- 不支持动态 peer 发现、并行 fan-out/聚合、协议灰度升级。
+- 未提供 MCP 接口，机器客户端使用 HTTP API（OpenCode 通过 `plugins/opencode` 原生工具接入）。
+- 插件侧暂未实现「把 OpenCode 会话作为 X 原生 peer」的 WSS 桥接。
+- X 不负责拉起/重启 opencode 容器。
+- 多租户与细粒度 RBAC 未实现，当前为单 Token + peer 白名单模型。

@@ -1,0 +1,175 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { startFakeOpencode } from './helpers/fakeOpencode';
+import { createTestNode, waitFor, sleep, type TestNode } from './helpers/testNode';
+import { generateIdentity } from '../src/connection/crypto';
+
+const cleanups: (() => Promise<void>)[] = [];
+afterAll(async () => {
+  for (const cleanup of cleanups.reverse()) {
+    await cleanup().catch(() => undefined);
+  }
+});
+
+function apiBase(node: TestNode): string {
+  return `http://127.0.0.1:${node.port}`;
+}
+
+function authHeaders(token = 'admin-token'): Record<string, string> {
+  return { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+}
+
+describe('admin console API', () => {
+  it('lists, adds, disconnects, reconnects and removes peers', async () => {
+    const fakeA = await startFakeOpencode({ chunks: ['a'] });
+    const fakeB = await startFakeOpencode({ chunks: ['b'] });
+    cleanups.push(() => fakeA.close(), () => fakeB.close());
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+
+    const nodeB = await createTestNode({
+      nodeId: 'x-b',
+      identity: identityB,
+      authToken: 'admin-token',
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['b'], maxConcurrency: 1 }],
+      peers: [
+        { id: 'x-a', url: 'ws://127.0.0.1:1/peer', publicKey: identityA.publicKey, direction: 'inbound', enabled: true },
+      ],
+    });
+    cleanups.push(() => nodeB.close());
+
+    const nodeA = await createTestNode({
+      nodeId: 'x-a',
+      identity: identityA,
+      authToken: 'admin-token',
+      agents: [{ id: 'oc-a', baseUrl: fakeA.url, tags: ['a'], maxConcurrency: 1 }],
+      peers: [],
+    });
+    cleanups.push(() => nodeA.close());
+
+    // unauthorized
+    expect((await fetch(`${apiBase(nodeA)}/api/admin/peers`)).status).toBe(401);
+
+    const empty = await fetch(`${apiBase(nodeA)}/api/admin/peers`, { headers: authHeaders() });
+    const emptyBody = (await empty.json()) as { peers: unknown[]; identity: { fingerprint: string } };
+    expect(empty.status).toBe(200);
+    expect(emptyBody.peers).toEqual([]);
+    expect(emptyBody.identity.fingerprint).toBe(identityA.fingerprint);
+
+    const add = await fetch(`${apiBase(nodeA)}/api/admin/peers`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        id: 'x-b',
+        url: `ws://127.0.0.1:${nodeB.port}/peer`,
+        publicKey: identityB.publicKey,
+        direction: 'outbound',
+      }),
+    });
+    const addBody = (await add.json()) as { peer: { id: string; active: boolean }; fingerprint: string };
+    expect(add.status).toBe(201);
+    expect(addBody.fingerprint).toBe(identityB.fingerprint);
+
+    await waitFor(() => nodeA.peers.isActive('x-b'), 8000, 'x-b active');
+    await waitFor(() => nodeB.peers.isActive('x-a'), 8000, 'x-a active');
+
+    const listed = await fetch(`${apiBase(nodeA)}/api/admin/peers`, { headers: authHeaders() });
+    const listedBody = (await listed.json()) as { peers: { id: string; active: boolean }[] };
+    expect(listedBody.peers.find((p) => p.id === 'x-b')?.active).toBe(true);
+
+    const filePath = join(nodeA.config.configDir, 'peers.json');
+    expect(existsSync(filePath)).toBe(true);
+    expect((JSON.parse(readFileSync(filePath, 'utf8')) as { peers: { id: string }[] }).peers[0].id).toBe('x-b');
+
+    // disconnect: link drops and must stay down
+    const disconnect = await fetch(`${apiBase(nodeA)}/api/admin/peers/x-b/disconnect`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const disconnectBody = (await disconnect.json()) as { peer: { manualDisconnected: boolean } };
+    expect(disconnect.status).toBe(200);
+    expect(disconnectBody.peer.manualDisconnected).toBe(true);
+    await waitFor(() => !nodeA.peers.isActive('x-b'), 3000, 'x-b inactive');
+    await sleep(400);
+    expect(nodeA.peers.isActive('x-b')).toBe(false);
+
+    // reconnect
+    const connect = await fetch(`${apiBase(nodeA)}/api/admin/peers/x-b/connect`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const connectBody = (await connect.json()) as { result: string };
+    expect(connect.status).toBe(200);
+    expect(connectBody.result).toBe('dialing');
+    await waitFor(() => nodeA.peers.isActive('x-b'), 8000, 'x-b active again');
+
+    // delete
+    const removed = await fetch(`${apiBase(nodeA)}/api/admin/peers/x-b`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    expect(removed.status).toBe(200);
+    await waitFor(() => !nodeA.peers.isActive('x-b'), 3000, 'x-b removed');
+    const afterDelete = await fetch(`${apiBase(nodeA)}/api/admin/peers`, { headers: authHeaders() });
+    const afterDeleteBody = (await afterDelete.json()) as { peers: unknown[] };
+    expect(afterDeleteBody.peers).toEqual([]);
+    expect((JSON.parse(readFileSync(filePath, 'utf8')) as { peers: unknown[] }).peers).toEqual([]);
+  }, 40000);
+
+  it('rejects invalid peer input', async () => {
+    const fake = await startFakeOpencode({ chunks: ['x'] });
+    cleanups.push(() => fake.close());
+    const node = await createTestNode({
+      nodeId: 'x-a',
+      authToken: 'admin-token',
+      agents: [{ id: 'oc-a', baseUrl: fake.url, tags: ['a'], maxConcurrency: 1 }],
+      peers: [],
+    });
+    cleanups.push(() => node.close());
+
+    const cases = [
+      {},
+      { id: 'x-b', url: 'http://not-ws', publicKey: 'bad' },
+      { id: 'x-a', url: 'ws://h/peer', publicKey: generateIdentity(1024).publicKey },
+      { id: 'x-b', url: 'ws://h/peer', publicKey: 'not-a-key' },
+    ];
+    for (const body of cases) {
+      const response = await fetch(`${apiBase(node)}/api/admin/peers`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it('starts even when configured peers are unreachable', async () => {
+    const fake = await startFakeOpencode({ chunks: ['x'] });
+    cleanups.push(() => fake.close());
+    const node = await createTestNode({
+      nodeId: 'x-a',
+      authToken: 'admin-token',
+      agents: [{ id: 'oc-a', baseUrl: fake.url, tags: ['a'], maxConcurrency: 1 }],
+      peers: [
+        {
+          id: 'x-down',
+          url: 'ws://127.0.0.1:1/peer',
+          publicKey: generateIdentity(1024).publicKey,
+          direction: 'outbound',
+          enabled: true,
+        },
+      ],
+    });
+    cleanups.push(() => node.close());
+
+    const health = await fetch(`${apiBase(node)}/api/health`);
+    expect(health.status).toBe(200);
+    await sleep(400);
+    const list = await fetch(`${apiBase(node)}/api/admin/peers`, { headers: authHeaders() });
+    const body = (await list.json()) as { peers: { id: string; active: boolean; attempts: number }[] };
+    const peer = body.peers.find((p) => p.id === 'x-down');
+    expect(peer?.active).toBe(false);
+    expect(peer?.attempts).toBeGreaterThan(0);
+  });
+});

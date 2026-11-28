@@ -30,13 +30,27 @@ interface DialState {
   stopped: boolean;
 }
 
+export interface PeerStatus {
+  id: string;
+  url: string;
+  publicKey: string;
+  direction: PeerConfig['direction'];
+  enabled: boolean;
+  active: boolean;
+  state: 'idle' | 'disconnected' | string;
+  attempts: number;
+  manualDisconnected: boolean;
+}
+
 export class PeerManager {
   private readonly peers = new Map<string, PeerConfig>();
   private readonly links = new Map<string, PeerLink>();
   private readonly dials = new Map<string, DialState>();
   private readonly logger: Logger;
   private readonly options: PeerManagerOptions;
+  private readonly manualStop = new Set<string>();
   private stopped = false;
+  private started = false;
 
   constructor(options: PeerManagerOptions) {
     this.options = options;
@@ -50,6 +64,7 @@ export class PeerManager {
 
   start(): void {
     this.stopped = false;
+    this.started = true;
     for (const peer of this.peers.values()) {
       if (this.shouldDial(peer)) {
         this.scheduleDial(peer, 0);
@@ -59,6 +74,7 @@ export class PeerManager {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.started = false;
     for (const state of this.dials.values()) {
       state.stopped = true;
       if (state.timer) {
@@ -86,6 +102,106 @@ export class PeerManager {
 
   isActive(peerId: string): boolean {
     return this.links.get(peerId)?.isActive ?? false;
+  }
+
+  listPeers(): PeerStatus[] {
+    return [...this.peers.values()].map((peer) => this.statusOf(peer));
+  }
+
+  getPeerStatus(peerId: string): PeerStatus | undefined {
+    const peer = this.peers.get(peerId);
+    return peer ? this.statusOf(peer) : undefined;
+  }
+
+  /** Adds or updates a peer at runtime; persists nothing (caller owns the config file). */
+  addPeer(peer: PeerConfig): void {
+    const existing = this.peers.get(peer.id);
+    const changed =
+      !existing ||
+      existing.url !== peer.url ||
+      existing.publicKey !== peer.publicKey ||
+      existing.direction !== peer.direction;
+    if (changed) {
+      this.clearDial(peer.id);
+      this.links.get(peer.id)?.close('peer configuration changed');
+    }
+    if (!peer.enabled) {
+      this.peers.delete(peer.id);
+      this.disconnectPeer(peer.id);
+      return;
+    }
+    this.peers.set(peer.id, peer);
+    this.manualStop.delete(peer.id);
+    if (this.started && this.shouldDial(peer)) {
+      this.scheduleDial(peer, 0);
+    }
+  }
+
+  removePeer(peerId: string): void {
+    this.clearDial(peerId);
+    this.manualStop.delete(peerId);
+    this.dials.delete(peerId);
+    this.peers.delete(peerId);
+    this.links.get(peerId)?.close('peer removed');
+  }
+
+  /** Stops reconnecting and drops the live link, keeping the peer configured. */
+  disconnectPeer(peerId: string): void {
+    this.clearDial(peerId);
+    const peer = this.peers.get(peerId);
+    if (peer) {
+      this.manualStop.add(peerId);
+    }
+    this.links.get(peerId)?.close('manually disconnected');
+  }
+
+  connectPeer(peerId: string): 'dialing' | 'inbound-only' | 'not-started' | 'disabled' | 'unknown' {
+    const peer = this.peers.get(peerId);
+    if (!peer) {
+      return 'unknown';
+    }
+    if (!peer.enabled) {
+      return 'disabled';
+    }
+    this.manualStop.delete(peerId);
+    this.clearDial(peerId);
+    if (!this.started) {
+      return 'not-started';
+    }
+    if (!this.shouldDial(peer)) {
+      return 'inbound-only';
+    }
+    const state = this.dials.get(peerId);
+    if (state) {
+      state.attempts = 0;
+    }
+    this.scheduleDial(peer, 0);
+    return 'dialing';
+  }
+
+  private statusOf(peer: PeerConfig): PeerStatus {
+    const link = this.links.get(peer.id);
+    const dial = this.dials.get(peer.id);
+    const manual = this.manualStop.has(peer.id);
+    return {
+      id: peer.id,
+      url: peer.url,
+      publicKey: peer.publicKey,
+      direction: peer.direction,
+      enabled: peer.enabled,
+      active: link?.isActive ?? false,
+      state: link?.state ?? (manual ? 'disconnected' : 'idle'),
+      attempts: dial?.attempts ?? 0,
+      manualDisconnected: manual,
+    };
+  }
+
+  private clearDial(peerId: string): void {
+    const state = this.dials.get(peerId);
+    if (state?.timer) {
+      clearTimeout(state.timer);
+      state.timer = undefined;
+    }
   }
 
   sendTo<T extends MessageType>(peerId: string, type: T, payload: PayloadByType[T], meta: SendMeta = {}): void {
@@ -200,7 +316,7 @@ export class PeerManager {
   }
 
   private scheduleDial(peer: PeerConfig, delayMs: number): void {
-    if (this.stopped) {
+    if (this.stopped || this.manualStop.has(peer.id)) {
       return;
     }
     const state = this.dials.get(peer.id) ?? { attempts: 0, stopped: false };
@@ -249,7 +365,7 @@ export class PeerManager {
   }
 
   private backoff(peer: PeerConfig): void {
-    if (this.stopped) {
+    if (this.stopped || this.manualStop.has(peer.id)) {
       return;
     }
     const state = this.dials.get(peer.id) ?? { attempts: 0, stopped: false };

@@ -392,3 +392,141 @@ $('token').value = state.token;
 if (state.token) {
   connect();
 }
+
+// ---------------- admin console ----------------
+let currentView = 'chat';
+
+function setView(view) {
+  currentView = view;
+  for (const button of document.querySelectorAll('.view-tabs button')) {
+    button.classList.toggle('active', button.dataset.view === view);
+  }
+  $('chatView').classList.toggle('hidden', view !== 'chat');
+  $('adminView').classList.toggle('hidden', view !== 'admin');
+  if (view === 'admin') {
+    state.token = $('token').value.trim() || state.token;
+    loadAdmin().catch((error) => toast(error.message));
+    refreshCapabilities().catch(() => {});
+  }
+}
+
+for (const button of document.querySelectorAll('.view-tabs button')) {
+  button.onclick = () => setView(button.dataset.view);
+}
+
+async function loadAdmin() {
+  const data = await api('/api/admin/peers');
+  $('adminNodeId').textContent = data.nodeId || '-';
+  $('adminFingerprint').textContent = data.identity?.fingerprint || '-';
+  $('adminPublicKey').value = data.identity?.publicKey || '';
+  renderPeers(data.peers || []);
+}
+
+function renderPeers(peers) {
+  const tbody = $('peerRows');
+  if (!peers.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无连接配置</td></tr>';
+    return;
+  }
+  tbody.innerHTML = '';
+  for (const peer of peers) {
+    const row = document.createElement('tr');
+    const statusText = peer.active ? '已连接' : peer.manualDisconnected ? '已断开' : peer.state;
+    const badgeClass = peer.active ? 'ok' : peer.manualDisconnected ? 'off' : 'idle';
+    row.innerHTML = `
+      <td class="mono">${escapeHtml(peer.id)}</td>
+      <td class="mono">${escapeHtml(peer.url)}</td>
+      <td>${escapeHtml(peer.direction)}</td>
+      <td><span class="badge ${badgeClass}">${escapeHtml(statusText)}</span></td>
+      <td>${peer.attempts}</td>
+      <td class="peer-actions"></td>`;
+    const actions = row.querySelector('.peer-actions');
+    const connect = document.createElement('button');
+    connect.className = 'primary';
+    connect.textContent = peer.active ? '重连' : '连接';
+    connect.onclick = () => peerAction(peer.id, 'connect', connect);
+    const disconnect = document.createElement('button');
+    disconnect.className = 'ghost';
+    disconnect.textContent = '断开';
+    disconnect.disabled = !peer.active && peer.manualDisconnected;
+    disconnect.onclick = () => peerAction(peer.id, 'disconnect', disconnect);
+    const remove = document.createElement('button');
+    remove.className = 'ghost';
+    remove.textContent = '删除';
+    remove.onclick = () => peerAction(peer.id, 'delete', remove);
+    actions.append(connect, disconnect, remove);
+    tbody.appendChild(row);
+  }
+}
+
+async function peerAction(id, action, button) {
+  if (action === 'delete' && !confirm(`删除连接 ${id}？`)) {
+    return;
+  }
+  button.disabled = true;
+  try {
+    if (action === 'delete') {
+      await api(`/api/admin/peers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      toast(`已删除 ${id}`);
+    } else {
+      const data = await api(`/api/admin/peers/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
+      toast(action === 'connect' ? `连接 ${id}: ${data.result || 'ok'}` : `已断开 ${id}`);
+    }
+    await loadAdmin();
+    await refreshCapabilities().catch(() => {});
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function refreshCapabilities() {
+  const data = await api('/api/capabilities');
+  renderCapabilities(data.registry || []);
+  if (data.local && data.peers && $('nodeInfo').textContent === '未连接') {
+    $('nodeInfo').textContent = `${data.local.length} agents · ${data.peers.length} peers`;
+  }
+}
+
+$('peerForm').onsubmit = async (event) => {
+  event.preventDefault();
+  state.token = $('token').value.trim() || state.token;
+  const payload = {
+    id: $('peerId').value.trim(),
+    url: $('peerUrl').value.trim(),
+    publicKey: $('peerPublicKey').value.trim(),
+    direction: $('peerDirection').value,
+  };
+  try {
+    await api('/api/admin/peers', { method: 'POST', body: JSON.stringify(payload) });
+    toast(`已保存 ${payload.id}`);
+    $('peerForm').reset();
+    await loadAdmin();
+    await refreshCapabilities().catch(() => {});
+  } catch (error) {
+    toast(error.message);
+  }
+};
+
+$('refreshPeers').onclick = () => loadAdmin().catch((error) => toast(error.message));
+
+$('copyPublicKey').onclick = async () => {
+  const value = $('adminPublicKey').value;
+  try {
+    await navigator.clipboard.writeText(value);
+    toast('公钥已复制');
+  } catch {
+    $('adminPublicKey').select();
+    document.execCommand('copy');
+    toast('公钥已复制');
+  }
+};
+
+// keep the admin view fresh while it is open
+setInterval(() => {
+  if (currentView === 'admin' && !$('adminView').classList.contains('hidden')) {
+    loadAdmin().catch(() => {});
+    refreshCapabilities().catch(() => {});
+  }
+}, 4000);

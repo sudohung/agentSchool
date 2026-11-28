@@ -2,6 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { loadConfig, ensureRuntimeDirs, type PeerConfig } from './config/config';
+import { PeerConfigStore } from './config/peerConfigStore';
 import { createLogger } from './logger';
 import { generateIdentity, fingerprintOfPublicKey } from './connection/crypto';
 import { NonceStore } from './connection/nonceStore';
@@ -253,6 +254,7 @@ async function cmdServe(): Promise<void> {
   });
 
   const webDir = resolve(process.env.X_WEB_DIR ?? resolve(process.cwd(), 'web'));
+  const peerConfigs = new PeerConfigStore(join(config.configDir, 'peers.json'));
   const access = new AccessServer({
     config,
     store,
@@ -260,6 +262,7 @@ async function cmdServe(): Promise<void> {
     registry,
     sessions,
     peers: peerManager,
+    peerConfigs,
     webDir,
     logger,
   });

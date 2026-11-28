@@ -67,7 +67,7 @@ const agentsFileSchema = z.object({
   ),
 });
 
-const peersFileSchema = z.object({
+export const peersFileSchema = z.object({
   peers: z.array(
     z.object({
       id: z.string().min(1),
