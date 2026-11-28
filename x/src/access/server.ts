@@ -9,6 +9,8 @@ import type { CapabilityRegistry } from '../decision/registry';
 import type { SessionManager, SessionEvent } from '../session/sessionManager';
 import type { PeerManager } from '../connection/peerManager';
 import type { PeerConfigStore } from '../config/peerConfigStore';
+import type { ProfileConfigStore } from '../config/profileConfigStore';
+import type { AgentProfileConfig } from '../config/config';
 import { fingerprintOfPublicKey } from '../connection/crypto';
 import type { Store } from '../store/dao';
 
@@ -20,6 +22,7 @@ export interface AccessServerOptions {
   sessions: SessionManager;
   peers: PeerManager;
   peerConfigs: PeerConfigStore;
+  profileConfigs: ProfileConfigStore;
   webDir: string;
   logger?: Logger;
 }
@@ -284,6 +287,68 @@ export class AccessServer {
           fingerprint: this.options.config.identity.fingerprint,
         });
       }
+      if (url.pathname === '/api/admin/agents' && method === 'GET') {
+        return this.json(res, 200, { profiles: this.options.pool.listProfiles() });
+      }
+      if (url.pathname === '/api/admin/agents' && method === 'POST') {
+        const parsed = this.parseProfileInput(await this.readJson(req));
+        if ('error' in parsed) {
+          return this.json(res, 400, { error: parsed.error });
+        }
+        try {
+          this.options.pool.upsertProfile(parsed.profile);
+          this.options.profileConfigs.save(this.options.pool.exportProfiles());
+          this.afterPoolChange();
+          return this.json(res, 201, {
+            profile: this.options.pool.listProfiles().find((profile) => profile.id === parsed.profile.id),
+          });
+        } catch (error) {
+          return this.json(res, 409, { error: (error as Error).message });
+        }
+      }
+      if (parts.length >= 4 && parts[1] === 'admin' && parts[2] === 'agents') {
+        const profileId = decodeURIComponent(parts[3]);
+        if (method === 'DELETE' && parts.length === 4) {
+          try {
+            this.options.pool.removeProfile(profileId);
+            this.options.profileConfigs.save(this.options.pool.exportProfiles());
+            this.afterPoolChange();
+            return this.json(res, 200, { removed: true, id: profileId });
+          } catch (error) {
+            const status = (error as Error).message.includes('busy') ? 409 : 404;
+            return this.json(res, status, { error: (error as Error).message });
+          }
+        }
+        if (method === 'POST' && parts.length === 5 && parts[4] === 'test') {
+          try {
+            const ok = await this.options.pool.testProfile(profileId);
+            this.afterPoolChange(false);
+            return this.json(res, 200, { healthy: ok });
+          } catch (error) {
+            return this.json(res, 404, { error: (error as Error).message });
+          }
+        }
+        if (method === 'POST' && parts.length === 5 && parts[4] === 'toggle') {
+          const body = await this.readJson(req);
+          if (typeof body.enabled !== 'boolean') {
+            return this.json(res, 400, { error: 'enabled must be boolean' });
+          }
+          const current = this.options.pool.getProfile(profileId);
+          if (!current) {
+            return this.json(res, 404, { error: 'profile not found' });
+          }
+          try {
+            this.options.pool.upsertProfile({ ...current, enabled: body.enabled });
+            this.options.profileConfigs.save(this.options.pool.exportProfiles());
+            this.afterPoolChange();
+            return this.json(res, 200, {
+              profile: this.options.pool.listProfiles().find((profile) => profile.id === profileId),
+            });
+          } catch (error) {
+            return this.json(res, 409, { error: (error as Error).message });
+          }
+        }
+      }
       if (url.pathname === '/api/admin/peers' && method === 'GET') {
         return this.json(res, 200, {
           nodeId: this.options.config.nodeId,
@@ -427,6 +492,53 @@ export class AccessServer {
     } catch {
       this.json(res, 404, { error: 'not found' });
     }
+  }
+
+  private afterPoolChange(refreshRegistry = true): void {
+    this.options.store.capabilities.replaceSource('local', this.options.pool.localCapabilities());
+    if (refreshRegistry) {
+      this.options.peers.broadcastCapabilities();
+    }
+  }
+
+  private parseProfileInput(body: Record<string, unknown>): { profile: AgentProfileConfig } | { error: string } {
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim().replace(/\/+$/, '') : '';
+    if (!id) return { error: 'id is required' };
+    if (!baseUrl) return { error: 'baseUrl is required' };
+    try {
+      const url = new URL(baseUrl);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        return { error: 'baseUrl must be http(s)' };
+      }
+    } catch {
+      return { error: 'baseUrl must be a valid URL' };
+    }
+    const token = typeof body.token === 'string' && body.token.trim() ? body.token.trim() : undefined;
+    const tags = Array.isArray(body.tags)
+      ? body.tags.map((tag) => String(tag).trim()).filter(Boolean)
+      : typeof body.tags === 'string'
+        ? body.tags.split(',').map((tag) => tag.trim()).filter(Boolean)
+        : [];
+    const maxConcurrency = body.maxConcurrency === undefined ? 1 : Number(body.maxConcurrency);
+    if (!Number.isFinite(maxConcurrency) || maxConcurrency < 1) {
+      return { error: 'maxConcurrency must be a positive number' };
+    }
+    return {
+      profile: {
+        id,
+        instanceId: typeof body.instanceId === 'string' && body.instanceId.trim() ? body.instanceId.trim() : id,
+        baseUrl,
+        token,
+        model: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined,
+        agent: typeof body.agent === 'string' && body.agent.trim() ? body.agent.trim() : undefined,
+        tags,
+        maxConcurrency: Math.floor(maxConcurrency),
+        readOnly: body.readOnly === true,
+        internal: body.internal === true,
+        enabled: body.enabled === undefined ? true : Boolean(body.enabled),
+      },
+    };
   }
 
   private parsePeerInput(body: Record<string, unknown>): { peer: PeerConfig } | { error: string } {

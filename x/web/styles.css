@@ -126,8 +126,16 @@ button.wide { width: 100%; }
 .peer-form label.full { grid-column: 1 / -1; }
 .peer-form input, .peer-form select, .peer-form textarea { width: 100%; }
 .peer-form button { grid-column: 1 / -1; justify-self: start; }
+.agent-form { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; align-items: end; }
+.agent-form label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.agent-form label.check { flex-direction: row; align-items: center; gap: 8px; padding-bottom: 9px; }
+.agent-form input { width: 100%; }
+.agent-form input[type="checkbox"] { width: auto; }
+.agent-form-actions { grid-column: 1 / -1; display: flex; gap: 8px; }
+.agent-table .badge { white-space: nowrap; }
 @media (max-width: 860px) {
   .view-tabs { display: none; }
+  .agent-form { grid-template-columns: 1fr; }
   .admin { padding: 16px; }
   .identity-grid { grid-template-columns: 1fr; }
   .peer-form { grid-template-columns: 1fr; }

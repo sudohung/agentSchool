@@ -210,7 +210,7 @@ export const peersFileSchema = z.object({
   ),
 });
 
-const profilesFileSchema = z.object({
+export const profilesFileSchema = z.object({
   profiles: z.array(
     z.object({
       id: z.string().min(1),

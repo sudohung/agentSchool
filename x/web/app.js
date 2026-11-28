@@ -8,6 +8,7 @@ const state = {
   permission: null,
   reconnectTimer: null,
   manualClose: false,
+  editingAgentId: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -393,6 +394,164 @@ if (state.token) {
   connect();
 }
 
+
+// ---------------- agent pool ----------------
+async function loadAgents() {
+  const data = await api('/api/admin/agents');
+  renderAgents(data.profiles || []);
+}
+
+function renderAgents(profiles) {
+  const tbody = $('agentRows');
+  if (!profiles.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无 Agent 配置</td></tr>';
+    return;
+  }
+  tbody.innerHTML = '';
+  for (const profile of profiles) {
+    const row = document.createElement('tr');
+    const status = !profile.enabled ? '已禁用' : profile.healthy === false ? '异常' : profile.healthy === true ? '健康' : '待检测';
+    const badgeClass = !profile.enabled ? 'idle' : profile.healthy === false ? 'off' : profile.healthy === true ? 'ok' : 'idle';
+    const breaker = profile.breaker && profile.breaker !== 'closed' ? ` · ${escapeHtml(profile.breaker)}` : '';
+    const labels = [profile.internal ? '<span class="badge idle">internal</span>' : '', profile.readOnly ? '<span class="badge idle">readOnly</span>' : ''].join(' ');
+    row.innerHTML = `
+      <td><div class="mono">${escapeHtml(profile.id)}</div><div class="muted mono">${escapeHtml(profile.instanceId)}</div>${labels}</td>
+      <td class="mono">${escapeHtml(profile.baseUrl)}</td>
+      <td>${(profile.tags || []).map(escapeHtml).join(' · ') || '<span class="muted">no tags</span>'}${profile.model ? '<div class="muted mono">' + escapeHtml(profile.model) + '</div>' : ''}</td>
+      <td>${profile.active ?? 0} / ${profile.maxConcurrency}<div class="muted">排队 ${profile.queued ?? 0}</div></td>
+      <td><span class="badge ${badgeClass}">${escapeHtml(status)}</span><div class="muted">${breaker}</div></td>
+      <td class="peer-actions"></td>`;
+    const actions = row.querySelector('.peer-actions');
+    const test = document.createElement('button');
+    test.className = 'primary';
+    test.textContent = '测试';
+    test.disabled = !profile.enabled;
+    test.onclick = () => agentTest(profile.id, test);
+    const edit = document.createElement('button');
+    edit.className = 'ghost';
+    edit.textContent = '编辑';
+    edit.onclick = () => editAgent(profile);
+    const toggle = document.createElement('button');
+    toggle.className = 'ghost';
+    toggle.textContent = profile.enabled ? '禁用' : '启用';
+    toggle.onclick = () => agentToggle(profile, toggle);
+    const remove = document.createElement('button');
+    remove.className = 'ghost';
+    remove.textContent = '删除';
+    remove.disabled = profile.internal;
+    remove.onclick = () => agentRemove(profile, remove);
+    actions.append(test, edit, toggle, remove);
+    tbody.appendChild(row);
+  }
+}
+
+function editAgent(profile) {
+  state.editingAgentId = profile.id;
+  $('agentFormTitle').textContent = `编辑 ${profile.id}`;
+  $('agentId').value = profile.id;
+  $('agentId').readOnly = true;
+  $('agentInstanceId').value = profile.instanceId || '';
+  $('agentBaseUrl').value = profile.baseUrl || '';
+  $('agentToken').value = '';
+  $('agentToken').placeholder = '留空保持原有 Token 不变';
+  $('agentModel').value = profile.model || '';
+  $('agentName').value = profile.agent || '';
+  $('agentTags').value = (profile.tags || []).join(', ');
+  $('agentMaxConcurrency').value = profile.maxConcurrency || 1;
+  $('agentEnabled').checked = profile.enabled !== false;
+  $('agentInternal').checked = !!profile.internal;
+  $('agentReadOnly').checked = !!profile.readOnly;
+  $('agentBaseUrl').focus();
+}
+
+function resetAgentForm() {
+  state.editingAgentId = null;
+  $('agentFormTitle').textContent = '添加 opencode 实例';
+  $('agentForm').reset();
+  $('agentId').readOnly = false;
+  $('agentMaxConcurrency').value = 1;
+  $('agentEnabled').checked = true;
+  $('agentToken').placeholder = '留空表示不修改 / 无 Token';
+}
+
+async function agentTest(id, button) {
+  button.disabled = true;
+  try {
+    const data = await api(`/api/admin/agents/${encodeURIComponent(id)}/test`, { method: 'POST' });
+    toast(`${id}: ${data.healthy ? '健康' : '不可达'}`);
+    await loadAgents();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function agentToggle(profile, button) {
+  button.disabled = true;
+  try {
+    await api(`/api/admin/agents/${encodeURIComponent(profile.id)}/toggle`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled: !profile.enabled }),
+    });
+    toast(`${profile.id} 已${profile.enabled ? '禁用' : '启用'}`);
+    await loadAgents();
+    await refreshCapabilities().catch(() => {});
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function agentRemove(profile, button) {
+  if (!confirm(`删除 Agent ${profile.id}？`)) return;
+  button.disabled = true;
+  try {
+    await api(`/api/admin/agents/${encodeURIComponent(profile.id)}`, { method: 'DELETE' });
+    toast(`已删除 ${profile.id}`);
+    if (state.editingAgentId === profile.id) resetAgentForm();
+    await loadAgents();
+    await refreshCapabilities().catch(() => {});
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+$('agentForm').onsubmit = async (event) => {
+  event.preventDefault();
+  state.token = $('token').value.trim() || state.token;
+  const token = $('agentToken').value.trim();
+  const payload = {
+    id: $('agentId').value.trim(),
+    instanceId: $('agentInstanceId').value.trim() || undefined,
+    baseUrl: $('agentBaseUrl').value.trim(),
+    model: $('agentModel').value.trim() || undefined,
+    agent: $('agentName').value.trim() || undefined,
+    tags: $('agentTags').value.split(',').map((tag) => tag.trim()).filter(Boolean),
+    maxConcurrency: Number($('agentMaxConcurrency').value) || 1,
+    enabled: $('agentEnabled').checked,
+    internal: $('agentInternal').checked,
+    readOnly: $('agentReadOnly').checked,
+  };
+  if (token) payload.token = token;
+  if (state.editingAgentId) payload.id = state.editingAgentId;
+  try {
+    await api('/api/admin/agents', { method: 'POST', body: JSON.stringify(payload) });
+    toast(`已保存 ${payload.id}`);
+    resetAgentForm();
+    await loadAgents();
+    await refreshCapabilities().catch(() => {});
+  } catch (error) {
+    toast(error.message);
+  }
+};
+
+$('agentCancelEdit').onclick = resetAgentForm;
+$('refreshAgents').onclick = () => loadAgents().catch((error) => toast(error.message));
+
 // ---------------- admin console ----------------
 let currentView = 'chat';
 
@@ -403,10 +562,15 @@ function setView(view) {
   }
   $('chatView').classList.toggle('hidden', view !== 'chat');
   $('adminView').classList.toggle('hidden', view !== 'admin');
+  $('agentsView').classList.toggle('hidden', view !== 'agents');
   if (view === 'admin') {
     state.token = $('token').value.trim() || state.token;
     loadAdmin().catch((error) => toast(error.message));
     refreshCapabilities().catch(() => {});
+  }
+  if (view === 'agents') {
+    state.token = $('token').value.trim() || state.token;
+    loadAgents().catch((error) => toast(error.message));
   }
 }
 
@@ -528,5 +692,8 @@ setInterval(() => {
   if (currentView === 'admin' && !$('adminView').classList.contains('hidden')) {
     loadAdmin().catch(() => {});
     refreshCapabilities().catch(() => {});
+  }
+  if (currentView === 'agents' && !$('agentsView').classList.contains('hidden') && !state.editingAgentId) {
+    loadAgents().catch(() => {});
   }
 }, 4000);

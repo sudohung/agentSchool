@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { loadConfig, ensureRuntimeDirs, type PeerConfig } from './config/config';
 import { PeerConfigStore } from './config/peerConfigStore';
+import { ProfileConfigStore } from './config/profileConfigStore';
 import { createLogger } from './logger';
 import { generateIdentity, fingerprintOfPublicKey } from './connection/crypto';
 import { AccessServer } from './access/server';
@@ -203,6 +204,8 @@ async function cmdServe(): Promise<void> {
   const node = createXNode(config, { store, logger, persistence });
   const webDir = resolve(process.env.X_WEB_DIR ?? resolve(process.cwd(), 'web'));
   const peerConfigs = new PeerConfigStore(join(config.configDir, 'peers.json'));
+  const profileConfigs = new ProfileConfigStore(join(config.configDir, 'profiles.json'));
+  profileConfigs.ensure(config.profiles);
   const access = new AccessServer({
     config,
     store,
@@ -211,6 +214,7 @@ async function cmdServe(): Promise<void> {
     sessions: node.sessions,
     peers: node.peers,
     peerConfigs,
+    profileConfigs,
     webDir,
     logger,
   });

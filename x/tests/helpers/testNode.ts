@@ -9,6 +9,7 @@ import type { CapabilityRegistry } from '../../src/decision/registry';
 import type { SessionManager } from '../../src/session/sessionManager';
 import { AccessServer } from '../../src/access/server';
 import { PeerConfigStore } from '../../src/config/peerConfigStore';
+import { ProfileConfigStore } from '../../src/config/profileConfigStore';
 import { createXNode } from '../../src/core/node';
 import { openDatabase, closeDatabase } from '../../src/store/db';
 import { Store } from '../../src/store/dao';
@@ -70,6 +71,8 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
   const node = createXNode(config, { store, logger: silentLogger });
   const peerConfigs = new PeerConfigStore(join(config.configDir, 'peers.json'));
   peerConfigs.save(config.peers);
+  const profileConfigs = new ProfileConfigStore(join(config.configDir, 'profiles.json'));
+  profileConfigs.ensure(config.profiles);
   const access = new AccessServer({
     config,
     store,
@@ -78,6 +81,7 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     sessions: node.sessions,
     peers: node.peers,
     peerConfigs,
+    profileConfigs,
     webDir: resolve(process.cwd(), 'web'),
     logger: silentLogger,
   });

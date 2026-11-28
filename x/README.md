@@ -3,6 +3,7 @@
 X 是一个可部署的 Agent 协作节点：对内驱动本机多个 opencode 实例，对外以 Web 和「另一个 X」为接入端。多个 X 通过 WebSocket 长连接组成联邦，把任务与会话转发到其他网络的 Agent 上执行。
 
 - 设计文档：[docs/design.md](docs/design.md)
+- 面向 Agent 的 Docker 部署手册：[docs/agent-docker-deployment.md](docs/agent-docker-deployment.md)
 - 目标与验收：[GOAL.md](GOAL.md)
 - 任务清单：[TODO.md](TODO.md)
 
@@ -223,6 +224,8 @@ sudo journalctl -u x-node -f
 
 ## 3. Docker 部署
 
+> 由自动化 Agent 执行部署时，优先按 [面向 Agent 的 Docker 部署操作手册](docs/agent-docker-deployment.md) 执行，其中包含前置检查、验证证据、备份与回滚约束。
+
 ### 3.1 准备配置
 
 ```bash
@@ -320,7 +323,19 @@ npx tsx src/main.ts peer-add \
 
 管理后台的操作与直接编辑 `peers.json` 等价，重启后依然生效。
 
-### 4.4 重启并确认
+### 4.4 通过管理后台管理 Agent 池（可选）
+
+Web 右上角「Agent 池」可以动态管理本机可调度的 opencode 实例：
+
+1. 「添加 opencode 实例」填写 Profile ID、实例 ID、Base URL、可选 Token/模型/Agent、标签与最大并发。
+2. 保存后立即写入 `config/profiles.json`，立即加入调度池，并向已连接 Peer 广播能力变化。
+3. 列表支持测试健康、编辑、启用/禁用、删除；内部路由 profile（如 `x-router`）会标记 `internal`，默认不允许删除。
+4. 正在执行或排队中的 profile 不允许删除/禁用，需先停止相关会话，避免中断任务。
+5. 同一 `instanceId` 复用同一个 opencode 进程；若修改 baseUrl/token，建议使用新的 `instanceId`。
+
+> `profiles.json` 可能包含 opencode Token，文件以 `0600` 权限写入，且已加入 `.gitignore`。
+
+### 4.5 重启并确认
 
 ```bash
 npm run build && npm start    # 两端都重启
@@ -334,7 +349,7 @@ curl -H "Authorization: Bearer <A_TOKEN>" http://127.0.0.1:8788/api/peers
 
 应看到 `active: ["x-b"]`，且 `capabilities` 中出现 B 的 Agent 标签。
 
-### 4.5 发一条跨节点任务
+### 4.6 发一条跨节点任务
 
 ```bash
 # 1) 建立带标签的会话（让路由能找到远端 Agent）
@@ -350,7 +365,7 @@ curl -s -H "Authorization: Bearer <A_TOKEN>" -H 'content-type: application/json'
 
 返回中的 `decision` 会给出路由结果与原因（`kind=peer`、`peerId`、`reason`）。结果通过 WebSocket 流式回传，最终写入 `/api/sessions/:id`。
 
-### 4.6 peers.json 格式与启动行为
+### 4.7 peers.json 格式与启动行为
 
 连接配置位于 `config/peers.json`（权限 0600）：
 
@@ -433,6 +448,10 @@ server {
    - 查看所有 peer 的 URL、方向、连接状态、重试次数
    - 添加/更新 peer、连接、断开、删除
    - 所有变更实时写入 `config/peers.json`
+8. 右上角「Agent 池」：
+   - 查看本机 opencode 实例的健康、并发/排队、标签、模型与熔断状态
+   - 添加/编辑/测试/启用/禁用/删除 profile
+   - 所有变更实时写入 `config/profiles.json` 并广播能力
 
 ---
 
@@ -459,6 +478,11 @@ server {
 | `POST /api/admin/peers/:id/connect` | 主动连接/重连 |
 | `POST /api/admin/peers/:id/disconnect` | 断开并停止自动重连 |
 | `GET /api/admin/identity` | 本机 nodeId、公钥、指纹 |
+| `GET /api/admin/agents` | 本机 profile 列表（Token 不返回） |
+| `POST /api/admin/agents` | 新增/更新 profile `{id,instanceId?,baseUrl,token?,tags?,model?,agent?,maxConcurrency?,enabled?,internal?,readOnly?}` |
+| `DELETE /api/admin/agents/:id` | 删除 profile（执行/排队中返回 409） |
+| `POST /api/admin/agents/:id/test` | 测试 opencode 健康 |
+| `POST /api/admin/agents/:id/toggle` | 启用/禁用 `{enabled}` |
 
 WebSocket：`ws://<host>:8788/ws?token=<token>`
 

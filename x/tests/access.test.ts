@@ -115,3 +115,65 @@ describe('access layer', () => {
     expect(response.status).toBe(200);
   });
 });
+
+describe('agent pool admin API', () => {
+  it('adds, tests, toggles, persists and removes profiles', async () => {
+    const { node, fake } = await setupNode();
+    const base = `http://127.0.0.1:${node.port}`;
+    const headers = { authorization: 'Bearer secret-token', 'content-type': 'application/json' };
+    const created = await fetch(`${base}/api/admin/agents`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        id: 'oc-2',
+        instanceId: 'oc-2-instance',
+        baseUrl: fake.url,
+        token: 'agent-secret',
+        tags: ['gpu', 'ml'],
+        model: 'demo/model',
+        maxConcurrency: 2,
+      }),
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as { profile: { id: string; healthy?: boolean } };
+    expect(createdBody.profile.id).toBe('oc-2');
+
+    const listed = await fetch(`${base}/api/admin/agents`, { headers });
+    const body = (await listed.json()) as { profiles: { id: string; token?: string; enabled: boolean }[] };
+    expect(body.profiles.map((profile) => profile.id).sort()).toEqual(['oc-1', 'oc-2']);
+    expect(body.profiles.find((profile) => profile.id === 'oc-2')?.token).toBeUndefined();
+
+    const testResponse = await fetch(`${base}/api/admin/agents/oc-2/test`, { method: 'POST', headers });
+    expect(testResponse.status).toBe(200);
+    expect(((await testResponse.json()) as { healthy: boolean }).healthy).toBe(true);
+
+    const toggled = await fetch(`${base}/api/admin/agents/oc-2/toggle`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(toggled.status).toBe(200);
+    expect(((await toggled.json()) as { profile: { enabled: boolean } }).profile.enabled).toBe(false);
+
+    const persisted = JSON.parse(
+      (await import('node:fs')).readFileSync(`${node.config.configDir}/profiles.json`, 'utf8'),
+    ) as { profiles: { id: string; token?: string; enabled: boolean }[] };
+    expect(persisted.profiles.find((profile) => profile.id === 'oc-2')?.token).toBe('agent-secret');
+    expect(persisted.profiles.find((profile) => profile.id === 'oc-2')?.enabled).toBe(false);
+
+    const removed = await fetch(`${base}/api/admin/agents/oc-2`, { method: 'DELETE', headers });
+    expect(removed.status).toBe(200);
+    const after = (await (await fetch(`${base}/api/admin/agents`, { headers })).json()) as { profiles: { id: string }[] };
+    expect(after.profiles.map((profile) => profile.id)).toEqual(['oc-1']);
+  });
+
+  it('rejects malformed profiles', async () => {
+    const { node } = await setupNode();
+    const response = await fetch(`http://127.0.0.1:${node.port}/api/admin/agents`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer secret-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'bad', baseUrl: 'ftp://nope' }),
+    });
+    expect(response.status).toBe(400);
+  });
+});

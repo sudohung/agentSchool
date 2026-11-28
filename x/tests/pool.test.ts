@@ -154,3 +154,105 @@ describe('internal decision profile', () => {
     expect(pool.status().find((entry) => entry.id === 'x-router')?.internal).toBe(true);
   });
 });
+
+describe('dynamic profile management', () => {
+  it('adds, updates, disables and removes opencode profiles', async () => {
+    const clients = new Map<string, FakeClient>();
+    const pool = new AgentPool({
+      profiles: [{ id: 'oc-1', instanceId: 'i-1', baseUrl: 'http://a', tags: ['java'], maxConcurrency: 1, enabled: true }],
+      globalConcurrency: 4,
+      logger: silentLogger,
+      clientFactory: (profile) => {
+        const key = profile.instanceId;
+        let client = clients.get(key);
+        if (!client) {
+          client = new FakeClient();
+          clients.set(key, client);
+        }
+        return client;
+      },
+      healthIntervalMs: 60000,
+    });
+
+    pool.upsertProfile({
+      id: 'oc-2',
+      instanceId: 'i-2',
+      baseUrl: 'http://b',
+      tags: ['gpu'],
+      model: 'gpu-model',
+      maxConcurrency: 2,
+      enabled: true,
+    });
+    expect(pool.listProfiles().map((profile) => profile.id).sort()).toEqual(['oc-1', 'oc-2']);
+    const lease = await pool.acquire({ profileId: 'oc-2' });
+    expect(lease.client).toBe(clients.get('i-2'));
+    lease.release();
+
+    pool.upsertProfile({
+      id: 'oc-2',
+      instanceId: 'i-2',
+      baseUrl: 'http://b',
+      tags: ['gpu', 'ml'],
+      model: 'gpu-model',
+      maxConcurrency: 2,
+      enabled: true,
+    });
+    expect(pool.choose({ tags: ['ml'] })?.config.id).toBe('oc-2');
+
+    pool.upsertProfile({
+      id: 'oc-2',
+      instanceId: 'i-2',
+      baseUrl: 'http://b',
+      tags: ['gpu', 'ml'],
+      model: 'gpu-model',
+      maxConcurrency: 2,
+      enabled: false,
+    });
+    expect(pool.listProfiles().find((profile) => profile.id === 'oc-2')?.enabled).toBe(false);
+    expect(pool.choose({ tags: ['ml'] })).toBeUndefined();
+
+    pool.removeProfile('oc-2');
+    expect(pool.listProfiles().map((profile) => profile.id)).toEqual(['oc-1']);
+  });
+
+  it('refuses to remove a profile while it is busy', async () => {
+    const pool = new AgentPool({
+      profiles: [{ id: 'oc-1', instanceId: 'i-1', baseUrl: 'http://a', tags: ['java'], maxConcurrency: 1, enabled: true }],
+      globalConcurrency: 4,
+      logger: silentLogger,
+      clientFactory: () => new FakeClient(),
+      healthIntervalMs: 60000,
+    });
+    const lease = await pool.acquire({ profileId: 'oc-1' });
+    expect(() => pool.removeProfile('oc-1')).toThrow(/busy/);
+    lease.release();
+    pool.removeProfile('oc-1');
+  });
+});
+
+describe('profile update safety', () => {
+  it('keeps the pool consistent when a shared instance rejects a URL change', () => {
+    const pool = new AgentPool({
+      profiles: [
+        { id: 'oc-1', instanceId: 'shared', baseUrl: 'http://a', tags: ['one'], maxConcurrency: 1, enabled: true },
+        { id: 'oc-2', instanceId: 'shared', baseUrl: 'http://a', tags: ['two'], maxConcurrency: 1, enabled: true },
+      ],
+      globalConcurrency: 4,
+      logger: silentLogger,
+      clientFactory: () => new FakeClient(),
+      healthIntervalMs: 60000,
+    });
+    expect(() =>
+      pool.upsertProfile({
+        id: 'oc-1',
+        instanceId: 'shared',
+        baseUrl: 'http://changed',
+        tags: ['one'],
+        maxConcurrency: 1,
+        enabled: true,
+      }),
+    ).toThrow(/already configured/);
+    expect(pool.getProfile('oc-1')?.baseUrl).toBe('http://a');
+    expect(pool.choose({ tags: ['one'] })?.config.id).toBe('oc-1');
+  });
+});

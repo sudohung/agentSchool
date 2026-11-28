@@ -29,6 +29,7 @@ export class NoAgentAvailableError extends Error {
 interface InstanceRuntime {
   instanceId: string;
   baseUrl: string;
+  token?: string;
   client: AgentClient;
   breaker: CircuitBreaker;
   healthy: boolean;
@@ -49,6 +50,14 @@ export interface Lease {
   agent?: string;
   client: AgentClient;
   release: () => void;
+}
+
+export interface ProfileConfigView extends Omit<AgentProfileConfig, 'token'> {
+  configured: boolean;
+  healthy?: boolean;
+  active?: number;
+  queued?: number;
+  breaker?: string;
 }
 
 export interface AcquireOptions {
@@ -87,6 +96,7 @@ export interface AgentPoolOptions {
 
 export class AgentPool {
   private readonly profiles = new Map<string, ProfileEntry>();
+  private readonly configs = new Map<string, AgentProfileConfig>();
   private readonly runtimes = new Map<string, InstanceRuntime>();
   private readonly global: Semaphore;
   private readonly logger: Logger;
@@ -106,30 +116,183 @@ export class AgentPool {
 
     const profiles = options.profiles ?? deriveProfiles(options.instances ?? []);
     for (const profile of profiles) {
-      if (!profile.enabled) {
-        continue;
+      this.configs.set(profile.id, cloneProfile(profile));
+      if (profile.enabled) {
+        this.ensureEntry(profile);
       }
-      let runtime = this.runtimes.get(profile.instanceId);
-      if (!runtime) {
-        const client =
-          options.clientFactory?.(profile, this.logger) ??
-          new OpencodeClient({ baseUrl: profile.baseUrl, token: profile.token, logger: this.logger });
-        runtime = {
-          instanceId: profile.instanceId,
-          baseUrl: profile.baseUrl,
-          client,
-          breaker: new CircuitBreaker(),
-          healthy: true,
-        };
-        this.runtimes.set(profile.instanceId, runtime);
-      }
-      this.profiles.set(profile.id, {
-        config: profile,
-        runtime,
-        semaphore: new Semaphore(profile.maxConcurrency),
-        version: 1,
-      });
     }
+  }
+
+  private ensureEntry(profile: AgentProfileConfig): ProfileEntry {
+    let runtime = this.runtimes.get(profile.instanceId);
+    let previousRuntime: InstanceRuntime | undefined;
+    if (runtime && (runtime.baseUrl !== profile.baseUrl || runtime.token !== profile.token)) {
+      const siblings = [...this.profiles.values()].filter((entry) => entry.runtime === runtime);
+      if (siblings.length > 0) {
+        throw new Error(`instance ${profile.instanceId} is already configured with a different baseUrl/token`);
+      }
+      previousRuntime = runtime;
+      runtime = undefined;
+    }
+    if (!runtime) {
+      const client =
+        this.options.clientFactory?.(profile, this.logger) ??
+        new OpencodeClient({ baseUrl: profile.baseUrl, token: profile.token, logger: this.logger });
+      runtime = {
+        instanceId: profile.instanceId,
+        baseUrl: profile.baseUrl,
+        token: profile.token,
+        client,
+        breaker: new CircuitBreaker(),
+        healthy: true,
+      };
+      this.runtimes.set(profile.instanceId, runtime);
+      previousRuntime?.client.stopEvents();
+      if (this.started) {
+        runtime.client.startEvents();
+        void this.checkRuntime(runtime);
+      }
+    }
+    const entry: ProfileEntry = {
+      config: cloneProfile(profile),
+      runtime,
+      semaphore: new Semaphore(profile.maxConcurrency),
+      version: 1,
+    };
+    this.profiles.set(profile.id, entry);
+    return entry;
+  }
+
+  private cleanupRuntime(instanceId: string): void {
+    const stillUsed = [...this.profiles.values()].some((entry) => entry.runtime.instanceId === instanceId);
+    if (stillUsed) return;
+    const runtime = this.runtimes.get(instanceId);
+    if (runtime) {
+      runtime.client.stopEvents();
+      this.runtimes.delete(instanceId);
+    }
+  }
+
+  listProfiles(): ProfileConfigView[] {
+    return [...this.configs.values()].map((profile) => {
+      const entry = this.profiles.get(profile.id);
+      return {
+        ...cloneProfile(profile),
+        token: undefined,
+        maxConcurrency: profile.maxConcurrency,
+        configured: true,
+        healthy: entry?.runtime.healthy,
+        active: entry?.semaphore.activeCount,
+        queued: entry?.semaphore.queuedCount,
+        breaker: entry?.runtime.breaker.state,
+      };
+    });
+  }
+
+  exportProfiles(): AgentProfileConfig[] {
+    return [...this.configs.values()].map(cloneProfile);
+  }
+
+  upsertProfile(profile: AgentProfileConfig): void {
+    const current = this.configs.get(profile.id);
+    const next = cloneProfile(profile);
+    if (current && !profile.token) {
+      next.token = current.token;
+    }
+    const existing = this.profiles.get(profile.id);
+    if (!next.enabled) {
+      if (existing && (existing.semaphore.activeCount > 0 || existing.semaphore.queuedCount > 0)) {
+        throw new Error(`profile ${profile.id} is busy`);
+      }
+      const previousInstanceId = existing?.config.instanceId;
+      this.profiles.delete(profile.id);
+      this.configs.set(profile.id, next);
+      this.cleanupRuntime(next.instanceId);
+      if (previousInstanceId && previousInstanceId !== next.instanceId) {
+        this.cleanupRuntime(previousInstanceId);
+      }
+      return;
+    }
+    if (
+      existing &&
+      (existing.semaphore.activeCount > 0 || existing.semaphore.queuedCount > 0) &&
+      (existing.config.instanceId !== next.instanceId ||
+        existing.config.baseUrl !== next.baseUrl ||
+        existing.config.token !== next.token ||
+        existing.config.maxConcurrency !== next.maxConcurrency)
+    ) {
+      throw new Error(`profile ${profile.id} is busy; stop its sessions before changing instance/baseUrl/token/concurrency`);
+    }
+    const runtimeChanged =
+      !existing ||
+      existing.config.instanceId !== next.instanceId ||
+      existing.config.baseUrl !== next.baseUrl ||
+      existing.config.token !== next.token ||
+      existing.config.maxConcurrency !== next.maxConcurrency;
+    if (existing && !runtimeChanged) {
+      this.configs.set(profile.id, next);
+      existing.config = next;
+      existing.version += 1;
+      return;
+    }
+    this.configs.set(profile.id, next);
+    this.profiles.delete(profile.id);
+    try {
+      this.ensureEntry(next);
+    } catch (error) {
+      if (existing) {
+        this.profiles.set(profile.id, existing);
+      }
+      if (current) {
+        this.configs.set(profile.id, current);
+      } else {
+        this.configs.delete(profile.id);
+      }
+      throw error;
+    }
+    this.cleanupRuntime(existing?.config.instanceId ?? '');
+  }
+
+  removeProfile(profileId: string): void {
+    const entry = this.profiles.get(profileId);
+    if (entry && (entry.semaphore.activeCount > 0 || entry.semaphore.queuedCount > 0)) {
+      throw new Error(`profile ${profileId} is busy`);
+    }
+    const config = this.configs.get(profileId);
+    if (!config) {
+      throw new Error(`profile ${profileId} not found`);
+    }
+    this.profiles.delete(profileId);
+    this.configs.delete(profileId);
+    for (const [sessionId, sticky] of [...this.sticky.entries()]) {
+      if (sticky === profileId) this.sticky.delete(sessionId);
+    }
+    this.cleanupRuntime(config.instanceId);
+  }
+
+  async testProfile(profileId: string): Promise<boolean> {
+    const entry = this.profiles.get(profileId);
+    if (!entry) {
+      throw new Error(`profile ${profileId} is not enabled`);
+    }
+    let ok = false;
+    try {
+      ok = await withTimeout(entry.runtime.client.health(), this.healthTimeoutMs);
+    } catch {
+      ok = false;
+    }
+    const wasHealthy = entry.runtime.healthy;
+    if (ok) {
+      entry.runtime.breaker.success();
+      entry.runtime.healthy = true;
+    } else {
+      entry.runtime.breaker.failure();
+      entry.runtime.healthy = entry.runtime.breaker.allow();
+    }
+    if (wasHealthy !== entry.runtime.healthy) {
+      entry.version += 1;
+    }
+    return ok;
   }
 
   get instanceIds(): string[] {
@@ -149,7 +312,7 @@ export class AgentPool {
   }
 
   getProfile(profileId: string): AgentProfileConfig | undefined {
-    return this.profiles.get(profileId)?.config;
+    return this.configs.get(profileId);
   }
 
   getRuntime(instanceId: string): InstanceRuntime | undefined {
@@ -320,36 +483,36 @@ export class AgentPool {
   }
 
   async healthCheckOnce(): Promise<void> {
-    await Promise.all(
-      [...this.runtimes.values()].map(async (runtime) => {
-        let ok = false;
-        try {
-          ok = await withTimeout(runtime.client.health(), this.healthTimeoutMs);
-        } catch {
-          ok = false;
+    await Promise.all([...this.runtimes.values()].map((runtime) => this.checkRuntime(runtime)));
+  }
+
+  private async checkRuntime(runtime: InstanceRuntime): Promise<void> {
+    let ok = false;
+    try {
+      ok = await withTimeout(runtime.client.health(), this.healthTimeoutMs);
+    } catch {
+      ok = false;
+    }
+    const wasHealthy = runtime.healthy;
+    if (ok) {
+      runtime.breaker.success();
+      runtime.healthy = true;
+    } else {
+      runtime.breaker.failure();
+      runtime.healthy = runtime.breaker.allow();
+    }
+    if (wasHealthy !== runtime.healthy) {
+      for (const profile of this.profiles.values()) {
+        if (profile.runtime === runtime) {
+          profile.version += 1;
         }
-        const wasHealthy = runtime.healthy;
-        if (ok) {
-          runtime.breaker.success();
-          runtime.healthy = true;
-        } else {
-          runtime.breaker.failure();
-          runtime.healthy = runtime.breaker.allow();
-        }
-        if (wasHealthy !== runtime.healthy) {
-          for (const profile of this.profiles.values()) {
-            if (profile.runtime === runtime) {
-              profile.version += 1;
-            }
-          }
-          this.logger.warn('agent instance health changed', {
-            instanceId: runtime.instanceId,
-            healthy: runtime.healthy,
-            breaker: runtime.breaker.state,
-          });
-        }
-      }),
-    );
+      }
+      this.logger.warn('agent instance health changed', {
+        instanceId: runtime.instanceId,
+        healthy: runtime.healthy,
+        breaker: runtime.breaker.state,
+      });
+    }
   }
 
   recordFailure(profileOrInstanceId: string): void {
@@ -396,3 +559,7 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 export { createLogger };
+
+function cloneProfile(profile: AgentProfileConfig): AgentProfileConfig {
+  return { ...profile, tags: [...profile.tags] };
+}

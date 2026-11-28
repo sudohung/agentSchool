@@ -5,3 +5,4 @@ config/keys/
 config/*.local.json
 coverage/
 *.log
+config/profiles.json
