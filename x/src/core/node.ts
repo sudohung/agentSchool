@@ -23,6 +23,10 @@ export interface XNodeOptions {
   features?: string[];
   kind?: string;
   persistence?: OutboxPersistence;
+  sessionOptions?: {
+    executionTimeoutMs?: number;
+    openTimeoutMs?: number;
+  };
 }
 
 export interface XNode {
@@ -115,6 +119,8 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     transport,
     persistence,
     logger,
+    executionTimeoutMs: options.sessionOptions?.executionTimeoutMs,
+    openTimeoutMs: options.sessionOptions?.openTimeoutMs,
   });
 
   peerManager = new PeerManager({

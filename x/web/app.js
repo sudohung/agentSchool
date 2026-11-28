@@ -1,6 +1,7 @@
 const state = {
   token: localStorage.getItem('x-token') || '',
   interactions: new Map(),
+  targetBySession: new Map(),
   ws: null,
   currentSessionId: null,
   currentSession: null,
@@ -294,6 +295,7 @@ async function selectSession(sessionId) {
     const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}`);
     state.currentSession = data.session;
     applySessionMode();
+    $('target').value = state.targetBySession.get(sessionId) || '';
     $('chatTitle').textContent = data.session.title || sessionId;
     const remote = data.session.channel === 'peer';
     setChatSub(`${data.session.status}${data.session.status === 'frozen' ? ' · 远端已删除，仅可删除本地副本' : ''}${remote ? ' · 远端接入 peer:' + (data.session.peerId || '') : data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
@@ -757,7 +759,7 @@ function handleMessage(message) {
 
 function renderTargetOptions(entries) {
   const select = $('target');
-  const current = select.value;
+  const preferred = state.currentSessionId ? state.targetBySession.get(state.currentSessionId) || '' : '';
   select.innerHTML = '<option value="">自动路由</option>';
   const seen = new Set();
   for (const entry of entries) {
@@ -771,7 +773,12 @@ function renderTargetOptions(entries) {
       : `${entry.peerId} · ${(entry.tags || []).join(', ') || 'remote'}`;
     select.appendChild(option);
   }
-  if (current && seen.has(current)) select.value = current;
+  if (preferred && seen.has(preferred)) {
+    select.value = preferred;
+  } else {
+    select.value = '';
+    if (preferred && state.currentSessionId) state.targetBySession.delete(state.currentSessionId);
+  }
 }
 
 function renderCapabilities(entries) {
@@ -883,9 +890,15 @@ $('composer').onsubmit = async (event) => {
   state.assistantEl = null;
   state.assistantText = '';
   $('routeCard').classList.add('hidden');
-  send({ type: 'message', sessionId, text, target: $('target').value.trim() || undefined });
+  const target = $('target').value.trim();
+  state.targetBySession.set(sessionId, target);
+  send({ type: 'message', sessionId, text, target: target || undefined });
   input.value = '';
 };
+
+$('target').addEventListener('change', () => {
+  if (state.currentSessionId) state.targetBySession.set(state.currentSessionId, $('target').value.trim());
+});
 
 $('input').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey) {

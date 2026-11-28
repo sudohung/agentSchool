@@ -27,6 +27,8 @@ export interface CreateNodeOptions {
   peerFrameEncryption?: 'off' | 'preferred' | 'required';
   port?: number;
   contextBudgetTokens?: number;
+  executionTimeoutMs?: number;
+  openTimeoutMs?: number;
 }
 
 export interface TestNode {
@@ -78,7 +80,14 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     identity,
   };
 
-  const node = createXNode(config, { store, logger: silentLogger });
+  const node = createXNode(config, {
+    store,
+    logger: silentLogger,
+    sessionOptions: {
+      executionTimeoutMs: options.executionTimeoutMs,
+      openTimeoutMs: options.openTimeoutMs,
+    },
+  });
   const peerConfigs = new PeerConfigStore(join(config.configDir, 'peers.json'));
   peerConfigs.save(config.peers);
   const profileConfigs = new ProfileConfigStore(join(config.configDir, 'profiles.json'));

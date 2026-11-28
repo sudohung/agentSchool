@@ -112,6 +112,8 @@ interface RemoteOutbound {
   turnId: string;
   promptId: string;
   startedAt: number;
+  lastActivityAt: number;
+  timer?: NodeJS.Timeout;
 }
 
 interface Completion {
@@ -232,6 +234,10 @@ export class SessionManager {
       if (entry.timer) clearTimeout(entry.timer);
     }
     this.pendingPrompts.clear();
+    for (const remote of this.remoteOutbound.values()) {
+      if (remote.timer) clearTimeout(remote.timer);
+    }
+    this.remoteOutbound.clear();
     for (const execution of this.executions.values()) {
       this.finishExecution(execution, new Error('shutting down'));
     }
@@ -410,6 +416,7 @@ export class SessionManager {
     this.clearPendingPrompt(sessionId);
     const remote = this.remoteOutbound.get(sessionId);
     if (remote) {
+      this.clearRemoteTimeout(sessionId);
       this.failPendingOutbox(sessionId, remote.peerId);
       if (this.options.peers.isActive(remote.peerId)) {
         this.options.peers.sendTo(
@@ -450,6 +457,7 @@ export class SessionManager {
     this.localSessions.delete(sessionId);
     this.eventLog.delete(sessionId);
     this.lastOutcome.delete(sessionId);
+    this.clearRemoteTimeout(sessionId);
     this.remoteOutbound.delete(sessionId);
     this.clearPendingPrompt(sessionId);
     this.rejectCompletion(sessionId, new Error('session deleted'));
@@ -492,6 +500,7 @@ export class SessionManager {
     const remote = this.remoteOutbound.get(sessionId);
     const remotePeer = remote?.peerId ?? (session.channel !== 'peer' ? session.peerId : undefined);
     if (remotePeer) {
+      this.clearRemoteTimeout(sessionId);
       this.failPendingOutbox(sessionId, remotePeer);
       if (session.remoteSessionId && this.options.peers.isActive(remotePeer)) {
         this.trySendTo(
@@ -826,6 +835,8 @@ export class SessionManager {
       this.handlePeerManualReplyAck(envelope, peerId);
       return;
     }
+    const envelopeSessionId = (envelope.payload as { sessionId?: unknown } | undefined)?.sessionId;
+    if (typeof envelopeSessionId === 'string') this.touchRemote(envelopeSessionId);
     switch (envelope.type) {
       case 'session.open':
         await this.handleSessionOpen(envelope, peerId);
@@ -1031,12 +1042,17 @@ export class SessionManager {
         const mode = payload.mode ?? 'session';
         if (mode === 'turn') {
           const remote = this.remoteOutbound.get(payload.sessionId);
-          if (payload.turnId && remote?.turnId && remote.turnId !== payload.turnId) {
+          // If the binding was already removed by timeout/close, this is a
+          // stale cancel ack and must not overwrite the terminal error.
+          if (!remote) return;
+          if (payload.turnId && remote.turnId && remote.turnId !== payload.turnId) {
             return;
           }
+          this.clearRemoteTimeout(payload.sessionId);
           this.finishTurn(payload.sessionId, 'cancelled', { turnId: payload.turnId });
           return;
         }
+        this.clearRemoteTimeout(payload.sessionId);
         this.remoteOutbound.delete(payload.sessionId);
         this.failPendingOutbox(payload.sessionId, peerId);
         this.options.store.sessions.update(payload.sessionId, {
@@ -1066,6 +1082,7 @@ export class SessionManager {
         }
         const remote = this.remoteOutbound.get(payload.sessionId);
         if (remote) {
+          this.clearRemoteTimeout(payload.sessionId);
           this.remoteOutbound.delete(payload.sessionId);
           this.options.store.sessions.update(payload.sessionId, { status: 'cancelled', queueState: 'idle' });
         }
@@ -1086,6 +1103,7 @@ export class SessionManager {
           // A late close for an older open attempt must not cancel the new one.
           return;
         }
+        this.clearRemoteTimeout(payload.sessionId);
         this.remoteOutbound.delete(payload.sessionId);
         this.failPendingOutbox(payload.sessionId, peerId);
         this.options.store.sessions.update(payload.sessionId, {
@@ -1266,6 +1284,7 @@ export class SessionManager {
     }
     for (const [sessionId, remote] of [...this.remoteOutbound.entries()]) {
       if (remote.peerId === peerId) {
+        this.clearRemoteTimeout(sessionId);
         this.remoteOutbound.delete(sessionId);
       }
     }
@@ -1467,7 +1486,7 @@ export class SessionManager {
         sessionId,
         turnId: item.turnId,
         at: Date.now(),
-        data: { status: 'running', queueState: 'queued' },
+        data: { status: 'queued', queueState: 'queued' },
       });
       return true;
     }
@@ -1480,7 +1499,13 @@ export class SessionManager {
       return;
     }
     const queue = this.queues.get(sessionId);
-    if (!queue || queue.running) {
+    if (!queue) return;
+    if (queue.running) {
+      if (this.isZombieQueue(sessionId, queue)) {
+        const turnId = queue.current?.turnId;
+        this.log.warn('queue zombie detected', { sessionId, turnId });
+        this.finishTurn(sessionId, 'error', { error: 'QUEUE_ZOMBIE', turnId });
+      }
       return;
     }
     const item = queue.items.shift();
@@ -1521,6 +1546,20 @@ export class SessionManager {
         this.finishTurn(sessionId, 'error', { error: (error as Error).message, turnId: item.turnId });
       }
     });
+  }
+
+  private isZombieQueue(sessionId: string, queue: QueueState): boolean {
+    const current = queue.current;
+    if (!current) return true;
+    const turn = this.options.store.turns.get(current.turnId);
+    if (!turn) return true;
+    if (['done', 'error', 'cancelled', 'interrupted'].includes(turn.status)) return true;
+    const age = Date.now() - turn.startedAt;
+    if (age <= this.openTimeoutMs) return false;
+    if (current.kind === 'local') return !this.executionsByXSession.has(sessionId) && !this.remoteOutbound.has(sessionId);
+    if (current.kind === 'peer') return !this.remoteOutbound.has(sessionId);
+    if (current.kind === 'inbound') return !this.executionsByXSession.has(sessionId);
+    return false;
   }
 
   private finishTurn(
@@ -1770,13 +1809,16 @@ export class SessionManager {
         turnId: item.turnId,
         promptId: item.promptId,
         startedAt: Date.now(),
+        lastActivityAt: Date.now(),
       };
       this.remoteOutbound.set(sessionId, remote);
     } else {
       remote.turnId = item.turnId;
       remote.promptId = item.promptId;
       remote.startedAt = Date.now();
+      remote.lastActivityAt = Date.now();
     }
+    this.armRemoteTimeout(sessionId, remote);
     const session = this.options.store.sessions.get(sessionId);
     const promptPayload: PayloadByType['prompt'] = {
       sessionId,
@@ -1802,6 +1844,52 @@ export class SessionManager {
       critical: true,
     });
     this.options.peers.sendTo(peerId, 'prompt', promptPayload, promptMeta);
+  }
+
+  private armRemoteTimeout(sessionId: string, remote: RemoteOutbound): void {
+    if (remote.timer) clearTimeout(remote.timer);
+    remote.lastActivityAt = Date.now();
+    remote.timer = setTimeout(() => this.onRemoteTimeout(sessionId, remote.turnId), this.executionTimeoutMs);
+    remote.timer.unref?.();
+  }
+
+  private clearRemoteTimeout(sessionId: string): void {
+    const remote = this.remoteOutbound.get(sessionId);
+    if (remote?.timer) {
+      clearTimeout(remote.timer);
+      remote.timer = undefined;
+    }
+  }
+
+  private touchRemote(sessionId: string): void {
+    const remote = this.remoteOutbound.get(sessionId);
+    if (!remote) return;
+    this.armRemoteTimeout(sessionId, remote);
+  }
+
+  private onRemoteTimeout(sessionId: string, turnId: string): void {
+    const remote = this.remoteOutbound.get(sessionId);
+    if (!remote || remote.turnId !== turnId) return;
+    this.clearRemoteTimeout(sessionId);
+    this.remoteOutbound.delete(sessionId);
+    this.failPendingOutbox(sessionId, remote.peerId);
+    if (this.options.peers.isActive(remote.peerId)) {
+      this.trySendTo(
+        remote.peerId,
+        'cancel',
+        { sessionId, cancelId: randomUUID(), turnId, mode: 'turn' },
+        { corrId: sessionId },
+      );
+    }
+    this.options.store.sessions.update(sessionId, { status: 'error', remoteSessionId: undefined });
+    this.emit({
+      type: 'error',
+      sessionId,
+      turnId,
+      at: Date.now(),
+      data: { message: 'remote turn timeout', code: 'REMOTE_TURN_TIMEOUT' },
+    });
+    this.finishTurn(sessionId, 'error', { error: 'remote turn timeout', turnId });
   }
 
   private openRemoteSession(
@@ -1925,6 +2013,7 @@ export class SessionManager {
       this.log.debug('late done ignored', { sessionId, turnId: payload.turnId, currentTurn });
       return;
     }
+    this.clearRemoteTimeout(sessionId);
     this.options.store.sessions.update(sessionId, {
       status: 'done',
       ...(remote ? { peerId: remote.peerId, remoteSessionId: remote.remoteSessionId } : {}),
@@ -1944,6 +2033,7 @@ export class SessionManager {
 
   private onRemoteError(sessionId: string, message: string, code?: string): void {
     this.clearPendingPrompt(sessionId);
+    this.clearRemoteTimeout(sessionId);
     const remote = this.remoteOutbound.get(sessionId);
     this.failPendingOutbox(sessionId, remote?.peerId);
     const outcome = code === 'INTERRUPTED' ? 'interrupted' : code === 'CANCELLED' ? 'cancelled' : 'error';

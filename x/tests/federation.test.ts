@@ -308,6 +308,37 @@ describe('federation', () => {
     expect(nodeA.sessions.getSession(session.id)?.remoteSessionId).not.toBe(firstRemote);
   }, 30000);
 
+  it('times out an unresponsive remote turn and unlocks the queue', async () => {
+    const fakeA = await startFakeOpencode({ chunks: ['a'] });
+    const fakeB = await startFakeOpencode({ chunks: ['b'], autoIdle: false });
+    cleanups.push(() => fakeA.close(), () => fakeB.close());
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+    const nodeB = await createTestNode({
+      nodeId: 'x-timeout-b',
+      identity: identityB,
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['remote-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-timeout-a', url: 'ws://127.0.0.1:1/peer', publicKey: identityA.publicKey, direction: 'inbound', enabled: true }],
+    });
+    cleanups.push(() => nodeB.close());
+    const nodeA = await createTestNode({
+      nodeId: 'x-timeout-a',
+      identity: identityA,
+      agents: [],
+      executionTimeoutMs: 300,
+      peers: [{ id: 'x-timeout-b', url: `ws://127.0.0.1:${nodeB.port}/peer`, publicKey: identityB.publicKey, direction: 'outbound', enabled: true }],
+    });
+    cleanups.push(() => nodeA.close());
+    await waitFor(() => nodeA.registry.snapshot().some((entry) => entry.tags.includes('remote-only')), 8000, 'remote capability');
+    await waitFor(() => fakeB.eventClientCount() > 0, 5000, 'B event stream');
+    const session = nodeA.sessions.createSession({ title: 'remote timeout', tags: ['remote-only'] });
+    await nodeA.sessions.sendMessage(session.id, 'first');
+    await waitFor(() => nodeA.sessions.getSession(session.id)?.status === 'error', 3000, 'remote timeout');
+    await nodeA.sessions.sendMessage(session.id, 'second');
+    await fakeB.waitForPrompts(2, 5000);
+    expect(fakeB.prompts).toHaveLength(2);
+  }, 20000);
+
   it('aborts a remote turn while keeping the remote binding', async () => {
     const fakeA = await startFakeOpencode({ chunks: ['a'] });
     const fakeB = await startFakeOpencode({ chunks: ['b'], autoIdle: false });
