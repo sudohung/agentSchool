@@ -152,6 +152,10 @@ export class AccessServer {
       capabilities: this.options.registry.snapshot(),
       peers: this.options.peers.getActivePeerIds(),
     });
+    this.send(ws, {
+      type: 'interaction.snapshot',
+      interactions: this.options.sessions.getPendingInteractions(),
+    });
   }
 
   private async handleWebMessage(ws: WebSocket, raw: Buffer): Promise<void> {
@@ -299,6 +303,12 @@ export class AccessServer {
     const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
 
     try {
+      if (method === 'GET' && url.pathname === '/api/interactions') {
+        const status = url.searchParams.get('status');
+        const active = this.options.sessions.getPendingInteractions();
+        const interactions = status ? active.filter((item) => item.status === status) : active;
+        return this.json(res, 200, { interactions });
+      }
       if (method === 'GET' && url.pathname === '/api/sessions') {
         const channel = url.searchParams.get('channel') as 'web' | 'feishu' | 'peer' | 'api' | null;
         if (channel) {
@@ -558,6 +568,37 @@ export class AccessServer {
         const deleted = await this.options.sessions.deleteSession(sessionId);
         if (!deleted) return this.json(res, 404, { error: 'session not found' });
         return this.json(res, 200, { deleted: true, id: sessionId });
+      }
+      if (
+        method === 'POST' &&
+        parts.length === 6 &&
+        parts[1] === 'sessions' &&
+        parts[3] === 'interactions' &&
+        parts[5] === 'respond'
+      ) {
+        const sessionId = decodeURIComponent(parts[2]);
+        const interactionId = decodeURIComponent(parts[4]);
+        const body = await this.readJson(req);
+        const kind = body.kind === 'question' ? 'question' : 'permission';
+        const response = (body.response as 'once' | 'always' | 'reject') ?? 'reject';
+        const text = typeof body.text === 'string' ? body.text : '';
+        const answers = body.answers && typeof body.answers === 'object'
+          ? (body.answers as Record<string, unknown>)
+          : undefined;
+        try {
+          const interaction = await this.options.sessions.respondInteraction(
+            sessionId,
+            interactionId,
+            kind === 'question'
+              ? { kind: 'question', text, answers }
+              : { kind: 'permission', response },
+          );
+          return this.json(res, 202, { interaction });
+        } catch (error) {
+          const message = (error as Error).message;
+          const status = message === 'INTERACTION_NOT_FOUND' ? 404 : message === 'INTERACTION_BUSY' ? 409 : 400;
+          return this.json(res, status, { error: message });
+        }
       }
       if (parts.length >= 4 && parts[1] === 'sessions') {
         const sessionId = decodeURIComponent(parts[2]);

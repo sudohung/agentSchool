@@ -12,6 +12,7 @@ import type { SessionChannel, SessionRecord, SessionStatus, Store } from '../sto
 import type { PeerPolicy, TransportConfig } from '../config/config';
 import { resolveTransport } from '../config/config';
 import { ChunkBatcher } from './chunkBatcher';
+import { InteractionManager, type InteractionView } from './interactionManager';
 import { InlinePersistence } from '../persistence/inline';
 import type { OutboxPersistence } from '../persistence/types';
 
@@ -24,6 +25,10 @@ export interface SessionEvent {
     | 'tool'
     | 'question'
     | 'permission'
+    | 'interaction.created'
+    | 'interaction.updated'
+    | 'interaction.resolved'
+    | 'interaction.expired'
     | 'done'
     | 'error'
     | 'status';
@@ -167,6 +172,8 @@ export class SessionManager {
   private readonly batches = new Map<string, ChunkBatcher>();
   private readonly acquireAborts = new Map<string, AbortController>();
   private readonly persistence: OutboxPersistence;
+  private readonly interactions: InteractionManager;
+  private readonly interactionAckTimers = new Map<string, NodeJS.Timeout>();
   private unsubscribePool?: () => void;
   private stopping = false;
 
@@ -179,6 +186,7 @@ export class SessionManager {
     this.maxQueuePerSession = options.maxQueuePerSession ?? 16;
     this.transport = options.transport ?? resolveTransport();
     this.persistence = options.persistence ?? new InlinePersistence(options.store);
+    this.interactions = new InteractionManager(options.store, (event) => this.emit(event));
     this.options.pool.onClientReconnect?.((profileId, client) => {
       for (const execution of this.executions.values()) {
         if (!execution.finished && execution.profileId === profileId && execution.client === client) {
@@ -267,8 +275,12 @@ export class SessionManager {
     return this.options.store.messages.list(id);
   }
 
-  getPendingInteractions(sessionId: string) {
-    return this.options.store.interactions.listBySession(sessionId);
+  getPendingInteractions(sessionId?: string): InteractionView[] {
+    return this.interactions.listActive(sessionId);
+  }
+
+  getInteraction(id: string): InteractionView | undefined {
+    return this.interactions.get(id);
   }
 
   createSession(input: {
@@ -406,7 +418,7 @@ export class SessionManager {
       this.options.store.sessions.update(sessionId, { status: 'cancelled', queueState: 'idle' });
       this.emit({ type: 'status', sessionId, at: Date.now(), data: { status: 'cancelled' } });
     }
-    this.options.store.interactions.resolveAll(sessionId);
+    this.interactions.resolveSession(sessionId);
   }
 
   async deleteSession(sessionId: string): Promise<boolean> {
@@ -470,7 +482,91 @@ export class SessionManager {
   }
 
   async approve(sessionId: string, permissionId: string, response: 'once' | 'always' | 'reject'): Promise<void> {
-    this.options.store.interactions.resolve(sessionId, 'permission', permissionId);
+    const interaction = this.interactions.getByExternal(sessionId, 'permission', permissionId);
+    if (interaction) {
+      await this.respondInteraction(sessionId, interaction.id, { kind: 'permission', response });
+      return;
+    }
+    await this.replyLegacyPermission(sessionId, permissionId, response);
+  }
+
+  async answerQuestion(sessionId: string, questionId: string, text: string): Promise<void> {
+    const interaction = this.interactions.getByExternal(sessionId, 'question', questionId);
+    if (interaction) {
+      await this.respondInteraction(sessionId, interaction.id, { kind: 'question', text });
+      return;
+    }
+    await this.replyLegacyQuestion(sessionId, questionId, text);
+  }
+
+  async respondInteraction(
+    sessionId: string,
+    interactionId: string,
+    input:
+      | { kind: 'permission'; response: 'once' | 'always' | 'reject' }
+      | { kind: 'question'; text: string; answers?: Record<string, unknown> },
+  ): Promise<InteractionView> {
+    const interaction = this.interactions.get(interactionId);
+    if (!interaction || interaction.sessionId !== sessionId) {
+      throw new Error('INTERACTION_NOT_FOUND');
+    }
+    if (interaction.status === 'resolved' || interaction.status === 'expired') {
+      return interaction;
+    }
+    if (interaction.status === 'submitting') {
+      throw new Error('INTERACTION_BUSY');
+    }
+    if (interaction.kind !== input.kind) {
+      throw new Error('INTERACTION_KIND_MISMATCH');
+    }
+
+    this.interactions.markSubmitting(interaction.id);
+    try {
+      const execution = this.executionsByXSession.get(sessionId);
+      if (execution && execution.kind === 'local') {
+        if (input.kind === 'permission') {
+          await execution.client.replyPermission(execution.ocSessionId, interaction.externalId, input.response);
+        } else {
+          await execution.client.answerQuestion(execution.ocSessionId, interaction.externalId, input.text);
+        }
+      } else {
+        const remote = this.remoteOutbound.get(sessionId);
+        if (!remote || !this.options.peers.isActive(remote.peerId)) {
+          throw new Error('INTERACTION_TARGET_UNAVAILABLE');
+        }
+        if (input.kind === 'permission') {
+          this.options.peers.sendTo(
+            remote.peerId,
+            'permission_reply',
+            { sessionId, permissionId: interaction.externalId, response: input.response, interactionId: interaction.id },
+            { corrId: sessionId },
+          );
+        } else {
+          this.options.peers.sendTo(
+            remote.peerId,
+            'answer',
+            { sessionId, questionId: interaction.externalId, text: input.text, interactionId: interaction.id },
+            { corrId: sessionId },
+          );
+        }
+        if (this.options.peers.supports?.(remote.peerId, 'interaction-ack')) {
+          this.armInteractionAck(interaction.id);
+          return this.interactions.get(interaction.id) ?? interaction;
+        }
+      }
+      return this.interactions.resolve(interaction.id);
+    } catch (error) {
+      this.clearInteractionAck(interaction.id);
+      this.interactions.fail(interaction.id, (error as Error).message);
+      throw error;
+    }
+  }
+
+  private async replyLegacyPermission(
+    sessionId: string,
+    permissionId: string,
+    response: 'once' | 'always' | 'reject',
+  ): Promise<void> {
     const execution = this.executionsByXSession.get(sessionId);
     if (execution && execution.kind === 'local') {
       await execution.client.replyPermission(execution.ocSessionId, permissionId, response);
@@ -487,8 +583,7 @@ export class SessionManager {
     }
   }
 
-  async answerQuestion(sessionId: string, questionId: string, text: string): Promise<void> {
-    this.options.store.interactions.resolve(sessionId, 'question', questionId);
+  private async replyLegacyQuestion(sessionId: string, questionId: string, text: string): Promise<void> {
     const execution = this.executionsByXSession.get(sessionId);
     if (execution && execution.kind === 'local') {
       await execution.client.answerQuestion(execution.ocSessionId, questionId, text);
@@ -722,6 +817,16 @@ export class SessionManager {
         if (!this.isSessionOfPeer(peerId, payload.sessionId)) return;
         const deliver = () => {
           this.options.store.sessions.update(payload.sessionId, { status: 'waiting' });
+          this.interactions.create({
+            sessionId: payload.sessionId,
+            peerId,
+            turnId: payload.turnId,
+            channel: 'peer',
+            kind: 'question',
+            externalId: payload.questionId,
+            source: 'peer',
+            payload,
+          });
           this.emit({
             type: 'question',
             sessionId: payload.sessionId,
@@ -744,6 +849,16 @@ export class SessionManager {
         if (!this.isSessionOfPeer(peerId, payload.sessionId)) return;
         const deliver = () => {
           this.options.store.sessions.update(payload.sessionId, { status: 'waiting' });
+          this.interactions.create({
+            sessionId: payload.sessionId,
+            peerId,
+            turnId: payload.turnId,
+            channel: 'peer',
+            kind: 'permission',
+            externalId: payload.permissionId,
+            source: 'peer',
+            payload,
+          });
           this.emit({
             type: 'permission',
             sessionId: payload.sessionId,
@@ -897,28 +1012,107 @@ export class SessionManager {
       case 'answer': {
         const payload = envelope.payload as PayloadByType['answer'];
         if (!this.isSessionOfPeer(peerId, payload.sessionId)) return;
-        const inbound = this.executionsByXSession.get(`${peerId}~${payload.sessionId}`);
-        if (inbound) {
-          await inbound.client.answerQuestion(inbound.ocSessionId, payload.questionId, payload.text);
-        } else {
-          await this.answerQuestion(payload.sessionId, payload.questionId, payload.text);
+        if (this.isDuplicateInteractionReply(peerId, payload.interactionId)) {
+          this.sendInteractionAck(peerId, payload.sessionId, payload.interactionId, true);
+          return;
+        }
+        try {
+          const inbound = this.executionsByXSession.get(`${peerId}~${payload.sessionId}`);
+          if (inbound) {
+            await inbound.client.answerQuestion(inbound.ocSessionId, payload.questionId, payload.text);
+          } else {
+            await this.answerQuestion(payload.sessionId, payload.questionId, payload.text);
+          }
+          this.rememberInteractionReply(peerId, payload.interactionId);
+          this.sendInteractionAck(peerId, payload.sessionId, payload.interactionId, true);
+        } catch (error) {
+          this.sendInteractionAck(peerId, payload.sessionId, payload.interactionId, false, (error as Error).message);
         }
         return;
       }
       case 'permission_reply': {
         const payload = envelope.payload as PayloadByType['permission_reply'];
         if (!this.isSessionOfPeer(peerId, payload.sessionId)) return;
-        const inbound = this.executionsByXSession.get(`${peerId}~${payload.sessionId}`);
-        if (inbound) {
-          await inbound.client.replyPermission(inbound.ocSessionId, payload.permissionId, payload.response);
+        if (this.isDuplicateInteractionReply(peerId, payload.interactionId)) {
+          this.sendInteractionAck(peerId, payload.sessionId, payload.interactionId, true);
+          return;
+        }
+        try {
+          const inbound = this.executionsByXSession.get(`${peerId}~${payload.sessionId}`);
+          if (inbound) {
+            await inbound.client.replyPermission(inbound.ocSessionId, payload.permissionId, payload.response);
+          } else {
+            await this.approve(payload.sessionId, payload.permissionId, payload.response);
+          }
+          this.rememberInteractionReply(peerId, payload.interactionId);
+          this.sendInteractionAck(peerId, payload.sessionId, payload.interactionId, true);
+        } catch (error) {
+          this.sendInteractionAck(peerId, payload.sessionId, payload.interactionId, false, (error as Error).message);
+        }
+        return;
+      }
+      case 'interaction_ack': {
+        const payload = envelope.payload as PayloadByType['interaction_ack'];
+        if (!this.isSessionOfPeer(peerId, payload.sessionId)) return;
+        this.clearInteractionAck(payload.interactionId);
+        if (!this.interactions.get(payload.interactionId)) return;
+        if (payload.ok) {
+          this.interactions.resolve(payload.interactionId);
         } else {
-          await this.approve(payload.sessionId, payload.permissionId, payload.response);
+          this.interactions.fail(payload.interactionId, payload.error ?? 'PEER_INTERACTION_FAILED');
         }
         return;
       }
       default:
         this.log.debug('unhandled peer envelope', { type: envelope.type, peerId });
     }
+  }
+
+  private armInteractionAck(interactionId: string): void {
+    this.clearInteractionAck(interactionId);
+    const timer = setTimeout(() => {
+      this.interactionAckTimers.delete(interactionId);
+      const current = this.interactions.get(interactionId);
+      if (current?.status === 'submitting') {
+        this.interactions.fail(interactionId, 'INTERACTION_ACK_TIMEOUT');
+      }
+    }, 15000);
+    timer.unref?.();
+    this.interactionAckTimers.set(interactionId, timer);
+  }
+
+  private clearInteractionAck(interactionId: string): void {
+    const timer = this.interactionAckTimers.get(interactionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.interactionAckTimers.delete(interactionId);
+    }
+  }
+
+  private isDuplicateInteractionReply(peerId: string, interactionId: string | undefined): boolean {
+    return Boolean(interactionId && this.options.store.inbox.get(peerId, 'interaction_reply', interactionId));
+  }
+
+  private rememberInteractionReply(peerId: string, interactionId: string | undefined): void {
+    if (interactionId) {
+      this.options.store.inbox.put(peerId, 'interaction_reply', interactionId, { accepted: true });
+    }
+  }
+
+  private sendInteractionAck(
+    peerId: string,
+    sessionId: string,
+    interactionId: string | undefined,
+    ok: boolean,
+    error?: string,
+  ): void {
+    if (!interactionId || !(this.options.peers.supports?.(peerId, 'interaction-ack') ?? false)) return;
+    this.options.peers.sendTo(
+      peerId,
+      'interaction_ack',
+      { sessionId, interactionId, ok, error },
+      { corrId: sessionId },
+    );
   }
 
   private isSessionOfPeer(peerId: string, sessionId: string): boolean {
@@ -1228,6 +1422,9 @@ export class SessionManager {
       this.emit({ type: 'status', sessionId, turnId, at: Date.now(), data: { status: 'interrupted' } });
       this.rejectCompletion(sessionId, new Error(details.error ?? 'interrupted'));
     }
+    if (outcome !== 'waiting') {
+      this.interactions.resolveSession(sessionId);
+    }
     if (queue && queue.items.length > 0 && !this.stopping) {
       setImmediate(() => this.startNext(sessionId));
     }
@@ -1333,8 +1530,9 @@ export class SessionManager {
       },
       question: (payload) => {
         this.options.store.sessions.update(sessionId, { status: 'waiting' });
-        this.options.store.interactions.add({
+        this.interactions.create({
           sessionId,
+          turnId,
           channel,
           kind: 'question',
           externalId: payload.questionId,
@@ -1345,8 +1543,9 @@ export class SessionManager {
       },
       permission: (payload) => {
         this.options.store.sessions.update(sessionId, { status: 'waiting' });
-        this.options.store.interactions.add({
+        this.interactions.create({
           sessionId,
+          turnId,
           channel,
           kind: 'permission',
           externalId: payload.permissionId,

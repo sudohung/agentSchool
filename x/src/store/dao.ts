@@ -86,16 +86,26 @@ export interface OutboxRecord {
   createdAt: number;
 }
 
+export type InteractionKind = 'question' | 'permission';
+export type InteractionStatus = 'pending' | 'submitting' | 'resolved' | 'failed' | 'expired';
+export type InteractionSource = 'local' | 'peer';
+
 export interface PendingInteractionRecord {
   id: string;
   sessionId: string;
+  peerId?: string;
+  turnId?: string;
   channel: SessionChannel;
-  kind: 'question' | 'permission';
+  kind: InteractionKind;
   externalId: string;
+  source: InteractionSource;
   payload: string;
-  status: 'pending' | 'resolved';
+  status: InteractionStatus;
+  attempts: number;
+  lastError?: string;
   createdAt: number;
   expiresAt?: number;
+  resolvedAt?: number;
 }
 
 export class PeerStore {
@@ -652,30 +662,55 @@ export class PendingInteractionStore {
   add(input: {
     id?: string;
     sessionId: string;
+    peerId?: string;
+    turnId?: string;
     channel: SessionChannel;
-    kind: 'question' | 'permission';
+    kind: InteractionKind;
     externalId: string;
+    source?: InteractionSource;
     payload: unknown;
     expiresAt?: number;
   }): string {
+    const existing = this.getByExternal(input.sessionId, input.kind, input.externalId);
+    if (existing) {
+      if (existing.status === 'pending') {
+        this.updatePayload(existing.id, input.payload);
+      }
+      return existing.id;
+    }
     const id = input.id ?? randomUUID();
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO pending_interactions
-          (id, session_id, channel, kind, external_id, payload, status, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+        `INSERT INTO pending_interactions
+          (id, session_id, peer_id, turn_id, channel, kind, external_id, source, payload, status, attempts, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
       )
       .run(
         id,
         input.sessionId,
+        input.peerId ?? null,
+        input.turnId ?? null,
         input.channel,
         input.kind,
         input.externalId,
+        input.source ?? 'local',
         JSON.stringify(input.payload),
         Date.now(),
         input.expiresAt ?? null,
       );
     return id;
+  }
+
+  get(id: string): PendingInteractionRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM pending_interactions WHERE id=?').get(id) as Record<string, unknown> | undefined;
+    return row ? mapInteraction(row) : undefined;
+  }
+
+  getByExternal(sessionId: string, kind: InteractionKind, externalId: string): PendingInteractionRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM pending_interactions WHERE session_id=? AND kind=? AND external_id=?')
+      .get(sessionId, kind, externalId) as Record<string, unknown> | undefined;
+    return row ? mapInteraction(row) : undefined;
   }
 
   listBySession(sessionId: string): PendingInteractionRecord[] {
@@ -686,14 +721,46 @@ export class PendingInteractionStore {
     ).map(mapInteraction);
   }
 
-  resolve(sessionId: string, kind: 'question' | 'permission', externalId: string): void {
+  listActiveBySession(sessionId: string): PendingInteractionRecord[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM pending_interactions WHERE session_id=? AND status IN ('pending','submitting','failed') ORDER BY created_at ASC")
+        .all(sessionId) as Record<string, unknown>[]
+    ).map(mapInteraction);
+  }
+
+  listActive(limit = 1000): PendingInteractionRecord[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM pending_interactions WHERE status IN ('pending','submitting','failed') ORDER BY created_at ASC LIMIT ?")
+        .all(limit) as Record<string, unknown>[]
+    ).map(mapInteraction);
+  }
+
+  updatePayload(id: string, payload: unknown): void {
+    this.db.prepare('UPDATE pending_interactions SET payload=? WHERE id=?').run(JSON.stringify(payload), id);
+  }
+
+  setStatus(id: string, status: InteractionStatus, options: { lastError?: string; resolvedAt?: number } = {}): void {
     this.db
-      .prepare("UPDATE pending_interactions SET status='resolved' WHERE session_id=? AND kind=? AND external_id=?")
-      .run(sessionId, kind, externalId);
+      .prepare('UPDATE pending_interactions SET status=?, last_error=?, resolved_at=? WHERE id=?')
+      .run(status, options.lastError ?? null, options.resolvedAt ?? (status === 'resolved' ? Date.now() : null), id);
+  }
+
+  incrementAttempts(id: string): void {
+    this.db.prepare('UPDATE pending_interactions SET attempts=attempts+1 WHERE id=?').run(id);
+  }
+
+  resolve(sessionId: string, kind: InteractionKind, externalId: string): void {
+    this.db
+      .prepare("UPDATE pending_interactions SET status='resolved', resolved_at=? WHERE session_id=? AND kind=? AND external_id=?")
+      .run(Date.now(), sessionId, kind, externalId);
   }
 
   resolveAll(sessionId: string): void {
-    this.db.prepare("UPDATE pending_interactions SET status='resolved' WHERE session_id=?").run(sessionId);
+    this.db
+      .prepare("UPDATE pending_interactions SET status='resolved', resolved_at=? WHERE session_id=? AND status IN ('pending','submitting','failed')")
+      .run(Date.now(), sessionId);
   }
 }
 
@@ -701,13 +768,19 @@ function mapInteraction(row: Record<string, unknown>): PendingInteractionRecord 
   return {
     id: String(row.id),
     sessionId: String(row.session_id),
+    peerId: row.peer_id ? String(row.peer_id) : undefined,
+    turnId: row.turn_id ? String(row.turn_id) : undefined,
     channel: row.channel as SessionChannel,
-    kind: row.kind as 'question' | 'permission',
+    kind: row.kind as InteractionKind,
     externalId: String(row.external_id),
+    source: (row.source as InteractionSource | undefined) ?? 'local',
     payload: String(row.payload),
-    status: row.status as 'pending' | 'resolved',
+    status: row.status as InteractionStatus,
+    attempts: Number(row.attempts ?? 0),
+    lastError: row.last_error ? String(row.last_error) : undefined,
     createdAt: Number(row.created_at),
     expiresAt: row.expires_at ? Number(row.expires_at) : undefined,
+    resolvedAt: row.resolved_at ? Number(row.resolved_at) : undefined,
   };
 }
 

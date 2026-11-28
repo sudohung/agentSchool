@@ -80,6 +80,18 @@ select.target-input { background: var(--panel2); color: var(--ink); border: 1px 
 .route-card .r-head { color: var(--brand); font-weight: 600; margin-bottom: 4px; }
 .route-card .r-reason { color: var(--muted); }
 .route-card .r-candidates { color: var(--muted); margin-top: 4px; }
+.interaction-panel { margin: 12px 20px 0; display: flex; flex-direction: column; gap: 8px; max-height: 42vh; overflow: auto; }
+.interaction-card { border: 1px solid var(--warn); background: rgba(245,158,11,.08); border-radius: 9px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.interaction-card.question { border-color: var(--brand); background: rgba(107,124,255,.08); }
+.interaction-card.failed { border-color: var(--danger); background: rgba(239,68,68,.08); }
+.interaction-card .i-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.interaction-card .i-title { font-weight: 600; }
+.interaction-card .i-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.interaction-card .i-fields { display: flex; flex-direction: column; gap: 7px; }
+.interaction-card .i-fields label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+.interaction-card select { background: var(--panel2); color: var(--ink); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; outline: none; }
+.interaction-card .i-actions button:disabled { opacity: .55; cursor: wait; }
+.interaction-card .i-error { color: #fda4a4; font-size: 12px; }
 .approval { margin: 12px 20px 0; border: 1px solid var(--warn); background: rgba(245,158,11,.08); border-radius: 8px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .approval .a-actions { display: flex; gap: 8px; }
 .messages { flex: 1; overflow: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; }

@@ -66,14 +66,52 @@ describe('local execution', () => {
     await node.sessions.sendMessage(session.id, 'run', { tags: ['local-only'] });
     const payload = await permission;
     expect(payload.permissionId).toBe('perm-1');
-    expect(node.store.interactions.listBySession(session.id)).toHaveLength(1);
-    await node.sessions.approve(session.id, payload.permissionId, 'once');
+    const pending = node.sessions.getPendingInteractions(session.id);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({ kind: 'permission', externalId: 'perm-1', status: 'pending' });
+    const resolved = await node.sessions.respondInteraction(session.id, pending[0].id, {
+      kind: 'permission',
+      response: 'once',
+    });
+    expect(resolved.status).toBe('resolved');
     expect(fake.permissions.at(-1)).toMatchObject({ permissionId: 'perm-1', response: 'once' });
     expect(node.store.interactions.listBySession(session.id)).toHaveLength(0);
   });
 });
 
 describe('federation', () => {
+  it('routes a remote permission interaction back to the owner node', async () => {
+    const fakeA = await startFakeOpencode({ chunks: ['a'] });
+    const fakeB = await startFakeOpencode({ chunks: ['b'], emitPermission: true, autoIdle: false });
+    cleanups.push(() => fakeA.close(), () => fakeB.close());
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+    const nodeB = await createTestNode({
+      nodeId: 'x-int-b',
+      identity: identityB,
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['remote-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-int-a', url: 'ws://127.0.0.1:1/peer', publicKey: identityA.publicKey, direction: 'inbound', enabled: true }],
+    });
+    cleanups.push(() => nodeB.close());
+    const nodeA = await createTestNode({
+      nodeId: 'x-int-a',
+      identity: identityA,
+      agents: [],
+      peers: [{ id: 'x-int-b', url: `ws://127.0.0.1:${nodeB.port}/peer`, publicKey: identityB.publicKey, direction: 'outbound', enabled: true }],
+    });
+    cleanups.push(() => nodeA.close());
+    await waitFor(() => nodeA.registry.snapshot().some((entry) => entry.tags.includes('remote-only')), 8000, 'remote capability');
+    await waitFor(() => fakeB.eventClientCount() > 0, 5000, 'B event stream');
+    const session = nodeA.sessions.createSession({ title: 'remote permission', tags: ['remote-only'] });
+    await nodeA.sessions.sendMessage(session.id, 'ask permission');
+    await waitFor(() => nodeA.sessions.getPendingInteractions(session.id).length === 1, 8000, 'remote interaction');
+    const interaction = nodeA.sessions.getPendingInteractions(session.id)[0];
+    expect(interaction).toMatchObject({ kind: 'permission', source: 'peer', status: 'pending' });
+    await nodeA.sessions.respondInteraction(session.id, interaction.id, { kind: 'permission', response: 'once' });
+    await waitFor(() => fakeB.permissions.length === 1, 5000, 'remote permission reply');
+    await waitFor(() => nodeA.sessions.getPendingInteractions(session.id).length === 0, 5000, 'remote interaction resolved');
+  }, 20000);
+
   it('forwards a session from node A to node B and streams the reply back', async () => {
     const fakeA = await startFakeOpencode({ chunks: ['local reply'] });
     const fakeB = await startFakeOpencode({ chunks: ['Hello ', 'remote ', 'world'] });

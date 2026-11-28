@@ -117,15 +117,23 @@ CREATE TABLE IF NOT EXISTS peer_inbound_seq (
 CREATE TABLE IF NOT EXISTS pending_interactions (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
+  peer_id TEXT,
+  turn_id TEXT,
   channel TEXT NOT NULL,
   kind TEXT NOT NULL,
   external_id TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'local',
   payload TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
   created_at INTEGER NOT NULL,
-  expires_at INTEGER
+  expires_at INTEGER,
+  resolved_at INTEGER,
+  UNIQUE (session_id, kind, external_id)
 );
 CREATE INDEX IF NOT EXISTS idx_pending_interactions_session ON pending_interactions (session_id, status);
+CREATE INDEX IF NOT EXISTS idx_pending_interactions_active ON pending_interactions (status, created_at);
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
@@ -156,6 +164,7 @@ export function openDatabase(path: string): Database {
   db.exec(SCHEMA);
   ensureCapabilitiesSchema(db);
   ensureColumns(db);
+  ensureInteractionSchema(db);
   return db;
 }
 
@@ -192,6 +201,32 @@ FROM capabilities;`);
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     throw error;
   }
+}
+
+function ensureInteractionSchema(db: Database): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(pending_interactions)').all() as Record<string, unknown>[]).map((row) => String(row.name)),
+  );
+  const additions: [string, string][] = [
+    ['peer_id', 'TEXT'],
+    ['turn_id', 'TEXT'],
+    ['source', "TEXT NOT NULL DEFAULT 'local'"],
+    ['attempts', 'INTEGER NOT NULL DEFAULT 0'],
+    ['last_error', 'TEXT'],
+    ['resolved_at', 'INTEGER'],
+  ];
+  for (const [name, definition] of additions) {
+    if (!columns.has(name)) {
+      db.exec(`ALTER TABLE pending_interactions ADD COLUMN ${name} ${definition}`);
+    }
+  }
+  db.prepare(
+    `DELETE FROM pending_interactions
+     WHERE rowid NOT IN (
+       SELECT MIN(rowid) FROM pending_interactions GROUP BY session_id, kind, external_id
+     )`,
+  ).run();
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_interactions_unique ON pending_interactions (session_id, kind, external_id)');
 }
 
 function ensureColumns(db: Database): void {

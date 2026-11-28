@@ -30,8 +30,7 @@ describe('peer PSK handshake', () => {
       peers: [{ id: 'x-psk-b', url: `ws://127.0.0.1:${nodeB.port}/peer`, publicKey: identityB.publicKey, direction: 'outbound', enabled: true }],
     });
     cleanups.push(() => nodeA.close());
-    await waitFor(() => nodeA.peers.isActive('x-psk-b'), 8000, 'PSK link active');
-    expect(nodeA.peers.isReady('x-psk-b')).toBe(true);
+    await waitFor(() => nodeA.peers.isReady('x-psk-b'), 8000, 'PSK link ready');
   });
 
   it('negotiates encrypted business frames when enabled', async () => {
@@ -81,6 +80,11 @@ describe('peer PSK handshake', () => {
     cleanups.push(() => nodeA.close());
     await waitFor(() => nodeA.peers.isReady('x-frame-b3'), 8000, 'secure-frame link ready');
     await waitFor(() => fake.eventClientCount() > 0, 5000, 'opencode event stream');
+    await waitFor(
+      () => nodeA.registry.snapshot().some((entry) => entry.source === 'peer' && entry.tags.includes('secure-only')),
+      8000,
+      'remote capability',
+    );
     const session = nodeA.sessions.createSession({ title: 'secure transfer', tags: ['secure-only'] });
     const decision = await nodeA.sessions.sendMessage(session.id, 'run secure');
     expect(decision.kind).toBe('peer');

@@ -98,7 +98,7 @@ export class PeerLink extends EventEmitter {
     this.heartbeatMs = options.heartbeatMs ?? 15000;
     this.missLimit = options.missLimit ?? 3;
     this.secureMode = options.secureFrame ?? 'off';
-    const defaults = ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'batch', 'compact', 'msgpack'];
+    const defaults = ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'describe', 'interaction-ack', 'batch', 'compact', 'msgpack'];
     if (this.secureMode !== 'off') defaults.push('secure-frame');
     this.localFeatures = options.features ?? defaults;
     this.localKind = options.kind ?? 'x';

@@ -245,7 +245,7 @@ function buildFeatures(
   transport: ReturnType<typeof resolveTransport>,
   secureMode: 'off' | 'preferred' | 'required',
 ): string[] {
-  const features = ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'describe'];
+  const features = ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'describe', 'interaction-ack'];
   if (secureMode !== 'off') features.push('secure-frame');
   if (transport.chunkBatch.enabled) features.push('batch');
   if (transport.compact.enabled) features.push('compact');

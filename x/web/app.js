@@ -1,5 +1,6 @@
 const state = {
   token: localStorage.getItem('x-token') || '',
+  interactions: new Map(),
   ws: null,
   currentSessionId: null,
   currentSession: null,
@@ -7,7 +8,6 @@ const state = {
   sessions: [],
   assistantEl: null,
   assistantText: '',
-  permission: null,
   reconnectTimer: null,
   manualClose: false,
 };
@@ -108,8 +108,9 @@ function renderSessions() {
     const el = document.createElement('div');
     el.className = `session-item${session.id === state.currentSessionId ? ' active' : ''}`;
     const source = session.channel === 'peer' ? 'peer:' + escapeHtml(session.peerId || '') : 'local';
+    const pending = activeInteractions(session.id).length;
     el.innerHTML = `
-      <div class="s-title">${escapeHtml(session.title || session.id)}</div>
+      <div class="s-title">${escapeHtml(session.title || session.id)}${pending ? ` <span class="badge off">待处理 ${pending}</span>` : ''}</div>
       <div class="s-meta"><span>${escapeHtml(session.status)}</span><span>${source}</span></div>
       <button type="button" class="session-delete" title="删除会话">×</button>`;
     el.onclick = () => selectSession(session.id);
@@ -140,8 +141,6 @@ async function selectSession(sessionId) {
   state.currentSessionId = sessionId;
   state.assistantEl = null;
   state.assistantText = '';
-  state.permission = null;
-  $('approval').classList.add('hidden');
   $('routeCard').classList.add('hidden');
   renderSessions();
   try {
@@ -158,6 +157,9 @@ async function selectSession(sessionId) {
     if (!data.messages || data.messages.length === 0) {
       messagesEl.innerHTML = '<div class="empty">发第一条消息开始</div>';
     }
+    for (const interaction of data.interactions || []) upsertInteraction(interaction, false);
+    renderInteractions();
+    renderSessions();
   } catch (error) {
     toast(error.message);
   }
@@ -171,8 +173,9 @@ function clearChat() {
   $('chatTitle').textContent = '未选择会话';
   setChatSub('');
   messagesEl.innerHTML = '<div class="empty">连接后新建会话开始</div>';
-  $('approval').classList.add('hidden');
+  $('interactionPanel').classList.add('hidden');
   $('routeCard').classList.add('hidden');
+  renderInteractions();
   applySessionMode();
   renderSessions();
 }
@@ -260,46 +263,216 @@ function showRoute(decision) {
     <div class="r-candidates">候选：${(decision.candidates || []).map((c) => `${escapeHtml(c.agentId)}${c.peerId ? '@' + escapeHtml(c.peerId) : ''}`).join('，') || '无'}</div>`;
 }
 
-function showApproval(data) {
-  state.permission = data;
-  const box = $('approval');
-  box.classList.remove('hidden');
-  box.innerHTML = `
-    <div>权限请求：<strong>${escapeHtml(data.title)}</strong></div>
-    <div class="a-actions">
-      <button class="primary" data-resp="once">允许一次</button>
-      <button class="ghost" data-resp="always">始终允许</button>
-      <button class="ghost" data-resp="reject">拒绝</button>
-    </div>`;
-  for (const button of box.querySelectorAll('button[data-resp]')) {
-    button.onclick = () => {
-      send({ type: 'approve', sessionId: state.currentSessionId, permissionId: data.permissionId, response: button.dataset.resp });
-      box.classList.add('hidden');
-      state.permission = null;
-    };
+function activeInteractions(sessionId) {
+  return [...state.interactions.values()]
+    .filter((item) => item.sessionId === sessionId && ['pending', 'submitting', 'failed'].includes(item.status))
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+}
+
+function interactionTitle(item) {
+  const payload = item.payload && typeof item.payload === 'object' ? item.payload : {};
+  if (item.kind === 'permission') return payload.title || payload.permission || '权限请求';
+  return payload.text || payload.question || '需要回答';
+}
+
+function upsertInteraction(item, rerender = true) {
+  if (!item || !item.id || !item.sessionId) return;
+  if (item.status === 'resolved' || item.status === 'expired') {
+    state.interactions.delete(item.id);
+  } else {
+    state.interactions.set(item.id, item);
+    if (!String(item.id).startsWith('legacy:')) {
+      for (const [key, existing] of [...state.interactions]) {
+        if (
+          String(existing.id).startsWith('legacy:') &&
+          existing.sessionId === item.sessionId &&
+          existing.kind === item.kind &&
+          existing.externalId === item.externalId
+        ) {
+          state.interactions.delete(key);
+        }
+      }
+    }
+  }
+  if (rerender) {
+    renderInteractions();
+    renderSessions();
   }
 }
 
-function showQuestion(data) {
-  if (data.questionId === 'route') {
-    appendMessage('system', `需要指定执行者：${data.text}`);
-    return;
+function renderInteractions() {
+  const panel = $('interactionPanel');
+  if (!panel) return;
+  const items = state.currentSessionId ? activeInteractions(state.currentSessionId) : [];
+  panel.innerHTML = '';
+  panel.classList.toggle('hidden', items.length === 0);
+  for (const item of items) panel.appendChild(buildInteractionCard(item));
+  const total = [...state.interactions.values()].filter((item) =>
+    ['pending', 'submitting', 'failed'].includes(item.status),
+  ).length;
+  document.title = `${total ? `(${total}) ` : ''}X · Agent 协作节点`;
+}
+
+function fieldValues(payload) {
+  const fields = Array.isArray(payload.fields) ? payload.fields : [];
+  if (fields.length) return fields;
+  if (Array.isArray(payload.options) && payload.options.length) {
+    return [{ key: 'answer', type: 'select', title: payload.text || '请选择', options: payload.options }];
   }
-  const el = appendMessage('assistant', `❓ ${data.text}`);
-  const box = document.createElement('div');
-  box.className = 'msg assistant';
-  box.innerHTML = '<input placeholder="输入回答" style="width:320px"><button class="primary" style="margin-left:8px">回答</button>';
-  const input = box.querySelector('input');
-  box.querySelector('button').onclick = () => {
-    if (!input.value.trim()) return;
-    send({ type: 'answer', sessionId: state.currentSessionId, questionId: data.questionId, text: input.value.trim() });
-    box.remove();
-  };
-  messagesEl.appendChild(box);
-  messagesEl.scrollTop = messagesEl.scrollHeight;
+  return [{ key: 'answer', type: 'text', title: payload.text || '请输入回答' }];
+}
+
+function optionValue(option) {
+  if (option && typeof option === 'object') return { label: String(option.label ?? option.value ?? ''), value: String(option.value ?? option.label ?? '') };
+  return { label: String(option ?? ''), value: String(option ?? '') };
+}
+
+function buildInteractionCard(item) {
+  const payload = item.payload && typeof item.payload === 'object' ? item.payload : {};
+  const card = document.createElement('div');
+  card.className = `interaction-card ${item.kind === 'question' ? 'question' : ''}${item.status === 'failed' ? ' failed' : ''}`;
+  const head = document.createElement('div');
+  head.className = 'i-head';
+  head.innerHTML = `<div><span class="i-title">${item.kind === 'permission' ? '权限请求：' : '需要回答：'}${escapeHtml(interactionTitle(item))}</span></div>`;
+  card.appendChild(head);
+  if (item.status === 'failed' && item.lastError) {
+    const error = document.createElement('div');
+    error.className = 'i-error';
+    error.textContent = `提交失败：${item.lastError}`;
+    card.appendChild(error);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'i-actions';
+  const disabled = item.status === 'submitting';
+  if (item.kind === 'permission') {
+    for (const [label, response] of [['允许一次', 'once'], ['始终允许', 'always'], ['拒绝', 'reject']]) {
+      const button = document.createElement('button');
+      button.className = response === 'reject' ? 'ghost' : 'primary';
+      button.textContent = disabled ? '提交中…' : label;
+      button.disabled = disabled;
+      button.onclick = () => respondInteraction(item, { kind: 'permission', response });
+      actions.appendChild(button);
+    }
+  } else {
+    const fields = fieldValues(payload);
+    const fieldBox = document.createElement('div');
+    fieldBox.className = 'i-fields';
+    const controls = [];
+    for (const field of fields) {
+      const label = document.createElement('label');
+      label.textContent = field.title || field.label || field.key || '回答';
+      let control;
+      if (field.type === 'select' || field.type === 'multiselect') {
+        control = document.createElement('select');
+        if (field.type === 'multiselect') control.multiple = true;
+        for (const option of field.options || []) {
+          const opt = optionValue(option);
+          const el = document.createElement('option');
+          el.value = opt.value;
+          el.textContent = opt.label;
+          control.appendChild(el);
+        }
+      } else if (field.type === 'textarea') {
+        control = document.createElement('textarea');
+        control.rows = 2;
+      } else {
+        control = document.createElement('input');
+        control.type = 'text';
+      }
+      control.dataset.key = field.key || 'answer';
+      control.dataset.type = field.type || 'text';
+      label.appendChild(control);
+      fieldBox.appendChild(label);
+      controls.push(control);
+    }
+    card.appendChild(fieldBox);
+    const submit = document.createElement('button');
+    submit.className = 'primary';
+    submit.textContent = disabled ? '提交中…' : '回答';
+    submit.disabled = disabled;
+    submit.onclick = () => {
+      const answers = {};
+      let first = '';
+      for (const control of controls) {
+        let value;
+        if (control.multiple) value = [...control.selectedOptions].map((option) => option.value);
+        else value = control.value.trim();
+        answers[control.dataset.key] = value;
+        if (!first) first = Array.isArray(value) ? value[0] || '' : value;
+      }
+      if (!first) return toast('请填写回答');
+      respondInteraction(item, { kind: 'question', text: first, answers });
+    };
+    actions.appendChild(submit);
+  }
+  card.appendChild(actions);
+  return card;
+}
+
+async function respondInteraction(item, body) {
+  if (item.status === 'submitting') return;
+  item.status = 'submitting';
+  upsertInteraction(item);
+  try {
+    const data = await api(
+      `/api/sessions/${encodeURIComponent(item.sessionId)}/interactions/${encodeURIComponent(item.id)}/respond`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+    if (data.interaction) upsertInteraction(data.interaction);
+    else {
+      item.status = 'resolved';
+      upsertInteraction(item);
+    }
+  } catch (error) {
+    item.status = 'failed';
+    item.lastError = error.message;
+    upsertInteraction(item);
+    toast(error.message);
+  }
+}
+
+function legacyInteraction(kind, data) {
+  const sessionId = state.currentSessionId;
+  if (!sessionId) return;
+  const externalId = kind === 'permission' ? data.permissionId : data.questionId;
+  if (!externalId) return;
+  const exists = [...state.interactions.values()].some(
+    (item) => item.sessionId === sessionId && item.kind === kind && item.externalId === externalId,
+  );
+  if (exists) return;
+  upsertInteraction({
+    id: `legacy:${kind}:${sessionId}:${externalId}`,
+    sessionId,
+    channel: 'web',
+    kind,
+    externalId,
+    source: 'local',
+    status: 'pending',
+    payload: data,
+    attempts: 0,
+    createdAt: Date.now(),
+  });
 }
 
 function handleMessage(message) {
+  if (message.type === 'interaction.snapshot') {
+    const activeIds = new Set();
+    for (const item of message.interactions || []) {
+      if (!item || !item.id) continue;
+      activeIds.add(item.id);
+      upsertInteraction(item, false);
+    }
+    for (const [id, item] of [...state.interactions]) {
+      if (!activeIds.has(id) && !String(id).startsWith('legacy:')) state.interactions.delete(id);
+    }
+    renderInteractions();
+    renderSessions();
+    return;
+  }
+  if (typeof message.type === 'string' && message.type.startsWith('interaction.')) {
+    if (message.data?.interaction) upsertInteraction(message.data.interaction);
+    return;
+  }
   if (message.type === 'hello') {
     $('nodeInfo').textContent = `${message.nodeId} · ${(message.capabilities || []).filter((c) => c.source === 'local').length} agents · ${(message.peers || []).length} peers`;
     renderCapabilities(message.capabilities || []);
@@ -350,10 +523,14 @@ function handleMessage(message) {
       appendTool(message.data);
       break;
     case 'question':
-      showQuestion(message.data);
+      if (message.data?.questionId === 'route') {
+        appendMessage('system', `需要指定执行者：${message.data.text || ''}`);
+      } else {
+        legacyInteraction('question', message.data);
+      }
       break;
     case 'permission':
-      showApproval(message.data);
+      legacyInteraction('permission', message.data);
       break;
     case 'done': {
       const el = ensureAssistant();

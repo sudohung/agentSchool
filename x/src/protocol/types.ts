@@ -21,6 +21,7 @@ export const MESSAGE_TYPES = [
   'permission',
   'answer',
   'permission_reply',
+  'interaction_ack',
   'peer.manual_reply',
   'peer.manual_reply_ack',
   'done',
@@ -227,12 +228,21 @@ export interface AnswerPayload {
   sessionId: string;
   questionId: string;
   text: string;
+  interactionId?: string;
 }
 
 export interface PermissionReplyPayload {
   sessionId: string;
   permissionId: string;
   response: 'once' | 'always' | 'reject';
+  interactionId?: string;
+}
+
+export interface InteractionAckPayload {
+  sessionId: string;
+  interactionId: string;
+  ok: boolean;
+  error?: string;
 }
 
 export interface PeerManualReplyPayload {
@@ -353,6 +363,7 @@ export interface PayloadByType {
   permission: PermissionPayload;
   answer: AnswerPayload;
   permission_reply: PermissionReplyPayload;
+  interaction_ack: InteractionAckPayload;
   'peer.manual_reply': PeerManualReplyPayload;
   'peer.manual_reply_ack': PeerManualReplyAckPayload;
   done: DonePayload;

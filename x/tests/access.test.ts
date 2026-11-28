@@ -38,6 +38,53 @@ describe('access layer', () => {
     expect(body.sessions).toEqual([]);
   });
 
+  it('persists and responds to interactions through the web API', async () => {
+    const fake = await startFakeOpencode({ chunks: ['ok'], emitPermission: true, autoIdle: false });
+    const node = await createTestNode({
+      nodeId: 'x-interaction-api',
+      authToken: 'secret-token',
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local-only'], maxConcurrency: 1 }],
+    });
+    cleanups.push(() => fake.close(), () => node.close());
+    await waitFor(() => fake.eventClientCount() > 0, 5000, 'event stream');
+    const base = `http://127.0.0.1:${node.port}`;
+    const headers = { authorization: 'Bearer secret-token', 'content-type': 'application/json' };
+    const created = await fetch(`${base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ title: 'interaction api', tags: ['local-only'] }),
+    });
+    const { session } = (await created.json()) as { session: { id: string } };
+    await fetch(`${base}/api/sessions/${session.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'run' }),
+    });
+    await waitFor(() => node.sessions.getPendingInteractions(session.id).length === 1, 8000, 'pending interaction');
+    const pending = node.sessions.getPendingInteractions(session.id)[0];
+    expect(pending).toMatchObject({ kind: 'permission', externalId: 'perm-1', status: 'pending' });
+
+    const list = await fetch(`${base}/api/interactions`, { headers });
+    const listBody = (await list.json()) as { interactions: { id: string; payload: { title: string } }[] };
+    expect(listBody.interactions.map((item) => item.id)).toContain(pending.id);
+    expect(listBody.interactions[0].payload.title).toBe('run tests');
+
+    const detail = await fetch(`${base}/api/sessions/${session.id}`, { headers });
+    const detailBody = (await detail.json()) as { interactions: { payload: { title: string } }[] };
+    expect(detailBody.interactions[0].payload.title).toBe('run tests');
+
+    const response = await fetch(`${base}/api/sessions/${session.id}/interactions/${pending.id}/respond`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ kind: 'permission', response: 'once' }),
+    });
+    expect(response.status).toBe(202);
+    const responseBody = (await response.json()) as { interaction: { status: string } };
+    expect(responseBody.interaction.status).toBe('resolved');
+    expect(fake.permissions.at(-1)).toMatchObject({ permissionId: 'perm-1', response: 'once' });
+    expect(node.sessions.getPendingInteractions(session.id)).toEqual([]);
+  }, 20000);
+
   it('creates sessions and streams replies over the web socket', async () => {
     const { node, fake } = await setupNode();
     const created = await fetch(`http://127.0.0.1:${node.port}/api/sessions`, {
@@ -101,6 +148,29 @@ describe('access layer', () => {
     const detailBody = (await detail.json()) as { session: { externalRef: string }; interactions: unknown[] };
     expect(detailBody.session.externalRef).toBe('bot:chat-1');
     expect(detailBody.interactions).toEqual([]);
+  });
+
+  it('sends pending interactions as a web socket snapshot', async () => {
+    const { node } = await setupNode();
+    const session = node.sessions.createSession({ title: 'snapshot' });
+    node.store.interactions.add({
+      sessionId: session.id,
+      channel: 'web',
+      kind: 'question',
+      externalId: 'q-snapshot',
+      payload: { questionId: 'q-snapshot', text: 'pick one', options: ['a', 'b'] },
+    });
+    const ws = new WebSocket(`ws://127.0.0.1:${node.port}/ws?token=secret-token`);
+    const snapshot = await new Promise<{ interactions: { sessionId: string; payload: { text: string } }[] }>((resolve, reject) => {
+      ws.on('message', (raw) => {
+        const message = JSON.parse(raw.toString()) as { type: string; interactions?: { sessionId: string; payload: { text: string } }[] };
+        if (message.type === 'interaction.snapshot') resolve({ interactions: message.interactions || [] });
+      });
+      ws.on('error', reject);
+      setTimeout(() => reject(new Error('snapshot timeout')), 3000);
+    });
+    ws.close();
+    expect(snapshot.interactions.some((item) => item.sessionId === session.id && item.payload.text === 'pick one')).toBe(true);
   });
 
   it('rejects web socket connections without a valid token', async () => {

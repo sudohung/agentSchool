@@ -496,13 +496,15 @@ server {
 | `GET /api/health` | 健康检查（免鉴权） |
 | `GET /api/sessions?scope=local\|remote` | 本机 / 远端接入会话列表 |
 | `POST /api/sessions` | 新建会话 `{title?, tags?}` |
-| `GET /api/sessions/:id` | 会话详情 + 消息历史 |
+| `GET /api/sessions/:id` | 会话详情 + 消息历史 + 待处理 interactions |
 | `POST /api/sessions/:id/messages` | 发送消息 `{text, target?, tags?}`；入站 peer 会话拒绝，需用 `/reply` |
 | `POST /api/sessions/:id/reply` | 入站 peer 会话人工回复，写入原远端会话 |
 | `DELETE /api/sessions/:id` | 删除会话及其消息；运行中会先中止并通知远端 |
 | `POST /api/sessions/:id/cancel` | 取消 |
-| `POST /api/sessions/:id/approve` | 审批 `{permissionId, response: once\|always\|reject}` |
-| `POST /api/sessions/:id/answer` | 回答提问 `{questionId, text}` |
+| `GET /api/interactions` | 查询待处理/失败/提交中的 interactions |
+| `POST /api/sessions/:id/interactions/:interactionId/respond` | 统一回复权限或问题 `{kind, response?, text?, answers?}` |
+| `POST /api/sessions/:id/approve` | 兼容旧审批接口 `{permissionId, response: once\|always\|reject}` |
+| `POST /api/sessions/:id/answer` | 兼容旧回答接口 `{questionId, text}` |
 | `GET /api/capabilities` | 本机池状态 + 能力注册表 |
 | `GET /api/peers` | 已配置/已连接 peer + 远端能力 |
 | `GET /api/metrics` | 运行指标（仅管理端） |
@@ -523,8 +525,9 @@ server {
 
 WebSocket（仅 Web 接入端）：`ws://<host>:8788/ws?token=<token>`
 
-- 服务端事件：`hello`、`session_created`、`route`、`chunk`、`tool`、`question`、`permission`、`done`、`error`、`status`
-- 客户端消息：`message`、`create_session`、`cancel`、`command`（`abort`）、`approve`、`answer`、`ping`
+- 服务端事件：`hello`、`interaction.snapshot`、`session_created`、`route`、`chunk`、`tool`、`question`、`permission`、`interaction.created`、`interaction.updated`、`interaction.resolved`、`interaction.expired`、`done`、`error`、`status`
+- 旧 `question` / `permission` 事件保留兼容；新 Web 端优先消费 interaction 事件
+- 客户端消息：`message`、`create_session`、`cancel`、`command`（`abort`）、`approve`、`answer`、`ping`；新回复走 HTTP `/interactions/:id/respond`
 - 会话列表支持删除；删除运行中会话会先 abort，再清理本地消息/队列，并通知远端关闭。
 
 ---

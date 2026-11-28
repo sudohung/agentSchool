@@ -98,13 +98,20 @@ describe('store', () => {
     expect(store.inboundSeq.accept('x-a', session.id, 'turn-1', 1)).toBe(false);
     expect(store.inboundSeq.lastSeq('x-a', session.id, 'turn-1')).toBe(1);
 
-    store.interactions.add({
+    const interactionId = store.interactions.add({
       sessionId: session.id,
       channel: 'peer',
       kind: 'question',
       externalId: 'q1',
       payload: { text: 'which?' },
     });
+    expect(store.interactions.add({
+      sessionId: session.id,
+      channel: 'peer',
+      kind: 'question',
+      externalId: 'q1',
+      payload: { text: 'which?' },
+    })).toBe(interactionId);
     expect(store.interactions.listBySession(session.id)).toHaveLength(1);
     store.interactions.resolve(session.id, 'question', 'q1');
     expect(store.interactions.listBySession(session.id)).toHaveLength(0);
