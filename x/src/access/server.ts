@@ -631,7 +631,7 @@ export class AccessServer {
   }
 
   private async serveStatic(path: string, res: ServerResponse, scope: 'web' | 'admin'): Promise<void> {
-    const relative = path === '/' ? (scope === 'admin' ? 'admin-login.html' : 'index.html') : path.replace(/^\/+/, '');
+    const relative = path === '/' ? (scope === 'admin' ? 'admin-login.html' : 'web-login.html') : path.replace(/^\/+/, '');
     if (scope === 'web' && ['admin.html', 'admin.js', 'admin-login.html', 'admin-login.js'].includes(relative)) {
       return this.json(res, 404, { error: 'not found' });
     }

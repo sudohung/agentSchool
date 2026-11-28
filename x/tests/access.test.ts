@@ -130,9 +130,12 @@ describe('web/admin port separation', () => {
     expect((await fetch(`${adminBase}/api/sessions`, { headers })).status).toBe(404);
 
     const webPage = await (await fetch(`${webBase}/`)).text();
+    const webApp = await (await fetch(`${webBase}/index.html`)).text();
     const adminPage = await (await fetch(`${adminBase}/`)).text();
     const adminUi = await (await fetch(`${adminBase}/admin.html`)).text();
-    expect(webPage).toContain('Agent 协作节点');
+    expect(webPage).toContain('进入接入端');
+    expect(webPage).toContain('web-login.js');
+    expect(webApp).toContain('Agent 协作节点');
     expect(adminPage).toContain('X 管理端');
     expect(adminPage).toContain('验证并进入');
     expect(adminUi).toContain('id="adminContent"');

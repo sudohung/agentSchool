@@ -429,10 +429,27 @@ async function createSession() {
   }
 }
 
-$('connectBtn').onclick = () => {
-  state.token = $('token').value.trim();
-  localStorage.setItem('x-token', state.token);
-  connect();
+async function verifyToken(token) {
+  const response = await fetch('/api/sessions?scope=local', {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || (response.status === 401 ? 'Token 错误' : `验证失败（HTTP ${response.status}）`));
+  }
+}
+
+$('connectBtn').onclick = async () => {
+  const token = $('token').value.trim();
+  if (!token) return toast('请输入访问 Token');
+  try {
+    await verifyToken(token);
+    state.token = token;
+    localStorage.setItem('x-token', token);
+    connect();
+  } catch (error) {
+    toast(error.message);
+  }
 };
 
 $('newSession').onclick = createSession;
@@ -493,7 +510,21 @@ $('input').addEventListener('keydown', (event) => {
   }
 });
 
-$('token').value = state.token;
-if (state.token) {
+async function boot() {
+  if (!state.token) {
+    location.replace('/');
+    return;
+  }
+  try {
+    await verifyToken(state.token);
+  } catch {
+    localStorage.removeItem('x-token');
+    state.token = '';
+    location.replace('/');
+    return;
+  }
+  $('token').value = state.token;
   connect();
 }
+
+void boot();
