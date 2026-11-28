@@ -22,6 +22,15 @@ export class Semaphore {
     return this.waiters.length;
   }
 
+  /** Non-blocking acquisition for the AgentPool scheduler. */
+  tryAcquire(): (() => void) | undefined {
+    if (this.active >= this.max) {
+      return undefined;
+    }
+    this.active += 1;
+    return this.makeRelease();
+  }
+
   acquire(timeoutMs = 0): Promise<() => void> {
     if (this.active < this.max) {
       this.active += 1;

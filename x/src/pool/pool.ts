@@ -44,6 +44,17 @@ interface ProfileEntry {
   version: number;
 }
 
+interface PoolWaiter {
+  entry: ProfileEntry;
+  options: AcquireOptions;
+  timeout: number;
+  timer?: NodeJS.Timeout;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+  resolve: (lease: Lease) => void;
+  reject: (error: Error) => void;
+}
+
 export interface Lease {
   leaseId: string;
   profileId: string;
@@ -71,6 +82,7 @@ export interface AcquireOptions {
   instanceId?: string;
   sessionId?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface PoolStatus {
@@ -95,6 +107,7 @@ export interface AgentPoolOptions {
   healthIntervalMs?: number;
   healthTimeoutMs?: number;
   acquireTimeoutMs?: number;
+  maxQueueSize?: number;
 }
 
 export class AgentPool {
@@ -107,6 +120,8 @@ export class AgentPool {
   private readonly healthIntervalMs: number;
   private readonly healthTimeoutMs: number;
   private readonly acquireTimeoutMs: number;
+  private readonly maxQueueSize: number;
+  private readonly waiters: PoolWaiter[] = [];
   private healthTimer?: NodeJS.Timeout;
   private started = false;
 
@@ -116,6 +131,7 @@ export class AgentPool {
     this.healthIntervalMs = options.healthIntervalMs ?? 15000;
     this.healthTimeoutMs = options.healthTimeoutMs ?? 5000;
     this.acquireTimeoutMs = options.acquireTimeoutMs ?? 60000;
+    this.maxQueueSize = options.maxQueueSize ?? 50;
 
     const profiles = options.profiles ?? deriveProfiles(options.instances ?? []);
     for (const profile of profiles) {
@@ -202,7 +218,7 @@ export class AgentPool {
         builtin: isBuiltinDecisionProfile(profile.id),
         healthy: entry?.runtime.healthy,
         active: entry?.semaphore.activeCount,
-        queued: entry?.semaphore.queuedCount,
+        queued: entry ? this.queuedFor(entry) : undefined,
         breaker: entry?.runtime.breaker.state,
       };
     });
@@ -230,7 +246,7 @@ export class AgentPool {
     }
     const existing = this.profiles.get(profile.id);
     if (!next.enabled) {
-      if (existing && (existing.semaphore.activeCount > 0 || existing.semaphore.queuedCount > 0)) {
+      if (existing && this.isBusy(existing)) {
         throw new Error(`profile ${profile.id} is busy`);
       }
       const previousInstanceId = existing?.config.instanceId;
@@ -291,7 +307,7 @@ export class AgentPool {
       throw new Error(`profile ${profileId} is built-in`);
     }
     const entry = this.profiles.get(profileId);
-    if (entry && (entry.semaphore.activeCount > 0 || entry.semaphore.queuedCount > 0)) {
+    if (entry && this.isBusy(entry)) {
       throw new Error(`profile ${profileId} is busy`);
     }
     const config = this.configs.get(profileId);
@@ -437,7 +453,7 @@ export class AgentPool {
     }
     return pool.sort((a, b) => {
       const load =
-        a.semaphore.activeCount + a.semaphore.queuedCount - (b.semaphore.activeCount + b.semaphore.queuedCount);
+        a.semaphore.activeCount + this.queuedFor(a) - (b.semaphore.activeCount + this.queuedFor(b));
       if (load !== 0) {
         return load;
       }
@@ -452,36 +468,120 @@ export class AgentPool {
         options.tags?.length ? `no agent matches tags [${options.tags.join(',')}]` : 'no healthy agent profile',
       );
     }
+    if (this.waiters.length >= this.maxQueueSize) {
+      throw new Error('AGENT_QUEUE_FULL: agent pool wait queue is full');
+    }
     const timeout = options.timeoutMs ?? this.acquireTimeoutMs;
-    const releaseGlobal = await this.global.acquire(timeout);
-    let releaseProfile: () => void;
-    try {
-      releaseProfile = await entry.semaphore.acquire(timeout);
-    } catch (error) {
-      releaseGlobal();
-      throw error;
-    }
-    if (options.sessionId) {
-      this.sticky.set(options.sessionId, entry.config.id);
-    }
-    let released = false;
-    const release = () => {
-      if (released) {
+    return new Promise<Lease>((resolve, reject) => {
+      const waiter: PoolWaiter = {
+        entry,
+        options,
+        timeout,
+        resolve,
+        reject,
+      };
+      if (options.signal?.aborted) {
+        reject(new Error('agent acquire aborted'));
         return;
       }
-      released = true;
-      releaseProfile();
-      releaseGlobal();
-    };
-    return {
-      leaseId: randomUUID(),
-      profileId: entry.config.id,
-      instanceId: entry.config.instanceId,
-      model: entry.config.model,
-      agent: entry.config.agent,
-      client: entry.runtime.client,
-      release,
-    };
+      waiter.timer = setTimeout(() => {
+        this.removeWaiter(waiter);
+        reject(new Error('agent acquire timeout'));
+      }, timeout);
+      waiter.timer.unref?.();
+      if (options.signal) {
+        waiter.onAbort = () => {
+          this.removeWaiter(waiter);
+          reject(new Error('agent acquire aborted'));
+        };
+        options.signal.addEventListener('abort', waiter.onAbort, { once: true });
+      }
+      this.waiters.push(waiter);
+      this.pump();
+    });
+  }
+
+  private isBusy(entry: ProfileEntry): boolean {
+    return entry.semaphore.activeCount > 0 || this.queuedFor(entry) > 0;
+  }
+
+  private queuedFor(entry: ProfileEntry): number {
+    return this.waiters.reduce((count, waiter) => count + (waiter.entry === entry ? 1 : 0), 0);
+  }
+
+  private eligible(entry: ProfileEntry): boolean {
+    return (
+      this.profiles.get(entry.config.id) === entry &&
+      entry.config.enabled &&
+      entry.runtime.healthy &&
+      entry.runtime.breaker.allow()
+    );
+  }
+
+  private removeWaiter(waiter: PoolWaiter): boolean {
+    const index = this.waiters.indexOf(waiter);
+    if (index < 0) {
+      return false;
+    }
+    this.waiters.splice(index, 1);
+    if (waiter.timer) {
+      clearTimeout(waiter.timer);
+      waiter.timer = undefined;
+    }
+    if (waiter.signal && waiter.onAbort) {
+      waiter.signal.removeEventListener('abort', waiter.onAbort);
+    }
+    return true;
+  }
+
+  private pump(): void {
+    while (true) {
+      let dispatched = false;
+      for (let index = 0; index < this.waiters.length; index += 1) {
+        const waiter = this.waiters[index];
+        if (!this.eligible(waiter.entry)) {
+          continue;
+        }
+        if (this.global.activeCount >= this.global.max) {
+          return;
+        }
+        const releaseProfile = waiter.entry.semaphore.tryAcquire();
+        if (!releaseProfile) {
+          continue;
+        }
+        const releaseGlobal = this.global.tryAcquire();
+        if (!releaseGlobal) {
+          releaseProfile();
+          return;
+        }
+        this.removeWaiter(waiter);
+        if (waiter.options.sessionId) {
+          this.sticky.set(waiter.options.sessionId, waiter.entry.config.id);
+        }
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          releaseProfile();
+          releaseGlobal();
+          this.pump();
+        };
+        waiter.resolve({
+          leaseId: randomUUID(),
+          profileId: waiter.entry.config.id,
+          instanceId: waiter.entry.config.instanceId,
+          model: waiter.entry.config.model,
+          agent: waiter.entry.config.agent,
+          client: waiter.entry.runtime.client,
+          release,
+        });
+        dispatched = true;
+        break;
+      }
+      if (!dispatched) {
+        return;
+      }
+    }
   }
 
   localCapabilities(): CapabilityEntry[] {
@@ -512,7 +612,7 @@ export class AgentPool {
       model: entry.config.model,
       healthy: entry.runtime.healthy,
       active: entry.semaphore.activeCount,
-      queued: entry.semaphore.queuedCount,
+      queued: this.queuedFor(entry),
       breaker: entry.runtime.breaker.state,
       maxConcurrency: entry.config.maxConcurrency,
     }));

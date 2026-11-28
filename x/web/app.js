@@ -391,6 +391,11 @@ for (const button of document.querySelectorAll('.session-scope-tabs button')) {
   };
 }
 
+$('abortBtn').onclick = () => {
+  if (!state.currentSessionId) return;
+  send({ type: 'command', command: 'abort', sessionId: state.currentSessionId });
+};
+
 $('cancelBtn').onclick = () => {
   if (state.currentSessionId) send({ type: 'cancel', sessionId: state.currentSessionId });
 };

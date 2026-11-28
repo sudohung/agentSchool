@@ -162,6 +162,7 @@ export class SessionManager {
   private readonly maxQueuePerSession: number;
   private readonly transport: TransportConfig;
   private readonly batches = new Map<string, ChunkBatcher>();
+  private readonly acquireAborts = new Map<string, AbortController>();
   private readonly persistence: OutboxPersistence;
   private unsubscribePool?: () => void;
   private stopping = false;
@@ -213,6 +214,7 @@ export class SessionManager {
     this.executions.clear();
     this.executionsByXSession.clear();
     this.queues.clear();
+    this.acquireAborts.clear();
   }
 
   subscribe(listener: (event: SessionEvent) => void): () => void {
@@ -349,6 +351,11 @@ export class SessionManager {
   }
 
   async cancel(sessionId: string): Promise<void> {
+    const acquire = this.acquireAborts.get(sessionId);
+    if (acquire) {
+      acquire.abort();
+      this.acquireAborts.delete(sessionId);
+    }
     const execution = this.executionsByXSession.get(sessionId);
     if (execution) {
       try {
@@ -605,21 +612,22 @@ export class SessionManager {
         await this.handleSessionOpen(envelope, peerId);
         return;
       case 'session.accept': {
+        const payload = envelope.payload as PayloadByType['session.accept'];
+        const localSessionId = envelope.corrId;
+        if (localSessionId) {
+          this.options.store.sessions.update(localSessionId, {
+            peerId,
+            remoteSessionId: payload.remoteSessionId,
+            profileId: payload.profileId,
+            status: 'running',
+          });
+          this.persistence.ack(peerId, localSessionId, localSessionId, 1);
+        }
         const key = `${peerId}:${envelope.corrId ?? ''}`;
         const pending = this.pendingOpens.get(key);
         if (pending) {
           clearTimeout(pending.timer);
           this.pendingOpens.delete(key);
-          const payload = envelope.payload as PayloadByType['session.accept'];
-          const localSessionId = envelope.corrId;
-          if (localSessionId) {
-            this.options.store.sessions.update(localSessionId, {
-              peerId,
-              remoteSessionId: payload.remoteSessionId,
-              profileId: payload.profileId,
-              status: 'running',
-            });
-          }
           pending.resolve(payload.remoteSessionId);
         }
         return;
@@ -630,8 +638,10 @@ export class SessionManager {
         if (pending) {
           clearTimeout(pending.timer);
           this.pendingOpens.delete(key);
-          pending.reject(new Error((envelope.payload as { reason: string }).reason));
         }
+        const localSessionId = envelope.corrId;
+        if (localSessionId) this.persistence.ack(peerId, localSessionId, localSessionId, 1);
+        pending?.reject(new Error((envelope.payload as { reason: string }).reason));
         return;
       }
       case 'prompt': {
@@ -798,6 +808,7 @@ export class SessionManager {
       }
       case 'prompt_ack': {
         const payload = envelope.payload as PayloadByType['prompt_ack'];
+        this.persistence.ack(peerId, payload.sessionId, payload.promptId ?? payload.turnId ?? 'legacy', 1);
         this.clearPendingPrompt(payload.sessionId);
         return;
       }
@@ -1193,10 +1204,25 @@ export class SessionManager {
         ? session.agentSessionId
         : undefined;
     let lease: Lease;
+    const acquire = new AbortController();
+    this.acquireAborts.set(sessionId, acquire);
     try {
-      lease = await this.options.pool.acquire({ profileId: desiredProfile, sessionId });
+      lease = await this.options.pool.acquire({ profileId: desiredProfile, sessionId, signal: acquire.signal });
     } catch (error) {
+      if (this.acquireAborts.get(sessionId) === acquire) {
+        this.acquireAborts.delete(sessionId);
+      }
+      if (acquire.signal.aborted) {
+        return;
+      }
       this.fail(sessionId, (error as Error).message);
+      return;
+    }
+    if (this.acquireAborts.get(sessionId) === acquire) {
+      this.acquireAborts.delete(sessionId);
+    }
+    if (acquire.signal.aborted) {
+      lease.release();
       return;
     }
     let ocSessionId: string;
@@ -1358,10 +1384,16 @@ export class SessionManager {
       origin: session?.origin,
       depth: session?.depth,
     };
+    this.persistence.append({
+      peerId,
+      sessionId,
+      turnId: item.promptId,
+      seq: 1,
+      type: 'prompt',
+      payload: promptPayload,
+      critical: true,
+    });
     this.options.peers.sendTo(peerId, 'prompt', promptPayload, promptMeta);
-    if (this.options.peers.supports?.(peerId, 'ack')) {
-      this.trackPrompt(sessionId, peerId, promptPayload, promptMeta);
-    }
   }
 
   private openRemoteSession(
@@ -1379,21 +1411,31 @@ export class SessionManager {
       timer.unref?.();
       this.pendingOpens.set(key, { resolve, reject, timer });
       const session = this.options.store.sessions.get(sessionId);
+      const payload: PayloadByType['session.open'] = {
+        sessionId,
+        openId: sessionId,
+        title: session?.title ?? sessionId,
+        context,
+        budgetTokens: this.options.contextBudgetTokens,
+        tags: session?.tags,
+        agentId: item.decision?.agentId,
+        origin: session?.origin ?? this.options.nodeId,
+        depth: session?.depth ?? 0,
+      };
+      this.persistence.append({
+        peerId,
+        sessionId,
+        turnId: sessionId,
+        seq: 1,
+        type: 'session.open',
+        payload,
+        critical: true,
+      });
       try {
         this.options.peers.sendTo(
           peerId,
           'session.open',
-          {
-            sessionId,
-            openId: sessionId,
-            title: session?.title ?? sessionId,
-            context,
-            budgetTokens: this.options.contextBudgetTokens,
-            tags: session?.tags,
-            agentId: item.decision?.agentId,
-            origin: session?.origin ?? this.options.nodeId,
-            depth: session?.depth ?? 0,
-          },
+          payload,
           { corrId: sessionId, traceId: item.traceId, origin: session?.origin, depth: session?.depth },
         );
       } catch (error) {

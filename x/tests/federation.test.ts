@@ -169,6 +169,14 @@ describe('federation', () => {
     const messages = nodeA.sessions.getMessages(session.id);
     expect(messages.at(-1)).toMatchObject({ role: 'assistant', content: 'Hello remote world' });
     await waitFor(() => nodeB.store.outbox.listPending('x-a').length === 0, 5000, 'outbox acked');
+    await waitFor(
+      () => nodeA.store.outbox.listBySession('x-b', session.id).every((row) => row.status === 'acked'),
+      5000,
+      'A outbound open/prompt acked',
+    );
+    const aOutbox = nodeA.store.outbox.listBySession('x-b', session.id);
+    expect(aOutbox.map((row) => row.type)).toEqual(expect.arrayContaining(['session.open', 'prompt']));
+    expect(aOutbox.every((row) => row.status === 'acked')).toBe(true);
     const outboxTypes = nodeB.store.outbox.listBySession('x-a', session.id).map((row) => row.type);
     expect(outboxTypes).toContain('chunk.batch');
     expect(outboxTypes).not.toContain('chunk');

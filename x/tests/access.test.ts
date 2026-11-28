@@ -267,3 +267,37 @@ describe('built-in decision agent admin API', () => {
     expect(removed.status).toBe(409);
   });
 });
+
+describe('web socket commands', () => {
+  it('aborts the active agent session on command=abort', async () => {
+    const fake = await startFakeOpencode({ chunks: ['long running'], autoIdle: false });
+    cleanups.push(() => fake.close());
+    const node = await createTestNode({
+      nodeId: 'x-abort',
+      authToken: 'secret-token',
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local-only'], maxConcurrency: 1 }],
+    });
+    cleanups.push(() => node.close());
+    await waitFor(() => fake.eventClientCount() > 0, 5000, 'event stream');
+    const base = `http://127.0.0.1:${node.port}`;
+    const created = await fetch(`${base}/api/sessions`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer secret-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'abort test' }),
+    });
+    const { session } = (await created.json()) as { session: { id: string } };
+    await fetch(`${base}/api/sessions/${session.id}/messages`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer secret-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'run long task', tags: ['local-only'] }),
+    });
+    await fake.waitForPrompts(1);
+
+    const ws = new WebSocket(`ws://127.0.0.1:${node.port}/ws?token=secret-token`);
+    await new Promise<void>((resolve) => ws.on('open', () => resolve()));
+    ws.send(JSON.stringify({ type: 'command', command: 'abort', sessionId: session.id }));
+    await waitFor(() => fake.aborted.length > 0, 3000, 'abort request');
+    await waitFor(() => node.sessions.getSession(session.id)?.status === 'cancelled', 3000, 'session cancelled');
+    ws.close();
+  });
+});

@@ -163,7 +163,7 @@ v0.3 默认启用传输优化，可按部署调整：
   "persistence": {
     "enabled": true, "workerTickMs": 500, "flushEveryTicks": 1,
     "criticalFlush": true, "synchronous": "NORMAL",
-    "ackedCleanupEveryTicks": 60, "ackedRetentionMs": 3600000,
+    "ackedCleanupEveryTicks": 30, "ackedRetentionMs": 0,
     "cleanupLimit": 5000, "walCheckpointEveryTicks": 60
   },
   "compression": { "perMessageDeflate": true, "threshold": 1024, "level": 6 },
@@ -462,6 +462,7 @@ server {
    - 文本/思考过程流式展示
    - 工具调用以 chip 展示
    - 权限请求出现审批横幅（允许一次/始终/拒绝）
+   - 「中断」发送 `command=abort`，立即中止当前 Agent 会话
    - 「取消」会中止本地 opencode 或通知远端取消
 6. 左侧能力面板展示本机与远端 Agent 的健康状态、标签与来源。
 7. 左侧「本机会话 / 远端接入」分开列表：远端接入会话只能人工回复，target 固定为来源 Peer；回复通过 `peer.manual_reply` 写回 A 原会话，不会新建 A 会话。
@@ -514,7 +515,7 @@ server {
 WebSocket（仅 Web 接入端）：`ws://<host>:8788/ws?token=<token>`
 
 - 服务端事件：`hello`、`session_created`、`route`、`chunk`、`tool`、`question`、`permission`、`done`、`error`、`status`
-- 客户端消息：`message`、`create_session`、`cancel`、`approve`、`answer`、`ping`
+- 客户端消息：`message`、`create_session`、`cancel`、`command`（`abort`）、`approve`、`answer`、`ping`
 
 ---
 

@@ -202,6 +202,20 @@ export class AccessServer {
         });
         return;
       }
+      case 'command': {
+        const command = String(message.command ?? '');
+        const sessionId = String(message.sessionId ?? '');
+        if (!sessionId) {
+          this.send(ws, { type: 'error', error: 'sessionId is required' });
+          return;
+        }
+        if (command === 'abort') {
+          await this.options.sessions.cancel(sessionId);
+          return;
+        }
+        this.send(ws, { type: 'error', sessionId, error: `unknown command ${command}` });
+        return;
+      }
       case 'cancel':
         await this.options.sessions.cancel(String(message.sessionId ?? ''));
         return;

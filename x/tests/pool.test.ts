@@ -79,6 +79,68 @@ describe('agent pool', () => {
     lease2.release();
   });
 
+  it('does not hold a global slot while waiting for a busy profile', async () => {
+    const clients = new Map([
+      ['oc-1', new FakeClient()],
+      ['oc-2', new FakeClient()],
+    ]);
+    const pool = new AgentPool({
+      instances,
+      globalConcurrency: 2,
+      logger: silentLogger,
+      clientFactory: (config) => clients.get(config.id)!,
+      healthIntervalMs: 60000,
+    });
+    const a1 = await pool.acquire({ profileId: 'oc-1' });
+    const waitingA = pool.acquire({ profileId: 'oc-1', timeoutMs: 1000 });
+    const b1 = await pool.acquire({ profileId: 'oc-2', timeoutMs: 1000 });
+    expect(b1.profileId).toBe('oc-2');
+    b1.release();
+    a1.release();
+    const a2 = await waitingA;
+    expect(a2.profileId).toBe('oc-1');
+    a2.release();
+  });
+
+  it('cancels a queued acquire through AbortSignal', async () => {
+    const clients = new Map([['oc-1', new FakeClient()]]);
+    const pool = new AgentPool({
+      instances,
+      globalConcurrency: 2,
+      logger: silentLogger,
+      clientFactory: (config) => clients.get(config.id)!,
+      healthIntervalMs: 60000,
+    });
+    const lease = await pool.acquire({ profileId: 'oc-1' });
+    const controller = new AbortController();
+    const queued = pool.acquire({ profileId: 'oc-1', signal: controller.signal, timeoutMs: 1000 });
+    controller.abort();
+    await expect(queued).rejects.toThrow(/aborted/);
+    lease.release();
+    const after = await pool.acquire({ profileId: 'oc-1', timeoutMs: 1000 });
+    expect(after.profileId).toBe('oc-1');
+    after.release();
+  });
+
+  it('bounds the global wait queue', async () => {
+    const clients = new Map([['oc-1', new FakeClient()]]);
+    const pool = new AgentPool({
+      instances,
+      globalConcurrency: 2,
+      maxQueueSize: 1,
+      logger: silentLogger,
+      clientFactory: (config) => clients.get(config.id)!,
+      healthIntervalMs: 60000,
+    });
+    const lease = await pool.acquire({ profileId: 'oc-1' });
+    const controller = new AbortController();
+    const queued = pool.acquire({ profileId: 'oc-1', signal: controller.signal, timeoutMs: 1000 });
+    await expect(pool.acquire({ profileId: 'oc-1', timeoutMs: 1000 })).rejects.toThrow(/AGENT_QUEUE_FULL/);
+    controller.abort();
+    await expect(queued).rejects.toThrow(/aborted/);
+    lease.release();
+  });
+
   it('opens the breaker on health failures', async () => {
     const client = new FakeClient();
     client.healthOk = false;
