@@ -101,7 +101,8 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
 
   const transport = config.transport ?? resolveTransport();
   const persistence = options.persistence ?? new InlinePersistence(options.store);
-  const features = options.features ?? buildFeatures(transport);
+  const secureMode = config.peerFrameEncryption ?? 'off';
+  const features = options.features ?? buildFeatures(transport, secureMode);
   const sessions = new SessionManager({
     nodeId: config.nodeId,
     store: options.store,
@@ -126,6 +127,7 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     features,
     psk: config.peerPsk,
     pskId: config.peerPskId,
+    secureFrame: secureMode,
     perMessageDeflate: transport.compression.perMessageDeflate
       ? { threshold: transport.compression.threshold, zlibDeflateOptions: { level: transport.compression.level } }
       : false,
@@ -239,8 +241,12 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
   };
 }
 
-function buildFeatures(transport: ReturnType<typeof resolveTransport>): string[] {
+function buildFeatures(
+  transport: ReturnType<typeof resolveTransport>,
+  secureMode: 'off' | 'preferred' | 'required',
+): string[] {
   const features = ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'describe'];
+  if (secureMode !== 'off') features.push('secure-frame');
   if (transport.chunkBatch.enabled) features.push('batch');
   if (transport.compact.enabled) features.push('compact');
   if (transport.msgpack.enabled) features.push('msgpack');

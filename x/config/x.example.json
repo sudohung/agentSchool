@@ -4,6 +4,7 @@
   "port": 8788,
   "adminPort": 8789,
   "authToken": "change-me",
+  "peerFrameEncryption": "preferred",
   "dataDir": "data",
   "maxGlobalConcurrency": 4,
   "contextBudgetTokens": 32000,

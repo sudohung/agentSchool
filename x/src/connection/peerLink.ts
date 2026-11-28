@@ -15,6 +15,7 @@ import type {
 } from '../protocol/types';
 import { PROTOCOL_VERSION } from '../protocol/types';
 import { decodeFrame, encodeAckFrame, encodeBatchFrame } from '../protocol/frames';
+import { decodeSecureFrame, encodeSecureFrame } from '../protocol/secureFrame';
 import { InitiatorHandshake, ResponderHandshake, HandshakeError } from './handshake';
 import type { NonceStore } from './nonceStore';
 import { LinkStateMachine, type LinkState } from './stateMachine';
@@ -25,6 +26,8 @@ export interface SocketLike {
   close(code?: number, reason?: string): void;
   on(event: string, listener: (...args: unknown[]) => void): unknown;
 }
+
+export type SecureFrameMode = 'off' | 'preferred' | 'required';
 
 export interface PeerLinkOptions {
   role: 'initiator' | 'responder';
@@ -43,6 +46,7 @@ export interface PeerLinkOptions {
   features?: string[];
   psk?: string;
   pskId?: string;
+  secureFrame?: SecureFrameMode;
 }
 
 export interface SendMeta {
@@ -75,6 +79,12 @@ export class PeerLink extends EventEmitter {
   private readonly localFeatures: string[];
   private readonly localKind: string;
   private readonly localPskId?: string;
+  private readonly secureMode: SecureFrameMode;
+  private secure = false;
+  private txKey?: Buffer;
+  private rxKey?: Buffer;
+  private txSeq = 0;
+  private rxSeq = 0;
 
   constructor(options: PeerLinkOptions) {
     super();
@@ -87,7 +97,10 @@ export class PeerLink extends EventEmitter {
     this.dedupe = new Deduplicator({ now: this.now, ...options.dedupe });
     this.heartbeatMs = options.heartbeatMs ?? 15000;
     this.missLimit = options.missLimit ?? 3;
-    this.localFeatures = options.features ?? ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'batch', 'compact', 'msgpack'];
+    this.secureMode = options.secureFrame ?? 'off';
+    const defaults = ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'batch', 'compact', 'msgpack'];
+    if (this.secureMode !== 'off') defaults.push('secure-frame');
+    this.localFeatures = options.features ?? defaults;
     this.localKind = options.kind ?? 'x';
     this.localPskId = options.psk ? options.pskId ?? 'default' : undefined;
     const onChange = (_from: LinkState, to: LinkState) => this.emit('state', to);
@@ -169,7 +182,7 @@ export class PeerLink extends EventEmitter {
       const mode = this.supports('msgpack') ? 'msgpack' : this.supports('compact') ? 'compact' : undefined;
       if (mode) {
         const data = encodeBatchFrame(payload as PayloadByType['chunk.batch'], this.linkEpoch, mode);
-        this.sendData(data, meta.traceId);
+        this.sendEncoded(data, meta.traceId);
         return;
       }
     }
@@ -177,7 +190,7 @@ export class PeerLink extends EventEmitter {
       const mode = this.supports('msgpack') ? 'msgpack' : this.supports('compact') ? 'compact' : undefined;
       if (mode) {
         const data = encodeAckFrame(payload as PayloadByType['chunk_ack'], this.linkEpoch, mode);
-        this.sendData(data, meta.traceId);
+        this.sendEncoded(data, meta.traceId);
         return;
       }
     }
@@ -219,7 +232,7 @@ export class PeerLink extends EventEmitter {
   }
 
   private sendHandshake<T extends MessageType>(type: T, payload: PayloadByType[T]): void {
-    this.sendRaw({
+    this.sendData(encodeEnvelope({
       v: PROTOCOL_VERSION,
       id: randomUUID(),
       type,
@@ -228,14 +241,23 @@ export class PeerLink extends EventEmitter {
       to: this.peerId,
       traceId: randomUUID(),
       payload,
-    });
+    }));
   }
 
   private sendRaw(envelope: Envelope): void {
     if (!isHandshakeEnvelope(envelope)) {
       envelope.v = this.negotiatedProtocol;
     }
-    this.sendData(encodeEnvelope(envelope), envelope.traceId);
+    this.sendEncoded(encodeEnvelope(envelope), envelope.traceId);
+  }
+
+  private sendEncoded(data: string | Uint8Array, traceId?: string): void {
+    if (this.secure && this.txKey) {
+      this.txSeq += 1;
+      this.sendData(encodeSecureFrame(data, this.txKey, this.linkEpoch, this.txSeq), traceId);
+      return;
+    }
+    this.sendData(data, traceId);
   }
 
   private sendData(data: string | Uint8Array, _traceId?: string): void {
@@ -245,13 +267,28 @@ export class PeerLink extends EventEmitter {
     this.socket.send(data);
   }
 
-  private handleRaw(data: Buffer | string, isBinary: boolean): void {
+  private handleRaw(rawData: Buffer | string, rawIsBinary: boolean): void {
+    let data: Buffer | string = rawData;
+    let isBinary = rawIsBinary;
+    if (this.secure) {
+      const decoded = this.rxKey ? decodeSecureFrame(rawData, this.rxKey) : undefined;
+      if (!decoded || decoded.epoch !== this.linkEpoch || decoded.seq <= this.rxSeq) {
+        this.fail(new ProtocolError('invalid secure frame', 'SECURE_FRAME_INVALID'));
+        return;
+      }
+      this.rxSeq = decoded.seq;
+      data = decoded.plaintext;
+      isBinary = true;
+    }
     const size = typeof data === 'string' ? Buffer.byteLength(data) : data.length;
     if (size > 1024 * 1024) {
       this.fail(new ProtocolError('frame too large', 'FRAME_TOO_LARGE'));
       return;
     }
-    const frame = decodeFrame(data, isBinary);
+    let frame = decodeFrame(data, isBinary);
+    if (!frame && isBinary) {
+      frame = decodeFrame(data, false);
+    }
     if (frame) {
       if (!this.isActive) {
         return;
@@ -348,6 +385,9 @@ export class PeerLink extends EventEmitter {
         this.remoteKind = this.responder.remoteKind;
         const remoteFeatures = this.responder.remoteFeatures;
         this.negotiatedFeatures = this.localFeatures.filter((feature) => remoteFeatures.includes(feature));
+        if (this.secureMode === 'required' && !this.negotiatedFeatures.includes('secure-frame')) {
+          throw new ProtocolError('peer does not support secure-frame', 'SECURE_FRAME_REQUIRED');
+        }
         this.sendHandshake('challenge', {
           ...challenge,
           protocol: PROTOCOL_VERSION,
@@ -371,6 +411,9 @@ export class PeerLink extends EventEmitter {
         this.negotiatedFeatures = this.localFeatures.filter((feature) =>
           initiator.remoteFeatures.includes(feature),
         );
+        if (this.secureMode === 'required' && !this.negotiatedFeatures.includes('secure-frame')) {
+          throw new ProtocolError('peer does not support secure-frame', 'SECURE_FRAME_REQUIRED');
+        }
         this.sendHandshake('auth', auth);
         this.fsm.transition('AUTH_PENDING');
         return;
@@ -384,6 +427,7 @@ export class PeerLink extends EventEmitter {
         }
         const reply = this.responder.handleAuth(envelope.payload as SealedPayload | PskSealedPayload, this.peerId);
         this.linkEpoch = this.responder.linkId;
+        this.applySecureKeys(this.responder.keys);
         this.fsm.transition('AUTH_PENDING');
         this.sendHandshake('auth_ok', reply);
         this.markActive();
@@ -396,14 +440,34 @@ export class PeerLink extends EventEmitter {
         if (this.fsm.state !== 'AUTH_PENDING') {
           throw new ProtocolError('auth_ok received in wrong state', 'UNEXPECTED_AUTH_OK');
         }
-        this.initiator.handleAuthOk(envelope.payload as SealedPayload | PskSealedPayload);
+        const result = this.initiator.handleAuthOk(envelope.payload as SealedPayload | PskSealedPayload);
         this.linkEpoch = this.initiator.linkId;
+        this.applySecureKeys(result.keys);
         this.markActive();
         return;
       }
       default:
         throw new ProtocolError(`unknown handshake type ${envelope.type}`, 'UNKNOWN_HANDSHAKE');
     }
+  }
+
+  private applySecureKeys(keys: { txKey: Buffer; rxKey: Buffer } | undefined): void {
+    if (this.secureMode === 'off' || !this.supports('secure-frame')) {
+      this.secure = false;
+      return;
+    }
+    if (!keys) {
+      if (this.secureMode === 'required') {
+        throw new ProtocolError('secure-frame keys are missing', 'SECURE_FRAME_KEYS_MISSING');
+      }
+      this.secure = false;
+      return;
+    }
+    this.txKey = keys.txKey;
+    this.rxKey = keys.rxKey;
+    this.txSeq = 0;
+    this.rxSeq = 0;
+    this.secure = true;
   }
 
   private markActive(): void {

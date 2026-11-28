@@ -119,6 +119,7 @@ npx tsx src/main.ts identity --private
 | `adminTotpSecret` | 无 | 可选；管理端 TOTP 基密钥，启用后管理 API 需要先登录换会话 Token |
 | `peerPsk` | 无 | 可选；X-X 握手 PSK。两端必须配置相同值；配置任一端后双方都必须配置 |
 | `peerPskId` | `default` | 可选；PSK 版本/标识，双方必须一致，便于轮换 |
+| `peerFrameEncryption` | `preferred` | 业务帧加密模式：`off` / `preferred` / `required` |
 | `dataDir` | `data` | SQLite 与运行数据目录 |
 | `maxGlobalConcurrency` | `4` | 全局并发上限 |
 | `contextBudgetTokens` | `32000` | 跨 X 会话上下文预算 |
@@ -127,7 +128,7 @@ npx tsx src/main.ts identity --private
 | `maxHop` | `1` | 最大转发跳数 |
 | `llm` | 无 | 可选：路由 LLM 兜底（OpenAI 兼容接口） |
 
-环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_ADMIN_PORT`、`X_AUTH_TOKEN`、`X_ADMIN_TOTP_SECRET`、`X_PEER_PSK`、`X_PEER_PSK_ID`、`X_WEB_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
+环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_ADMIN_PORT`、`X_AUTH_TOKEN`、`X_ADMIN_TOTP_SECRET`、`X_PEER_PSK`、`X_PEER_PSK_ID`、`X_PEER_FRAME_ENCRYPTION`、`X_WEB_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
 
 ### SuperAgent 自描述与远端路由
 
@@ -558,6 +559,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8788/api/peers
 - [ ] `config/keys/` 权限 0600，不提交到仓库
 - [ ] 按需限制 peer 白名单（`peers.json` 仅登记可信节点）
 - [ ] 需要集群准入时两端配置相同的 `peerPsk` / `PskId`，并通过环境变量或 secret 管理注入
+- [ ] 公网或跨不可信网络建议 `peerFrameEncryption=required`，并保留 WSS
 
 ---
 

@@ -145,13 +145,32 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 - 状态：`CONNECTING → CHALLENGE_SENT → AUTH_PENDING → ACTIVE → DRAINING → CLOSED`。
 - 心跳 15s；连续 3 次无 pong 断开；重连指数退避 1s→30s（带抖动）。
 - 同一 Peer 只允许一条活跃链路；重复链路被拒绝。
-- 能力协商通过 `hello/challenge` 的 `features` 交集完成；核心特性：`streaming/question/permission/close/ack/resume/describe/batch/compact/msgpack/deflate`。
+- 能力协商通过 `hello/challenge` 的 `features` 交集完成；核心特性：`streaming/question/permission/close/ack/resume/describe/batch/compact/msgpack/deflate/secure-frame`。
 
 ### 4.3 去重与幂等
 
 - 每个 Peer 维护 LRU + TTL 10min 的 envelope 去重表。
 - 流式数据按 `sessionId + turnId + seq` 去重；`chunk.batch` 与 `chunk_ack` 使用帧级 ID。
 - 非幂等控制消息（prompt/cancel）另有 inbox 记录或 ack/重试机制。
+
+### 4.4 业务帧加密（方案 3）
+
+握手完成后，`PeerLink` 使用独立的链路会话密钥加密业务帧：
+
+- A 生成随机 `keyA`，B 生成随机 `keyB`，分别放入 `auth` / `auth_ok` 的内层 RSA 密封载荷。
+- 双方计算：
+  ```text
+  txKey(A→B) = HKDF-SHA256(keyA | keyB, linkId, "a-to-b")
+  txKey(B→A) = HKDF-SHA256(keyB | keyA, linkId, "b-to-a")
+  ```
+- 每个完整 encoded frame（JSON envelope 或 MessagePack frame）使用 AES-256-GCM 加密。
+- 安全帧外层包含 `magic XE1 / version / epoch / seq / iv / ciphertext+tag`；AAD 绑定 epoch 和 seq。
+- 接收端先校验 epoch/seq，再解密，最后复用现有 `parseEnvelope/decodeFrame`。
+- `chunk.batch`、`chunk_ack` 也加密，不改变原有批量语义。
+- 新增 feature `secure-frame`；`preferred` 支持降级，`required` 拒绝明文 Peer。
+- 静态 RSA 握手不提供前向保密；后续可替换为 X25519/Noise。WSS 仍建议保留。
+
+> 图谱：业务帧加密流程 → https://blog.aiden-ng.top/x/system-design.html#secure-frame
 
 ## 5. 会话与调度层
 
@@ -397,7 +416,8 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 
 ### 14.1 验证
 
-- 当前测试：26 个测试文件 / 118 个用例通过。
+- 当前测试：30 个测试文件 / 140 个用例通过。
+- 业务帧加密已验证：secure frame 编解码、篡改拒绝、跨节点 chunk 传输。
 - 覆盖：协议/信封/帧、握手与证书、连接状态机、Agent 池、路由、上下文预算、队列、SQLite、outbox/ack/resume、Federation、管理 API、插件 1.x/2.x。
 - 构建：`npm run build`、`npm run typecheck`、`npm run plugin:typecheck` 通过。
 

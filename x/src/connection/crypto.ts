@@ -37,6 +37,19 @@ export function generateIdentity(modulusLength = 2048): Identity {
   return { publicKey, privateKey, fingerprint: fingerprintOfPublicKey(publicKey) };
 }
 
+export interface FrameKeyPair {
+  initiatorTx: Buffer;
+  responderTx: Buffer;
+}
+
+export function deriveFrameKeys(keyA: Buffer, keyB: Buffer, linkIdValue: string): FrameKeyPair {
+  const ikm = Buffer.concat([keyA, keyB]);
+  const salt = Buffer.from(linkIdValue, 'utf8');
+  const initiatorTx = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('x-peer-frame:a-to-b'), 32));
+  const responderTx = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('x-peer-frame:b-to-a'), 32));
+  return { initiatorTx, responderTx };
+}
+
 export interface PskSealedBox {
   v: 1;
   keyId?: string;

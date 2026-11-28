@@ -24,6 +24,7 @@ export interface CreateNodeOptions {
   adminTotpSecret?: string;
   peerPsk?: string;
   peerPskId?: string;
+  peerFrameEncryption?: 'off' | 'preferred' | 'required';
   port?: number;
   contextBudgetTokens?: number;
 }
@@ -62,6 +63,7 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     adminTotpSecret: options.adminTotpSecret,
     peerPsk: options.peerPsk,
     peerPskId: options.peerPskId,
+    peerFrameEncryption: options.peerFrameEncryption,
     dataDir: runtimeDir,
     configDir: runtimeDir,
     maxGlobalConcurrency: 4,

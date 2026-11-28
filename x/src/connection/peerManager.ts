@@ -4,7 +4,7 @@ import type { Identity, PeerConfig } from '../config/config';
 import { createLogger, type Logger } from '../logger';
 import { parseEnvelope } from '../protocol/envelope';
 import type { CapabilityEntry, Envelope, MessageType, PayloadByType, PeerDescriptorPayload } from '../protocol/types';
-import { PeerLink, type SendMeta, type SocketLike } from './peerLink';
+import { PeerLink, type SecureFrameMode, type SendMeta, type SocketLike } from './peerLink';
 import type { NonceStore } from './nonceStore';
 
 export interface PeerManagerOptions {
@@ -27,6 +27,7 @@ export interface PeerManagerOptions {
   perMessageDeflate?: boolean | Record<string, unknown>;
   psk?: string;
   pskId?: string;
+  secureFrame?: SecureFrameMode;
   localDescriptor?: () => PeerDescriptorPayload;
   onDescriptor?: (peerId: string, descriptor: PeerDescriptorPayload) => void;
   onPeerReady?: (peerId: string) => void;
@@ -367,6 +368,7 @@ export class PeerManager {
         features: this.options.features,
         psk: this.options.psk,
         pskId: this.options.pskId,
+        secureFrame: this.options.secureFrame,
       });
       this.attach(link, false);
       link.start();
@@ -431,6 +433,7 @@ export class PeerManager {
         features: this.options.features,
         psk: this.options.psk,
         pskId: this.options.pskId,
+        secureFrame: this.options.secureFrame,
       });
       this.attach(link, true);
       link.start();

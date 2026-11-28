@@ -173,6 +173,7 @@ export interface XConfig {
   adminTotpSecret?: string;
   peerPsk?: string;
   peerPskId?: string;
+  peerFrameEncryption?: 'off' | 'preferred' | 'required';
   dataDir: string;
   configDir: string;
   maxGlobalConcurrency: number;
@@ -312,6 +313,7 @@ const mainFileSchema = z.object({
   adminTotpSecret: z.string().min(1).optional(),
   peerPsk: z.string().min(1).optional(),
   peerPskId: z.string().min(1).optional(),
+  peerFrameEncryption: z.enum(['off', 'preferred', 'required']).default('preferred'),
   dataDir: z.string().default('data'),
   maxGlobalConcurrency: z.number().int().positive().default(4),
   contextBudgetTokens: z.number().int().positive().default(32000),
@@ -441,6 +443,11 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
   const envAdminTotpSecret = process.env.X_ADMIN_TOTP_SECRET;
   const envPeerPsk = process.env.X_PEER_PSK;
   const envPeerPskId = process.env.X_PEER_PSK_ID;
+  const envPeerFrameEncryption = process.env.X_PEER_FRAME_ENCRYPTION as
+    | 'off'
+    | 'preferred'
+    | 'required'
+    | undefined;
 
   return {
     nodeId: process.env.X_NODE_ID ?? main.nodeId,
@@ -451,6 +458,7 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
     adminTotpSecret: envAdminTotpSecret ?? main.adminTotpSecret,
     peerPsk: envPeerPsk ?? main.peerPsk,
     peerPskId: envPeerPskId ?? main.peerPskId,
+    peerFrameEncryption: envPeerFrameEncryption ?? main.peerFrameEncryption,
     dataDir: resolve(configDir, '..', main.dataDir),
     configDir,
     maxGlobalConcurrency: main.maxGlobalConcurrency,

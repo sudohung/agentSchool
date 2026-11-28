@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { ChallengePayload, HelloPayload, PskSealedPayload, SealedPayload } from '../protocol/types';
 import { PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '../protocol/types';
 import type { Identity } from '../config/config';
-import { CryptoError, fingerprintOfPublicKey, open, openPsk, seal, sealPsk } from './crypto';
+import { CryptoError, deriveFrameKeys, fingerprintOfPublicKey, open, openPsk, seal, sealPsk, type FrameKeyPair } from './crypto';
 import type { NonceStore } from './nonceStore';
 
 export class HandshakeError extends Error {
@@ -16,11 +16,18 @@ interface ChallengeMessage {
   nonceB: string;
   publicKey: string;
   nonceA: string;
+  key?: string;
 }
 
 interface AuthOkMessage {
   nonceA: string;
   nonceB: string;
+  key?: string;
+}
+
+export interface HandshakeKeys {
+  txKey: Buffer;
+  rxKey: Buffer;
 }
 
 function parseJson<T>(raw: string): T {
@@ -34,6 +41,7 @@ function parseJson<T>(raw: string): T {
 export interface HandshakeResult {
   peerPublicKey: string;
   peerFingerprint: string;
+  keys?: HandshakeKeys;
 }
 
 export interface HandshakeOptions {
@@ -59,6 +67,7 @@ function unwrapPsk(secret: string, payload: unknown, nonce: string, role: 'initi
 export class InitiatorHandshake {
   private nonceA = '';
   private nonceB = '';
+  private keyA = '';
   private link = '';
   remoteProtocol = 1;
   remoteFeatures: string[] = [];
@@ -99,10 +108,12 @@ export class InitiatorHandshake {
     this.remoteFeatures = payload.features ?? [];
     this.remoteKind = payload.kind;
     this.link = linkId(this.nonceA, this.nonceB);
+    this.keyA = randomBytes(32).toString('base64');
     const message: ChallengeMessage = {
       nonceB: this.nonceB,
       publicKey: this.identity.publicKey,
       nonceA: this.nonceA,
+      key: this.keyA,
     };
     const sealed = seal(this.pinnedPeerPublicKey, JSON.stringify(message));
     if (!this.psk) return { sealed };
@@ -137,9 +148,13 @@ export class InitiatorHandshake {
     if (message.nonceB !== this.nonceB) {
       throw new HandshakeError('responder echoed wrong nonceB', 'NONCE_MISMATCH');
     }
+    const pair = this.keyA && message.key
+      ? deriveFrameKeys(Buffer.from(this.keyA, 'base64'), Buffer.from(message.key, 'base64'), this.link)
+      : undefined;
     return {
       peerPublicKey: pinnedPeerPublicKey,
       peerFingerprint: fingerprintOfPublicKey(pinnedPeerPublicKey),
+      keys: pair ? { txKey: pair.initiatorTx, rxKey: pair.responderTx } : undefined,
     };
   }
 }
@@ -148,6 +163,9 @@ export class InitiatorHandshake {
 export class ResponderHandshake {
   private nonceA = '';
   private link = '';
+  private keyA = '';
+  private keyB = '';
+  keys?: HandshakeKeys;
   remoteProtocol = 1;
   remoteFeatures: string[] = [];
   remoteKind?: string;
@@ -223,7 +241,13 @@ export class ResponderHandshake {
     if (actual !== expected) {
       throw new HandshakeError('peer public key fingerprint mismatch', 'FINGERPRINT_MISMATCH');
     }
-    const reply: AuthOkMessage = { nonceA: this.nonceA, nonceB: message.nonceB };
+    this.keyA = message.key ?? '';
+    this.keyB = randomBytes(32).toString('base64');
+    const pair = this.keyA
+      ? deriveFrameKeys(Buffer.from(this.keyA, 'base64'), Buffer.from(this.keyB, 'base64'), this.link)
+      : undefined;
+    this.keys = pair ? { txKey: pair.responderTx, rxKey: pair.initiatorTx } : undefined;
+    const reply: AuthOkMessage = { nonceA: this.nonceA, nonceB: message.nonceB, key: this.keyB };
     const replySealed: SealedPayload = { sealed: seal(this.pinnedPeerPublicKey, JSON.stringify(reply)) };
     if (!this.psk) return replySealed;
     return sealPsk(

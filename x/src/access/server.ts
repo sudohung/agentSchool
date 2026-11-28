@@ -782,9 +782,10 @@ export class AccessServer {
   }
 
   private authorizedAdmin(req: IncomingMessage): boolean {
-    if (!this.options.config.adminTotpSecret) {
-      // Backward compatibility before 2FA is enabled: existing admin token works.
-      return this.authorized(req, new URL('http://localhost/'));
+    // Before 2FA is enabled, keep accepting the configured authToken for
+    // backward compatibility, while also accepting login-issued sessions.
+    if (!this.options.config.adminTotpSecret && this.authorized(req, new URL('http://localhost/'))) {
+      return true;
     }
     const header = req.headers.authorization;
     const token = header?.startsWith('Bearer ')

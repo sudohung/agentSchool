@@ -208,6 +208,36 @@ describe('admin topology API', () => {
 });
 
 
+describe('admin login without TOTP', () => {
+  it('accepts the login-issued admin token and keeps authToken compatibility', async () => {
+    const fake = await startFakeOpencode({ chunks: ['x'] });
+    cleanups.push(() => fake.close());
+    const node = await createTestNode({
+      nodeId: 'x-admin-login',
+      authToken: 'admin-token',
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local'], maxConcurrency: 1 }],
+    });
+    cleanups.push(() => node.close());
+    const base = apiBase(node);
+    const config = await fetch(`${base}/api/admin/auth/config`);
+    expect((await config.json()) as { totpRequired: boolean }).toEqual({ totpRequired: false });
+    const auth = await fetch(`${base}/api/admin/auth`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'admin-token' }),
+    });
+    expect(auth.status).toBe(200);
+    const body = (await auth.json()) as { adminToken: string };
+    expect(body.adminToken).toBeTruthy();
+    const sessionAllowed = await fetch(`${base}/api/admin/agents`, {
+      headers: { authorization: `Bearer ${body.adminToken}` },
+    });
+    expect(sessionAllowed.status).toBe(200);
+    const legacyAllowed = await fetch(`${base}/api/admin/agents`, { headers: authHeaders() });
+    expect(legacyAllowed.status).toBe(200);
+  });
+});
+
 describe('admin TOTP', () => {
   it('requires a TOTP code and issues an admin session token', async () => {
     const fake = await startFakeOpencode({ chunks: ['x'] });
