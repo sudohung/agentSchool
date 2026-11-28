@@ -241,22 +241,33 @@ npm install
 npm run init -- --node-id x-a --port 8788 --admin-port 8789 \
   --decision-base-url http://opencode-1:4097
 # 编辑 config/x.json 的 authToken
-# 编辑 config/agents.json，baseUrl 改为 http://opencode-1:4097
+# 使用外部 opencode 时，把 decisionBaseUrl 和 agents.json 的 baseUrl 改为外部地址
+# 使用自带 opencode 时，baseUrl 保持 http://opencode-1:4097
 ```
 
 ### 3.2 启动
+
+只启动 X：
 
 ```bash
 docker compose up -d --build
 docker compose logs -f x
 ```
 
-- `x` 暴露 `8788`（Web 接入）与 `8789`（管理端）；`opencode-1/2` 仅 compose 内网可达。
+如果要用 Compose 自带的 opencode 演示实例：
+
+```bash
+docker compose --profile opencode up -d --build
+docker compose logs -f x opencode-1
+```
+
+- `x` 暴露 `8788`（Web 接入）与 `8789`（管理端）；`opencode-1/2` 是**可选部署项**，仅用于本地演示/自带执行环境，且只在 compose 内网可达。
+- X 也可以连接外部已有的 opencode：此时不启动 opencode 服务，把 `agents.json` / Agent 池的 `baseUrl` 和内置 `x-router` 的 `decisionBaseUrl` 指向外部地址。
 - `OPENCODE_IMAGE` 可覆盖默认镜像：
   ```bash
-  OPENCODE_IMAGE=your-registry/opencode:tag docker compose up -d
+  OPENCODE_IMAGE=your-registry/opencode:tag docker compose --profile opencode up -d
   ```
-- 数据卷：`x-data`（SQLite）、`oc1-workspace`、`oc2-workspace`（Agent 工作目录）。
+- 数据卷：`x-data`（SQLite）、`oc1-workspace`、`oc2-workspace`（仅使用内置 opencode 时相关）。
 - `./config` 直接挂载进容器，宿主机改配置后重启 `x` 即可。
 
 ### 3.3 生成/交换密钥（容器内）

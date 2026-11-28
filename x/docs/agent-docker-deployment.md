@@ -9,7 +9,7 @@
 适用于：
 
 - 在单台 Linux 主机上用 Docker Compose 部署一个 X 节点。
-- X 通过内网地址连接同 Compose 项目内的 `opencode-1/2`。
+- X 连接 opencode：可以是 Compose 自带的 `opencode-1/2`（可选），也可以是外部已有的 opencode。
 - Web 接入端与管理端拆分为两个端口：`8788`（聊天/WS/业务 API）和 `8789`（管理页面/管理 API）。
 - 需要后续接入 Peer、使用 Web/API、动态管理 Agent 池。
 
@@ -154,7 +154,12 @@ openssl rand -hex 32
 
 ### 3.4 配置 opencode 地址
 
-编辑 `config/agents.json`，Docker 内必须使用 Compose 服务名而不是 `127.0.0.1`：
+先确认 opencode 是外部已有实例，还是使用 Compose 自带的可选实例：
+
+- 外部实例：填写 X 容器可访问的地址（例如 `http://10.0.0.5:4097` 或内网 DNS）；不要写 `127.0.0.1`。
+- Compose 自带实例：使用服务名 `http://opencode-1:4097` / `http://opencode-2:4097`，并确保启动时带了 `--profile opencode`。
+
+编辑 `config/agents.json`：
 
 ```json
 {
@@ -219,16 +224,15 @@ X 的 `OpencodeClient` 支持：
 - v2 的 `password` 不是 X 的 `authToken`，必须来自 opencode 2.x 部署侧。
 - X 目前不支持 opencode 的 Basic 用户名/密码之外的自定义认证；需要 Token 或普通密码，不要假设有 OAuth。
 
-### 3.6 固定 opencode 镜像版本
+### 3.6 固定 opencode 镜像版本（仅使用自带实例时）
 
-默认镜像为 `opencode/opencode:latest`，生产或可重复部署时建议指定版本：
+默认镜像为 `opencode/opencode:latest`。只有使用 Compose 自带的 `opencode-1/2` 时才需要关注：
 
 ```bash
-OPENCODE_IMAGE=your-registry/opencode:<fixed-tag> docker compose build x
-OPENCODE_IMAGE=your-registry/opencode:<fixed-tag> docker compose up -d
+OPENCODE_IMAGE=your-registry/opencode:<fixed-tag> docker compose --profile opencode up -d --build
 ```
 
-如果需要长期固定，可写入宿主机 `.env` 或 Compose override，不要修改已提交文件中的默认值除非用户明确要求。
+如果需要长期固定，可写入宿主机 `.env` 或 Compose override，不要修改已提交文件中的默认值除非用户明确要求。使用外部 opencode 时不需要设置该镜像。
 
 ### 3.7 启动
 
@@ -240,8 +244,16 @@ docker compose config -q
 
 再构建并启动：
 
+默认只启动 X：
+
 ```bash
 docker compose up -d --build
+```
+
+如果确认使用 Compose 自带的 opencode 演示实例：
+
+```bash
+docker compose --profile opencode up -d --build
 ```
 
 查看状态：
@@ -300,6 +312,7 @@ curl -fsS -o /dev/null -w '%{http_code}\n' "$X_ADMIN_BASE/"
 
 ```bash
 docker compose logs --tail=200 x
+# 仅在启用 --profile opencode 时检查
 docker compose logs --tail=50 opencode-1
 ```
 

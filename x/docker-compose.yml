@@ -11,12 +11,13 @@ services:
     volumes:
       - ./config:/app/config
       - x-data:/app/data
-    depends_on:
-      - opencode-1
-      - opencode-2
     restart: unless-stopped
 
+  # 可选部署项：以下 opencode 容器仅用于本地演示/自带执行环境。
+  # X 也可以连接外部已有的 opencode，此时不要启动这两个服务。
+  # 启动内置 opencode：docker compose --profile opencode up -d
   opencode-1:
+    profiles: ["opencode"]
     image: ${OPENCODE_IMAGE:-opencode/opencode:latest}
     command: ["serve", "--hostname", "0.0.0.0", "--port", "4097"]
     expose:
@@ -26,6 +27,7 @@ services:
     restart: unless-stopped
 
   opencode-2:
+    profiles: ["opencode"]
     image: ${OPENCODE_IMAGE:-opencode/opencode:latest}
     command: ["serve", "--hostname", "0.0.0.0", "--port", "4097"]
     expose:
