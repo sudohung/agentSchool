@@ -14,5 +14,5 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY web ./web
 COPY --from=build /app/package.json ./package.json
-EXPOSE 8788
+EXPOSE 8788 8789
 CMD ["node", "dist/src/main.js", "serve"]

@@ -67,6 +67,7 @@ describe('X opencode plugin', () => {
 
     const hooks = await XPlugin({} as never, {
       baseUrl: `http://127.0.0.1:${node.port}`,
+      adminBaseUrl: `http://127.0.0.1:${node.adminPort}`,
       token: 'plugin-token',
       pollMs: 50,
       timeoutMs: 10000,
@@ -156,6 +157,7 @@ describe('hybrid module for OpenCode 2.x', () => {
     const context = {
       options: {
         baseUrl: `http://127.0.0.1:${node.port}`,
+        adminBaseUrl: `http://127.0.0.1:${node.adminPort}`,
         token: 'v2-token',
         pollMs: 50,
         timeoutMs: 10000,

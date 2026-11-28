@@ -2,10 +2,14 @@ import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 
+export type OpencodeVersion = 'auto' | 'v1' | 'v2';
+
 export interface AgentInstanceConfig {
   id: string;
   baseUrl: string;
   token?: string;
+  password?: string;
+  version?: OpencodeVersion;
   workdir?: string;
   tags: string[];
   model?: string;
@@ -19,6 +23,8 @@ export interface AgentProfileConfig {
   instanceId: string;
   baseUrl: string;
   token?: string;
+  password?: string;
+  version?: OpencodeVersion;
   model?: string;
   agent?: string;
   tags: string[];
@@ -61,9 +67,19 @@ export interface Identity {
   fingerprint: string;
 }
 
+export const BUILTIN_DECISION_PROFILE_ID = 'x-router';
+export const BUILTIN_DECISION_INSTANCE_ID = 'x-router';
+export const BUILTIN_DECISION_TAGS = ['internal', 'router'];
+
+export function isBuiltinDecisionProfile(profileId: string): boolean {
+  return profileId === BUILTIN_DECISION_PROFILE_ID;
+}
+
 export interface PeerSelectionConfig {
   provider: 'agent-pool' | 'none';
   decisionProfile: string;
+  /** Initial base URL for the built-in decision profile; persisted edits live in profiles.json. */
+  decisionBaseUrl?: string;
   minConfidence: number;
   timeoutMs: number;
   maxCandidates: number;
@@ -77,7 +93,7 @@ export interface RoutingConfig {
 export const DEFAULT_ROUTING: RoutingConfig = {
   peerSelection: {
     provider: 'agent-pool',
-    decisionProfile: 'x-router',
+    decisionProfile: BUILTIN_DECISION_PROFILE_ID,
     minConfidence: 0.6,
     timeoutMs: 4000,
     maxCandidates: 8,
@@ -152,6 +168,7 @@ export interface XConfig {
   nodeId: string;
   host: string;
   port: number;
+  adminPort: number;
   authToken?: string;
   dataDir: string;
   configDir: string;
@@ -177,6 +194,8 @@ const agentsFileSchema = z.object({
       id: z.string().min(1),
       baseUrl: z.string().url(),
       token: z.string().optional(),
+      password: z.string().optional(),
+      version: z.enum(['auto', 'v1', 'v2']).optional(),
       workdir: z.string().optional(),
       tags: z.array(z.string()).default([]),
       model: z.string().optional(),
@@ -217,6 +236,8 @@ export const profilesFileSchema = z.object({
       instanceId: z.string().min(1).optional(),
       baseUrl: z.string().url(),
       token: z.string().optional(),
+      password: z.string().optional(),
+      version: z.enum(['auto', 'v1', 'v2']).optional(),
       model: z.string().optional(),
       agent: z.string().optional(),
       tags: z.array(z.string()).default([]),
@@ -235,6 +256,8 @@ export function deriveProfiles(agents: AgentInstanceConfig[]): AgentProfileConfi
     instanceId: agent.id,
     baseUrl: agent.baseUrl,
     token: agent.token,
+    password: agent.password,
+    version: agent.version,
     model: agent.model,
     tags: agent.tags,
     maxConcurrency: agent.maxConcurrency,
@@ -281,6 +304,7 @@ const mainFileSchema = z.object({
   nodeId: z.string().min(1),
   host: z.string().default('0.0.0.0'),
   port: z.number().int().positive().default(8788),
+  adminPort: z.number().int().positive().default(8789),
   authToken: z.string().optional(),
   dataDir: z.string().default('data'),
   maxGlobalConcurrency: z.number().int().positive().default(4),
@@ -295,7 +319,8 @@ const mainFileSchema = z.object({
       peerSelection: z
         .object({
           provider: z.enum(['agent-pool', 'none']).default('agent-pool'),
-          decisionProfile: z.string().default('x-router'),
+          decisionProfile: z.string().default(BUILTIN_DECISION_PROFILE_ID),
+          decisionBaseUrl: z.string().url().optional(),
           minConfidence: z.number().min(0).max(1).default(0.6),
           timeoutMs: z.number().int().positive().default(4000),
           maxCandidates: z.number().int().positive().default(8),
@@ -323,6 +348,34 @@ const identitySchema = z.object({
 
 function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+function buildBuiltinDecisionProfile(
+  profiles: AgentProfileConfig[],
+  decisionBaseUrl: string | undefined,
+): AgentProfileConfig {
+  const current = profiles.find((profile) => profile.id === BUILTIN_DECISION_PROFILE_ID);
+  const baseUrl = current?.baseUrl ?? decisionBaseUrl;
+  if (!baseUrl) {
+    throw new Error(
+      'missing built-in decision agent base URL: set routing.peerSelection.decisionBaseUrl in x.json before startup',
+    );
+  }
+  return {
+    id: BUILTIN_DECISION_PROFILE_ID,
+    instanceId: BUILTIN_DECISION_INSTANCE_ID,
+    baseUrl,
+    token: current?.token,
+    password: current?.password,
+    version: current?.version,
+    model: current?.model,
+    agent: current?.agent,
+    tags: [...BUILTIN_DECISION_TAGS],
+    maxConcurrency: 1,
+    internal: true,
+    readOnly: true,
+    enabled: true,
+  };
 }
 
 export interface LoadConfigOptions {
@@ -354,23 +407,15 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
       }))
     : derived;
   const routing = resolveRouting(main.routing);
-  if (
-    routing.peerSelection.provider === 'agent-pool' &&
-    !profiles.some((profile) => profile.id === routing.peerSelection.decisionProfile) &&
-    agents.length > 0
-  ) {
-    const base = agents[0];
-    profiles.push({
-      id: routing.peerSelection.decisionProfile,
-      instanceId: base.id,
-      baseUrl: base.baseUrl,
-      token: base.token,
-      model: base.model,
-      tags: ['internal', 'router'],
-      maxConcurrency: 1,
-      internal: true,
-      enabled: true,
-    });
+  if (routing.peerSelection.provider === 'agent-pool') {
+    routing.peerSelection.decisionProfile = BUILTIN_DECISION_PROFILE_ID;
+    const builtin = buildBuiltinDecisionProfile(profiles, routing.peerSelection.decisionBaseUrl);
+    const index = profiles.findIndex((profile) => profile.id === BUILTIN_DECISION_PROFILE_ID);
+    if (index >= 0) {
+      profiles[index] = builtin;
+    } else {
+      profiles.push(builtin);
+    }
   }
 
   const identityPath = join(configDir, 'keys', 'identity.json');
@@ -384,6 +429,7 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
   }
 
   const envPort = process.env.X_PORT ? Number(process.env.X_PORT) : undefined;
+  const envAdminPort = process.env.X_ADMIN_PORT ? Number(process.env.X_ADMIN_PORT) : undefined;
   const envHost = process.env.X_HOST;
   const envToken = process.env.X_AUTH_TOKEN;
 
@@ -391,6 +437,7 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
     nodeId: process.env.X_NODE_ID ?? main.nodeId,
     host: envHost ?? main.host,
     port: envPort ?? main.port,
+    adminPort: envAdminPort ?? main.adminPort,
     authToken: envToken ?? main.authToken,
     dataDir: resolve(configDir, '..', main.dataDir),
     configDir,

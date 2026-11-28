@@ -10,7 +10,7 @@ import type { SessionManager, SessionEvent } from '../session/sessionManager';
 import type { PeerManager } from '../connection/peerManager';
 import type { PeerConfigStore } from '../config/peerConfigStore';
 import type { ProfileConfigStore } from '../config/profileConfigStore';
-import type { AgentProfileConfig } from '../config/config';
+import { BUILTIN_DECISION_INSTANCE_ID, BUILTIN_DECISION_TAGS, isBuiltinDecisionProfile, type AgentProfileConfig } from '../config/config';
 import { fingerprintOfPublicKey } from '../connection/crypto';
 import type { Store } from '../store/dao';
 
@@ -39,6 +39,7 @@ const MIME: Record<string, string> = {
 export class AccessServer {
   private readonly log: Logger;
   private server?: Server;
+  private adminServer?: Server;
   private wsServer?: WebSocketServer;
   private peerWsServer?: WebSocketServer;
   private readonly clients = new Set<WebSocket>();
@@ -53,16 +54,18 @@ export class AccessServer {
     return typeof address === 'object' && address ? address.port : undefined;
   }
 
+  get adminPort(): number | undefined {
+    const address = this.adminServer?.address();
+    return typeof address === 'object' && address ? address.port : undefined;
+  }
+
   async start(): Promise<void> {
     const { config } = this.options;
     this.server = createServer((req, res) => {
-      void this.handleHttp(req, res).catch((error) => {
-        this.log.error('http handler failed', { error: (error as Error).message });
-        if (!res.headersSent) {
-          res.writeHead(500, { 'content-type': 'application/json' });
-        }
-        res.end(JSON.stringify({ error: 'internal error' }));
-      });
+      void this.handleHttp(req, res, 'web').catch((error) => this.failHttp(res, error));
+    });
+    this.adminServer = createServer((req, res) => {
+      void this.handleHttp(req, res, 'admin').catch((error) => this.failHttp(res, error));
     });
 
     const transport = this.options.config.transport ?? resolveTransport();
@@ -97,11 +100,12 @@ export class AccessServer {
 
     this.unsubscribe = this.options.sessions.subscribe((event) => this.broadcast(event));
 
-    await new Promise<void>((resolve, reject) => {
-      this.server!.once('error', reject);
-      this.server!.listen(config.port, config.host, () => resolve());
-    });
+    await Promise.all([
+      listen(this.server, config.port, config.host),
+      listen(this.adminServer, config.adminPort, config.host),
+    ]);
     this.log.info('access server listening', { host: config.host, port: config.port });
+    this.log.info('admin server listening', { host: config.host, port: config.adminPort });
   }
 
   async stop(): Promise<void> {
@@ -116,9 +120,19 @@ export class AccessServer {
     this.clients.clear();
     this.wsServer?.close();
     this.peerWsServer?.close();
-    if (this.server) {
-      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+    for (const server of [this.server, this.adminServer]) {
+      if (server) {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
     }
+  }
+
+  private failHttp(res: ServerResponse, error: unknown): void {
+    this.log.error('http handler failed', { error: (error as Error).message });
+    if (!res.headersSent) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+    }
+    res.end(JSON.stringify({ error: 'internal error' }));
   }
 
   private onWebClient(ws: WebSocket): void {
@@ -211,7 +225,7 @@ export class AccessServer {
     }
   }
 
-  private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async handleHttp(req: IncomingMessage, res: ServerResponse, scope: 'web' | 'admin'): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
 
@@ -220,6 +234,7 @@ export class AccessServer {
         ok: true,
         nodeId: this.options.config.nodeId,
         fingerprint: this.options.config.identity.fingerprint,
+        scope,
       });
     }
 
@@ -227,13 +242,20 @@ export class AccessServer {
       if (!this.authorized(req, url)) {
         return this.json(res, 401, { error: 'unauthorized' });
       }
-      return this.handleApi(req, res, url);
+      return this.handleApi(req, res, url, scope);
     }
 
-    return this.serveStatic(path, res);
+    return this.serveStatic(path, res, scope);
   }
 
-  private async handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  private async handleApi(req: IncomingMessage, res: ServerResponse, url: URL, scope: 'web' | 'admin'): Promise<void> {
+    const adminOnly = url.pathname.startsWith('/api/admin/') || url.pathname === '/api/metrics';
+    if (scope === 'web' && adminOnly) {
+      return this.json(res, 404, { error: 'not found' });
+    }
+    if (scope === 'admin' && !adminOnly) {
+      return this.json(res, 404, { error: 'not found' });
+    }
     const method = req.method ?? 'GET';
     const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
 
@@ -296,7 +318,7 @@ export class AccessServer {
           return this.json(res, 400, { error: parsed.error });
         }
         try {
-          this.options.pool.upsertProfile(parsed.profile);
+          this.options.pool.upsertProfile(this.withBuiltinProfile(parsed.profile));
           this.options.profileConfigs.save(this.options.pool.exportProfiles());
           this.afterPoolChange();
           return this.json(res, 201, {
@@ -315,8 +337,9 @@ export class AccessServer {
             this.afterPoolChange();
             return this.json(res, 200, { removed: true, id: profileId });
           } catch (error) {
-            const status = (error as Error).message.includes('busy') ? 409 : 404;
-            return this.json(res, status, { error: (error as Error).message });
+            const message = (error as Error).message;
+            const status = message.includes('busy') || message.includes('built-in') ? 409 : 404;
+            return this.json(res, status, { error: message });
           }
         }
         if (method === 'POST' && parts.length === 5 && parts[4] === 'test') {
@@ -332,6 +355,9 @@ export class AccessServer {
           const body = await this.readJson(req);
           if (typeof body.enabled !== 'boolean') {
             return this.json(res, 400, { error: 'enabled must be boolean' });
+          }
+          if (isBuiltinDecisionProfile(profileId)) {
+            return this.json(res, 409, { error: `profile ${profileId} is built-in` });
           }
           const current = this.options.pool.getProfile(profileId);
           if (!current) {
@@ -478,8 +504,11 @@ export class AccessServer {
     }
   }
 
-  private async serveStatic(path: string, res: ServerResponse): Promise<void> {
-    const relative = path === '/' ? 'index.html' : path.replace(/^\/+/, '');
+  private async serveStatic(path: string, res: ServerResponse, scope: 'web' | 'admin'): Promise<void> {
+    const relative = path === '/' ? (scope === 'admin' ? 'admin.html' : 'index.html') : path.replace(/^\/+/, '');
+    if (scope === 'web' && (relative === 'admin.html' || relative === 'admin.js')) {
+      return this.json(res, 404, { error: 'not found' });
+    }
     const safe = normalize(relative).replace(/^(\.\.(\/|\\|$))+/, '');
     const file = join(this.options.webDir, safe);
     if (!file.startsWith(this.options.webDir)) {
@@ -492,6 +521,24 @@ export class AccessServer {
     } catch {
       this.json(res, 404, { error: 'not found' });
     }
+  }
+
+  private withBuiltinProfile(profile: AgentProfileConfig): AgentProfileConfig {
+    if (!isBuiltinDecisionProfile(profile.id)) {
+      return profile;
+    }
+    const current = this.options.pool.getProfile(profile.id);
+    return {
+      ...(current ?? profile),
+      id: profile.id,
+      instanceId: BUILTIN_DECISION_INSTANCE_ID,
+      baseUrl: profile.baseUrl,
+      tags: [...BUILTIN_DECISION_TAGS],
+      maxConcurrency: 1,
+      internal: true,
+      readOnly: true,
+      enabled: true,
+    };
   }
 
   private afterPoolChange(refreshRegistry = true): void {
@@ -515,6 +562,9 @@ export class AccessServer {
       return { error: 'baseUrl must be a valid URL' };
     }
     const token = typeof body.token === 'string' && body.token.trim() ? body.token.trim() : undefined;
+    const password = typeof body.password === 'string' && body.password.trim() ? body.password.trim() : undefined;
+    const version =
+      body.version === 'v1' || body.version === 'v2' || body.version === 'auto' ? body.version : undefined;
     const tags = Array.isArray(body.tags)
       ? body.tags.map((tag) => String(tag).trim()).filter(Boolean)
       : typeof body.tags === 'string'
@@ -530,6 +580,8 @@ export class AccessServer {
         instanceId: typeof body.instanceId === 'string' && body.instanceId.trim() ? body.instanceId.trim() : id,
         baseUrl,
         token,
+        password,
+        version,
         model: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined,
         agent: typeof body.agent === 'string' && body.agent.trim() ? body.agent.trim() : undefined,
         tags,
@@ -638,3 +690,15 @@ export class AccessServer {
   }
 }
 
+
+
+function listen(server: Server | undefined, port: number, host: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (!server) {
+      reject(new Error('server not initialized'));
+      return;
+    }
+    server.once('error', reject);
+    server.listen(port, host, () => resolve());
+  });
+}

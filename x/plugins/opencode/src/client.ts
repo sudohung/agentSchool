@@ -1,5 +1,6 @@
 export interface XClientOptions {
   baseUrl: string;
+  adminBaseUrl?: string;
   token?: string;
   requestTimeoutMs?: number;
   fetchImpl?: typeof fetch;
@@ -117,12 +118,14 @@ const TERMINAL = new Set(['done', 'error', 'cancelled', 'waiting']);
 
 export class XClient {
   private readonly baseUrl: string;
+  private readonly adminBaseUrl: string;
   private readonly token?: string;
   private readonly requestTimeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: XClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+    this.adminBaseUrl = (options.adminBaseUrl ?? options.baseUrl).replace(/\/+$/, '');
     this.token = options.token;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30000;
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -137,7 +140,7 @@ export class XClient {
   }
 
   peers(): Promise<XPeersResponse> {
-    return this.request<XPeersResponse>('GET', '/api/admin/peers');
+    return this.request<XPeersResponse>('GET', '/api/admin/peers', undefined, this.adminBaseUrl);
   }
 
   listSessions(): Promise<{ sessions: XSession[] }> {
@@ -209,11 +212,11 @@ export class XClient {
     }
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, baseUrl = this.baseUrl): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs);
     try {
-      const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      const response = await this.fetchImpl(`${baseUrl}${path}`, {
         method,
         headers: {
           'content-type': 'application/json',

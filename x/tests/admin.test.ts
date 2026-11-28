@@ -13,7 +13,7 @@ afterAll(async () => {
 });
 
 function apiBase(node: TestNode): string {
-  return `http://127.0.0.1:${node.port}`;
+  return `http://127.0.0.1:${node.adminPort}`;
 }
 
 function authHeaders(token = 'admin-token'): Record<string, string> {

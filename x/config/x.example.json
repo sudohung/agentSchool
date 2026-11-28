@@ -2,6 +2,7 @@
   "nodeId": "x-a",
   "host": "0.0.0.0",
   "port": 8788,
+  "adminPort": 8789,
   "authToken": "change-me",
   "dataDir": "data",
   "maxGlobalConcurrency": 4,
@@ -45,6 +46,7 @@
     "peerSelection": {
       "provider": "agent-pool",
       "decisionProfile": "x-router",
+      "decisionBaseUrl": "http://127.0.0.1:4097",
       "minConfidence": 0.6,
       "timeoutMs": 4000,
       "maxCandidates": 8,

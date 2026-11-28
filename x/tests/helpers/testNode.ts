@@ -28,6 +28,7 @@ export interface CreateNodeOptions {
 export interface TestNode {
   nodeId: string;
   port: number;
+  adminPort: number;
   identity: Identity;
   config: XConfig;
   store: Store;
@@ -53,6 +54,7 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     nodeId: options.nodeId,
     host: '127.0.0.1',
     port: options.port ?? 0,
+    adminPort: 0,
     authToken: options.authToken,
     dataDir: runtimeDir,
     configDir: runtimeDir,
@@ -92,6 +94,7 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
   return {
     nodeId: options.nodeId,
     port: access.port!,
+    adminPort: access.adminPort!,
     identity,
     config,
     store,

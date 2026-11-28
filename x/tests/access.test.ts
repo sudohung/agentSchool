@@ -17,7 +17,7 @@ async function setupNode(): Promise<{ node: TestNode; fake: Awaited<ReturnType<t
     authToken: 'secret-token',
     agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local-only'], maxConcurrency: 2 }],
   });
-  cleanups.push(() => node.close(), () => fake.close());
+  cleanups.push(() => fake.close(), () => node.close());
   await waitFor(() => fake.eventClientCount() > 0, 5000, 'event stream');
   return { node, fake };
 }
@@ -116,10 +116,31 @@ describe('access layer', () => {
   });
 });
 
+describe('web/admin port separation', () => {
+  it('serves chat and admin on different ports and isolates admin APIs', async () => {
+    const { node } = await setupNode();
+    const webBase = `http://127.0.0.1:${node.port}`;
+    const adminBase = `http://127.0.0.1:${node.adminPort}`;
+    const headers = { authorization: 'Bearer secret-token' };
+
+    expect(node.port).not.toBe(node.adminPort);
+    expect((await fetch(`${webBase}/api/health`)).status).toBe(200);
+    expect((await fetch(`${adminBase}/api/health`)).status).toBe(200);
+    expect((await fetch(`${webBase}/api/admin/peers`, { headers })).status).toBe(404);
+    expect((await fetch(`${adminBase}/api/sessions`, { headers })).status).toBe(404);
+
+    const webPage = await (await fetch(`${webBase}/`)).text();
+    const adminPage = await (await fetch(`${adminBase}/`)).text();
+    expect(webPage).toContain('Agent 协作节点');
+    expect(adminPage).toContain('X 管理端');
+    expect((await fetch(`${webBase}/admin.html`)).status).toBe(404);
+  });
+});
+
 describe('agent pool admin API', () => {
   it('adds, tests, toggles, persists and removes profiles', async () => {
     const { node, fake } = await setupNode();
-    const base = `http://127.0.0.1:${node.port}`;
+    const base = `http://127.0.0.1:${node.adminPort}`;
     const headers = { authorization: 'Bearer secret-token', 'content-type': 'application/json' };
     const created = await fetch(`${base}/api/admin/agents`, {
       method: 'POST',
@@ -131,6 +152,8 @@ describe('agent pool admin API', () => {
         token: 'agent-secret',
         tags: ['gpu', 'ml'],
         model: 'demo/model',
+        password: 'v2-password',
+        version: 'v1',
         maxConcurrency: 2,
       }),
     });
@@ -139,9 +162,10 @@ describe('agent pool admin API', () => {
     expect(createdBody.profile.id).toBe('oc-2');
 
     const listed = await fetch(`${base}/api/admin/agents`, { headers });
-    const body = (await listed.json()) as { profiles: { id: string; token?: string; enabled: boolean }[] };
+    const body = (await listed.json()) as { profiles: { id: string; token?: string; password?: string; enabled: boolean }[] };
     expect(body.profiles.map((profile) => profile.id).sort()).toEqual(['oc-1', 'oc-2']);
     expect(body.profiles.find((profile) => profile.id === 'oc-2')?.token).toBeUndefined();
+    expect(body.profiles.find((profile) => profile.id === 'oc-2')?.password).toBeUndefined();
 
     const testResponse = await fetch(`${base}/api/admin/agents/oc-2/test`, { method: 'POST', headers });
     expect(testResponse.status).toBe(200);
@@ -157,8 +181,9 @@ describe('agent pool admin API', () => {
 
     const persisted = JSON.parse(
       (await import('node:fs')).readFileSync(`${node.config.configDir}/profiles.json`, 'utf8'),
-    ) as { profiles: { id: string; token?: string; enabled: boolean }[] };
+    ) as { profiles: { id: string; token?: string; password?: string; enabled: boolean }[] };
     expect(persisted.profiles.find((profile) => profile.id === 'oc-2')?.token).toBe('agent-secret');
+    expect(persisted.profiles.find((profile) => profile.id === 'oc-2')?.password).toBe('v2-password');
     expect(persisted.profiles.find((profile) => profile.id === 'oc-2')?.enabled).toBe(false);
 
     const removed = await fetch(`${base}/api/admin/agents/oc-2`, { method: 'DELETE', headers });
@@ -169,11 +194,61 @@ describe('agent pool admin API', () => {
 
   it('rejects malformed profiles', async () => {
     const { node } = await setupNode();
-    const response = await fetch(`http://127.0.0.1:${node.port}/api/admin/agents`, {
+    const response = await fetch(`http://127.0.0.1:${node.adminPort}/api/admin/agents`, {
       method: 'POST',
       headers: { authorization: 'Bearer secret-token', 'content-type': 'application/json' },
       body: JSON.stringify({ id: 'bad', baseUrl: 'ftp://nope' }),
     });
     expect(response.status).toBe(400);
+  });
+});
+
+describe('built-in decision agent admin API', () => {
+  it('only allows base URL updates and cannot be disabled or removed', async () => {
+    const { node, fake } = await setupNode();
+    node.pool.upsertProfile({
+      id: 'x-router',
+      instanceId: 'x-router',
+      baseUrl: fake.url,
+      tags: ['internal', 'router'],
+      maxConcurrency: 1,
+      internal: true,
+      readOnly: true,
+      enabled: true,
+    });
+    const base = `http://127.0.0.1:${node.adminPort}`;
+    const headers = { authorization: 'Bearer secret-token', 'content-type': 'application/json' };
+
+    const listed = await fetch(`${base}/api/admin/agents`, { headers });
+    expect(((await listed.json()) as { profiles: { id: string; builtin?: boolean }[] }).profiles.find((p) => p.id === 'x-router')?.builtin).toBe(true);
+
+    const updated = await fetch(`${base}/api/admin/agents`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        id: 'x-router',
+        instanceId: 'hacked',
+        baseUrl: fake.url,
+        tags: ['hacked'],
+        maxConcurrency: 99,
+        enabled: false,
+      }),
+    });
+    expect(updated.status).toBe(201);
+    const profile = ((await updated.json()) as { profile: { instanceId: string; tags: string[]; maxConcurrency: number; enabled: boolean } }).profile;
+    expect(profile.instanceId).toBe('x-router');
+    expect(profile.tags).toEqual(['internal', 'router']);
+    expect(profile.maxConcurrency).toBe(1);
+    expect(profile.enabled).toBe(true);
+
+    const toggle = await fetch(`${base}/api/admin/agents/x-router/toggle`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(toggle.status).toBe(409);
+
+    const removed = await fetch(`${base}/api/admin/agents/x-router`, { method: 'DELETE', headers });
+    expect(removed.status).toBe(409);
   });
 });

@@ -35,6 +35,7 @@ npm run typecheck    # 可选
       "/workspace/agentHarness/agentSchool/x/plugins/opencode",
       {
         "baseUrl": "http://127.0.0.1:8788",
+        "adminBaseUrl": "http://127.0.0.1:8789",
         "token": "change-me",
         "defaultTags": ["java"],
         "timeoutMs": 600000,
@@ -57,6 +58,7 @@ npm run typecheck    # 可选
       "package": "/workspace/agentHarness/agentSchool/x/plugins/opencode",
       "options": {
         "baseUrl": "http://127.0.0.1:8788",
+        "adminBaseUrl": "http://127.0.0.1:8789",
         "token": "change-me",
         "defaultTags": ["java"]
       }
@@ -74,7 +76,8 @@ npm run typecheck    # 可选
 
 | 变量 | 说明 | 默认 |
 |---|---|---|
-| `X_BASE_URL` / `X_URL` | X 节点地址 | `http://127.0.0.1:8788` |
+| `X_BASE_URL` / `X_URL` | X Web 接入地址 | `http://127.0.0.1:8788` |
+| `X_ADMIN_BASE_URL` / `X_ADMIN_URL` | X 管理端地址；`x_peers` 使用 | Web 端口为 8788 时自动推断 8789 |
 | `X_TOKEN` / `X_AUTH_TOKEN` | 访问 Token | 无 |
 | `X_TIMEOUT_MS` | `x_run` 默认等待上限 | `600000` |
 | `X_POLL_MS` | 轮询间隔（最小 200） | `1000` |
@@ -93,7 +96,7 @@ npm run typecheck    # 可选
 | `x_cancel` | 取消本地执行或通知远端 X 取消 |
 | `x_approve` | 响应权限请求 `{permissionId, response: once\|always\|reject}` |
 | `x_answer` | 回答 Agent 提问 `{questionId, text}` |
-| `x_peers` | 查看 peer 连接（需要管理 Token） |
+| `x_peers` | 查看 peer 连接（走管理端 `adminBaseUrl`，需要管理 Token） |
 
 典型用法（Agent 视角）：
 

@@ -1089,7 +1089,7 @@ export class SessionManager {
         ocSessionId = persistedSession;
         this.localSessions.set(sessionId, { profileId: lease.profileId, ocSessionId });
       } else {
-        const created = await lease.client.createSession({ title: sessionId });
+        const created = await lease.client.createSession({ title: sessionId, model: lease.model, agent: lease.agent });
         ocSessionId = created.id;
         this.localSessions.set(sessionId, { profileId: lease.profileId, ocSessionId });
         this.options.store.sessions.update(sessionId, {
@@ -1486,7 +1486,8 @@ export class SessionManager {
 
     let ocSessionId: string;
     try {
-      const created = await lease.client.createSession({ title: remoteId });
+      const profile = this.options.pool.getProfile(lease.profileId);
+      const created = await lease.client.createSession({ title: remoteId, model: profile?.model, agent: profile?.agent });
       ocSessionId = created.id;
     } catch (error) {
       lease.release();

@@ -126,12 +126,15 @@ function cmdInit(args: string[]): void {
   const dir = configDirFrom(flags);
   const nodeId = flags['node-id'] ?? process.env.X_NODE_ID ?? `x-${Math.random().toString(36).slice(2, 8)}`;
   const port = Number(flags.port ?? 8788);
+  const adminPort = Number(flags['admin-port'] ?? 8789);
+  const decisionBaseUrl = flags['decision-base-url'];
   const xPath = join(dir, 'x.json');
   if (!existsSync(xPath)) {
     writeJson(xPath, {
       nodeId,
       host: '0.0.0.0',
       port,
+      adminPort,
       authToken: 'change-me',
       dataDir: 'data',
       maxGlobalConcurrency: 4,
@@ -145,6 +148,7 @@ function cmdInit(args: string[]): void {
         peerSelection: {
           provider: 'agent-pool',
           decisionProfile: 'x-router',
+          ...(decisionBaseUrl ? { decisionBaseUrl } : {}),
           minConfidence: 0.6,
           timeoutMs: 4000,
           maxCandidates: 8,
@@ -224,6 +228,7 @@ async function cmdServe(): Promise<void> {
   logger.info('X node started', {
     nodeId: config.nodeId,
     port: config.port,
+    adminPort: config.adminPort,
     fingerprint: config.identity.fingerprint,
     agents: node.pool.instanceIds,
     peers: config.peers.map((p) => p.id),
@@ -268,7 +273,7 @@ function printHelp(): void {
   console.log(`X — cross-network agent collaboration node
 
 Usage:
-  x init [--dir config] [--node-id x-a] [--port 8788]
+  x init [--dir config] [--node-id x-a] [--port 8788] [--admin-port 8789] [--decision-base-url http://host:4097]
   x keygen [--dir config] [--force]
   x identity [--dir config]
   x peer-add --id <peerId> --url <ws://host:8788/peer> --public-key-file <config/keys/identity.json>

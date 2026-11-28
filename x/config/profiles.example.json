@@ -27,7 +27,7 @@
     },
     {
       "id": "x-router",
-      "instanceId": "oc-1",
+      "instanceId": "x-router",
       "baseUrl": "http://127.0.0.1:4097",
       "model": "fast-model",
       "tags": [

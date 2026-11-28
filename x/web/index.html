@@ -15,11 +15,6 @@
       <div class="sub" id="nodeInfo">未连接</div>
     </div>
   </div>
-  <nav class="view-tabs">
-    <button data-view="chat" class="active">会话</button>
-    <button data-view="admin">连接管理</button>
-    <button data-view="agents">Agent 池</button>
-  </nav>
   <div class="token-box">
     <input id="token" type="password" placeholder="访问 Token" autocomplete="off">
     <button id="connectBtn" class="primary">连接</button>
@@ -57,97 +52,6 @@
     </form>
   </main>
 </div>
-
-<section id="adminView" class="admin hidden">
-  <div class="admin-head">
-    <div>
-      <h2>连接管理</h2>
-      <p class="muted">管理与其他 X 实例的长连接。配置会写入 <code>config/peers.json</code>。</p>
-    </div>
-    <button id="refreshPeers" class="ghost">刷新</button>
-  </div>
-
-  <div class="panel">
-    <div class="panel-title">本机身份（提供给对端配置）</div>
-    <div class="identity-grid">
-      <div><div class="muted">nodeId</div><div id="adminNodeId" class="mono">-</div></div>
-      <div><div class="muted">公钥指纹</div><div id="adminFingerprint" class="mono">-</div></div>
-    </div>
-    <textarea id="adminPublicKey" class="mono identity-key" rows="3" readonly></textarea>
-    <button id="copyPublicKey" class="ghost">复制公钥</button>
-  </div>
-
-  <div class="panel">
-    <div class="panel-title">已配置连接</div>
-    <table class="peer-table">
-      <thead>
-        <tr><th>节点</th><th>URL</th><th>方向</th><th>状态</th><th>尝试</th><th>操作</th></tr>
-      </thead>
-      <tbody id="peerRows"><tr><td colspan="6" class="muted">暂无连接配置</td></tr></tbody>
-    </table>
-  </div>
-
-  <div class="panel">
-    <div class="panel-title">添加 / 更新连接</div>
-    <form id="peerForm" class="peer-form">
-      <label>节点 ID<input id="peerId" required placeholder="x-b"></label>
-      <label>URL<input id="peerUrl" required placeholder="ws://host:8788/peer"></label>
-      <label>方向
-        <select id="peerDirection">
-          <option value="outbound">outbound（主动连接）</option>
-          <option value="inbound">inbound（只接受对方连接）</option>
-          <option value="both">both（自动择一拨号）</option>
-        </select>
-      </label>
-      <label class="full">对方公钥（PEM，来自对端 <code>config/keys/identity.json</code>）
-        <textarea id="peerPublicKey" rows="4" required placeholder="-----BEGIN PUBLIC KEY-----"></textarea>
-      </label>
-      <button class="primary" type="submit">保存并连接</button>
-    </form>
-  </div>
-</section>
-
-
-<section id="agentsView" class="admin hidden">
-  <div class="admin-head">
-    <div>
-      <h2>Agent 池</h2>
-      <p class="muted">管理本机可调度的 opencode 实例。配置会写入 <code>config/profiles.json</code>，修改后立即生效并广播给已连接 Peer。</p>
-    </div>
-    <button id="refreshAgents" class="ghost">刷新</button>
-  </div>
-
-  <div class="panel">
-    <div class="panel-title">opencode 实例</div>
-    <table class="peer-table agent-table">
-      <thead>
-        <tr><th>ID / 实例</th><th>URL</th><th>标签 / 模型</th><th>并发</th><th>状态</th><th>操作</th></tr>
-      </thead>
-      <tbody id="agentRows"><tr><td colspan="6" class="muted">暂无 Agent 配置</td></tr></tbody>
-    </table>
-  </div>
-
-  <div class="panel">
-    <div class="panel-title" id="agentFormTitle">添加 opencode 实例</div>
-    <form id="agentForm" class="agent-form">
-      <label>Profile ID<input id="agentId" required placeholder="oc-java-1"></label>
-      <label>实例 ID<input id="agentInstanceId" placeholder="默认同 Profile ID；同一进程复用相同值"></label>
-      <label>Base URL<input id="agentBaseUrl" required placeholder="http://host:4096"></label>
-      <label>Token<input id="agentToken" type="password" autocomplete="off" placeholder="留空表示不修改 / 无 Token"></label>
-      <label>模型<input id="agentModel" placeholder="可选，如 provider/model"></label>
-      <label>Agent<input id="agentName" placeholder="可选 Agent 名称"></label>
-      <label>标签（逗号分隔）<input id="agentTags" placeholder="java, backend"></label>
-      <label>最大并发<input id="agentMaxConcurrency" type="number" min="1" value="1"></label>
-      <label class="check"><span>启用</span><input id="agentEnabled" type="checkbox" checked></label>
-      <label class="check"><span>内部路由</span><input id="agentInternal" type="checkbox"></label>
-      <label class="check"><span>只读</span><input id="agentReadOnly" type="checkbox"></label>
-      <div class="agent-form-actions">
-        <button class="primary" type="submit" id="agentSaveBtn">保存</button>
-        <button class="ghost" type="button" id="agentCancelEdit">取消编辑</button>
-      </div>
-    </form>
-  </div>
-</section>
 
 <div id="toast" class="toast hidden"></div>
 <script src="app.js"></script>

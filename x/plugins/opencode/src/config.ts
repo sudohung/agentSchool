@@ -1,5 +1,6 @@
 export interface XPluginOptions {
   baseUrl?: string;
+  adminBaseUrl?: string;
   token?: string;
   timeoutMs?: number;
   pollMs?: number;
@@ -9,6 +10,7 @@ export interface XPluginOptions {
 
 export interface ResolvedXOptions {
   baseUrl: string;
+  adminBaseUrl: string;
   token?: string;
   timeoutMs: number;
   pollMs: number;
@@ -30,13 +32,22 @@ export function resolveOptions(raw?: XPluginOptions, env: Env = process.env): Re
     throw new Error(`X plugin: baseUrl must start with http:// or https:// (got "${baseUrl}")`);
   }
 
+  const adminBaseUrl = (
+    raw?.adminBaseUrl ??
+    env.X_ADMIN_BASE_URL ??
+    env.X_ADMIN_URL ??
+    deriveAdminBaseUrl(baseUrl)
+  ).trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(adminBaseUrl)) {
+    throw new Error(`X plugin: adminBaseUrl must start with http:// or https:// (got "${adminBaseUrl}")`);
+  }
   const token = (raw?.token ?? env.X_TOKEN ?? env.X_AUTH_TOKEN)?.trim() || undefined;
   const timeoutMs = positive(raw?.timeoutMs ?? numberFrom(env.X_TIMEOUT_MS), DEFAULTS.timeoutMs, 1000);
   const pollMs = positive(raw?.pollMs ?? numberFrom(env.X_POLL_MS), DEFAULTS.pollMs, 200);
   const defaultTags = parseTags(raw?.defaultTags ?? env.X_DEFAULT_TAGS);
   const enabled = raw?.enabled === false || env.X_DISABLED === '1' ? false : true;
 
-  return { baseUrl, token, timeoutMs, pollMs, defaultTags, enabled };
+  return { baseUrl, adminBaseUrl, token, timeoutMs, pollMs, defaultTags, enabled };
 }
 
 function parseTags(value: string[] | string | undefined): string[] {
@@ -45,6 +56,16 @@ function parseTags(value: string[] | string | undefined): string[] {
   }
   const list = Array.isArray(value) ? value : value.split(',');
   return [...new Set(list.map((tag) => tag.trim()).filter(Boolean))];
+}
+
+function deriveAdminBaseUrl(baseUrl: string): string {
+  try {
+    const url = new URL(baseUrl);
+    if (url.port === '8788') url.port = '8789';
+    return url.toString();
+  } catch {
+    return baseUrl;
+  }
 }
 
 function numberFrom(value: string | undefined): number | undefined {

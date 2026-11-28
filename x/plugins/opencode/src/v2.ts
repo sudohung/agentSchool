@@ -204,7 +204,11 @@ export async function setupX(ctx: Context): Promise<(() => Promise<void>) | void
   if (!options.enabled) {
     return;
   }
-  const client = new XClient({ baseUrl: options.baseUrl, token: options.token });
+  const client = new XClient({
+    baseUrl: options.baseUrl,
+    adminBaseUrl: options.adminBaseUrl,
+    token: options.token,
+  });
   const registration = await ctx.tool.transform((editor) => {
     registerXTools(editor, client, options);
   });

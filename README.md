@@ -20,6 +20,12 @@
 
 > 🎓 **新手？** 请先阅读我们的 [新手入门指南](docs/guides/BEGINNER_GUIDE.md)
 
+## 🤖 X Agent 协作平台
+
+- [面向 Agent 的 Docker 部署指引](x/docs/agent-docker-deployment.md) — 自动化 Agent 执行 X Docker 部署的必读操作手册（含双端口、决策 Agent Base URL、验证、备份与回滚）
+- [X 使用与部署文档](x/README.md) — Web/API、Peer 联邦、Agent 池与 OpenCode 接入
+- [X 完整系统设计](x/docs/x-system-design.md) — 分层、协议、路由、传输与可靠性设计
+
 ## 📁 项目结构
 
 ```

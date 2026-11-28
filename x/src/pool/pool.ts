@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentInstanceConfig, AgentProfileConfig } from '../config/config';
+import { BUILTIN_DECISION_INSTANCE_ID, BUILTIN_DECISION_TAGS, isBuiltinDecisionProfile, type AgentInstanceConfig, type AgentProfileConfig } from '../config/config';
 import { deriveProfiles } from '../config/config';
 import { createLogger, silentLogger, type Logger } from '../logger';
 import type { CapabilityEntry } from '../protocol/types';
@@ -9,7 +9,7 @@ import { Semaphore } from './semaphore';
 
 export interface AgentClient {
   health(): Promise<boolean>;
-  createSession(input?: { title?: string; directory?: string }): Promise<{ id: string }>;
+  createSession(input?: { title?: string; directory?: string; model?: string; agent?: string }): Promise<{ id: string }>;
   prompt(sessionId: string, text: string, input?: { agent?: string; model?: string }): Promise<unknown>;
   abort(sessionId: string): Promise<void>;
   replyPermission(sessionId: string, permissionId: string, response: 'once' | 'always' | 'reject'): Promise<void>;
@@ -30,6 +30,8 @@ interface InstanceRuntime {
   instanceId: string;
   baseUrl: string;
   token?: string;
+  password?: string;
+  version?: AgentProfileConfig['version'];
   client: AgentClient;
   breaker: CircuitBreaker;
   healthy: boolean;
@@ -52,8 +54,9 @@ export interface Lease {
   release: () => void;
 }
 
-export interface ProfileConfigView extends Omit<AgentProfileConfig, 'token'> {
+export interface ProfileConfigView extends Omit<AgentProfileConfig, 'token' | 'password'> {
   configured: boolean;
+  builtin?: boolean;
   healthy?: boolean;
   active?: number;
   queued?: number;
@@ -126,10 +129,16 @@ export class AgentPool {
   private ensureEntry(profile: AgentProfileConfig): ProfileEntry {
     let runtime = this.runtimes.get(profile.instanceId);
     let previousRuntime: InstanceRuntime | undefined;
-    if (runtime && (runtime.baseUrl !== profile.baseUrl || runtime.token !== profile.token)) {
+    if (
+      runtime &&
+      (runtime.baseUrl !== profile.baseUrl ||
+        runtime.token !== profile.token ||
+        runtime.password !== profile.password ||
+        normalizeVersion(runtime.version) !== normalizeVersion(profile.version))
+    ) {
       const siblings = [...this.profiles.values()].filter((entry) => entry.runtime === runtime);
       if (siblings.length > 0) {
-        throw new Error(`instance ${profile.instanceId} is already configured with a different baseUrl/token`);
+        throw new Error(`instance ${profile.instanceId} is already configured with different baseUrl/token/password/version`);
       }
       previousRuntime = runtime;
       runtime = undefined;
@@ -137,11 +146,19 @@ export class AgentPool {
     if (!runtime) {
       const client =
         this.options.clientFactory?.(profile, this.logger) ??
-        new OpencodeClient({ baseUrl: profile.baseUrl, token: profile.token, logger: this.logger });
+        new OpencodeClient({
+          baseUrl: profile.baseUrl,
+          token: profile.token,
+          password: profile.password,
+          version: profile.version,
+          logger: this.logger,
+        });
       runtime = {
         instanceId: profile.instanceId,
         baseUrl: profile.baseUrl,
         token: profile.token,
+        password: profile.password,
+        version: normalizeVersion(profile.version),
         client,
         breaker: new CircuitBreaker(),
         healthy: true,
@@ -179,8 +196,10 @@ export class AgentPool {
       return {
         ...cloneProfile(profile),
         token: undefined,
+        password: undefined,
         maxConcurrency: profile.maxConcurrency,
         configured: true,
+        builtin: isBuiltinDecisionProfile(profile.id),
         healthy: entry?.runtime.healthy,
         active: entry?.semaphore.activeCount,
         queued: entry?.semaphore.queuedCount,
@@ -194,10 +213,27 @@ export class AgentPool {
   }
 
   upsertProfile(profile: AgentProfileConfig): void {
+    if (isBuiltinDecisionProfile(profile.id)) {
+      const existing = this.configs.get(profile.id);
+      profile = {
+        ...(existing ?? profile),
+        id: profile.id,
+        instanceId: BUILTIN_DECISION_INSTANCE_ID,
+        baseUrl: profile.baseUrl,
+        tags: [...BUILTIN_DECISION_TAGS],
+        maxConcurrency: 1,
+        internal: true,
+        readOnly: true,
+        enabled: true,
+      };
+    }
     const current = this.configs.get(profile.id);
     const next = cloneProfile(profile);
     if (current && !profile.token) {
       next.token = current.token;
+    }
+    if (current && !profile.password) {
+      next.password = current.password;
     }
     const existing = this.profiles.get(profile.id);
     if (!next.enabled) {
@@ -219,6 +255,8 @@ export class AgentPool {
       (existing.config.instanceId !== next.instanceId ||
         existing.config.baseUrl !== next.baseUrl ||
         existing.config.token !== next.token ||
+        existing.config.password !== next.password ||
+        normalizeVersion(existing.config.version) !== normalizeVersion(next.version) ||
         existing.config.maxConcurrency !== next.maxConcurrency)
     ) {
       throw new Error(`profile ${profile.id} is busy; stop its sessions before changing instance/baseUrl/token/concurrency`);
@@ -228,6 +266,8 @@ export class AgentPool {
       existing.config.instanceId !== next.instanceId ||
       existing.config.baseUrl !== next.baseUrl ||
       existing.config.token !== next.token ||
+      existing.config.password !== next.password ||
+      normalizeVersion(existing.config.version) !== normalizeVersion(next.version) ||
       existing.config.maxConcurrency !== next.maxConcurrency;
     if (existing && !runtimeChanged) {
       this.configs.set(profile.id, next);
@@ -254,6 +294,9 @@ export class AgentPool {
   }
 
   removeProfile(profileId: string): void {
+    if (isBuiltinDecisionProfile(profileId)) {
+      throw new Error(`profile ${profileId} is built-in`);
+    }
     const entry = this.profiles.get(profileId);
     if (entry && (entry.semaphore.activeCount > 0 || entry.semaphore.queuedCount > 0)) {
       throw new Error(`profile ${profileId} is busy`);
@@ -562,4 +605,8 @@ export { createLogger };
 
 function cloneProfile(profile: AgentProfileConfig): AgentProfileConfig {
   return { ...profile, tags: [...profile.tags] };
+}
+
+function normalizeVersion(version: AgentProfileConfig['version']): AgentProfileConfig['version'] {
+  return version ?? 'auto';
 }

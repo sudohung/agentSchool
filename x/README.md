@@ -2,8 +2,9 @@
 
 X 是一个可部署的 Agent 协作节点：对内驱动本机多个 opencode 实例，对外以 Web 和「另一个 X」为接入端。多个 X 通过 WebSocket 长连接组成联邦，把任务与会话转发到其他网络的 Agent 上执行。
 
+- **Agent 部署入口（必读）**：[面向 Agent 的 Docker 部署操作手册](docs/agent-docker-deployment.md)
 - 设计文档：[docs/design.md](docs/design.md)
-- 面向 Agent 的 Docker 部署手册：[docs/agent-docker-deployment.md](docs/agent-docker-deployment.md)
+- 完整系统设计：[docs/x-system-design.md](docs/x-system-design.md)
 - 目标与验收：[GOAL.md](GOAL.md)
 - 任务清单：[TODO.md](TODO.md)
 
@@ -45,7 +46,8 @@ npm install
 # npm install-scripts approve esbuild
 
 # 生成配置与身份密钥（默认目录 ./config）
-npm run init -- --node-id x-a --port 8788
+npm run init -- --node-id x-a --port 8788 --admin-port 8789 \
+  --decision-base-url http://127.0.0.1:4097
 ```
 
 `init` 会创建：
@@ -93,7 +95,9 @@ npx tsx src/main.ts identity --private
 |---|---|
 | `id` | 实例唯一 ID，也是路由 target 使用的名字（`local:oc-1`） |
 | `baseUrl` | opencode server 地址；Docker 部署时用 `http://opencode-1:4097` |
-| `token` | 可选，作为 `Authorization: Bearer` 访问 opencode |
+| `token` | v1 可选，作为 `Authorization: Bearer` 访问 opencode |
+| `password` | v2 可选，opencode 2.x 的 Basic Auth 密码（用户名固定 `opencode`） |
+| `version` | 可选：`auto`（默认探测 `/api/info`）、`v1`、`v2` |
 | `workdir` | 该实例工作目录（仅记录，不改变 opencode 自身目录） |
 | `tags` | 能力标签，路由按精确匹配使用 |
 | `maxConcurrency` | 单实例并发上限 |
@@ -106,7 +110,8 @@ npx tsx src/main.ts identity --private
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `nodeId` | - | 节点唯一 ID，联邦内不能重复 |
-| `host` / `port` | `0.0.0.0` / `8788` | 监听地址与端口 |
+| `host` / `port` | `0.0.0.0` / `8788` | Web 接入监听地址与端口 |
+| `adminPort` | `8789` | 管理端监听端口（Peer/Agent/指标） |
 | `authToken` | `change-me` | Web/HTTP 访问 Token，**必须修改** |
 | `dataDir` | `data` | SQLite 与运行数据目录 |
 | `maxGlobalConcurrency` | `4` | 全局并发上限 |
@@ -116,7 +121,7 @@ npx tsx src/main.ts identity --private
 | `maxHop` | `1` | 最大转发跳数 |
 | `llm` | 无 | 可选：路由 LLM 兜底（OpenAI 兼容接口） |
 
-环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_AUTH_TOKEN`、`X_WEB_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
+环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_ADMIN_PORT`、`X_AUTH_TOKEN`、`X_WEB_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
 
 ### SuperAgent 自描述与远端路由
 
@@ -142,9 +147,9 @@ share: summary
 
 - 握手后先交换 `peer.describe`，未 ready 的 peer 不接受 session。
 - 远端精确 tag 唯一命中直接路由；多命中时由 `x-router` 决策 profile 选择；失败再最小负载。
-- `x-router` 是 internal/readOnly profile，不广播、不参与普通路由，默认由 `loadConfig` 自动补一个（也可在 `profiles.json` 显式配置）。
-- 无描述文件时用 nodeId + profiles tags 生成降级摘要。
-- 默认由 `loadConfig` 自动补一个 `x-router` internal profile；也可在 `profiles.json` 显式配置。
+- 内置决策 Agent 固定为 `x-router`：profileId、instanceId、标签 `internal/router`、并发和只读属性均固定，只允许修改 Base URL。
+- Base URL 必须显式填写：首次启动前在 `x.json` 设置 `routing.peerSelection.decisionBaseUrl`，或在已有的 `profiles.json` 中保留 `x-router.baseUrl`；不再回退到第一个 agent。之后可在「Agent 池」修改并写入 `profiles.json`。
+- 内置决策 Agent 不可删除、不可禁用、不可修改标签/实例 ID/并发；无描述文件时用 nodeId + profiles tags 生成降级摘要。
 
 ### 传输性能配置
 
@@ -187,7 +192,8 @@ npm start
 
 启动后：
 
-- Web：`http://<host>:8788`
+- Web 接入：`http://<host>:8788`
+- 管理端：`http://<host>:8789`（Peer / Agent 池 / 指标）
 - 健康检查：`GET /api/health`（无需 Token）
 - 日志：JSON 结构；`X_LOG_PRETTY=1` 输出易读格式
 
@@ -203,6 +209,7 @@ After=network.target
 Type=simple
 WorkingDirectory=/opt/x
 Environment=X_CONFIG_DIR=/opt/x/config
+Environment=X_ADMIN_PORT=8789
 Environment=X_AUTH_TOKEN=replace-with-strong-token
 ExecStart=/usr/bin/node dist/src/main.js serve
 Restart=always
@@ -231,7 +238,8 @@ sudo journalctl -u x-node -f
 ```bash
 cd agentSchool/x
 npm install
-npm run init -- --node-id x-a --port 8788
+npm run init -- --node-id x-a --port 8788 --admin-port 8789 \
+  --decision-base-url http://opencode-1:4097
 # 编辑 config/x.json 的 authToken
 # 编辑 config/agents.json，baseUrl 改为 http://opencode-1:4097
 ```
@@ -243,7 +251,7 @@ docker compose up -d --build
 docker compose logs -f x
 ```
 
-- `x` 暴露唯一端口 `8788`；`opencode-1/2` 仅 compose 内网可达。
+- `x` 暴露 `8788`（Web 接入）与 `8789`（管理端）；`opencode-1/2` 仅 compose 内网可达。
 - `OPENCODE_IMAGE` 可覆盖默认镜像：
   ```bash
   OPENCODE_IMAGE=your-registry/opencode:tag docker compose up -d
@@ -268,9 +276,9 @@ docker compose exec x node dist/src/main.js keygen --force
 
 ```bash
 # 机器 A
-npm run init -- --node-id x-a --port 8788
+npm run init -- --node-id x-a --port 8788 --decision-base-url http://127.0.0.1:4097
 # 机器 B
-npm run init -- --node-id x-b --port 8788
+npm run init -- --node-id x-b --port 8788 --decision-base-url http://127.0.0.1:4097
 ```
 
 分别修改 `config/x.json`（`authToken`、`host`）与 `config/agents.json`（opencode 地址与 `tags`）。
@@ -314,7 +322,7 @@ npx tsx src/main.ts peer-add \
 
 ### 4.3 通过管理后台添加连接（可选）
 
-除 CLI 外，也可以在 Web 右上角「连接管理」中操作：
+除 CLI 外，也可以在管理端 `http://<host>:8789` 的「连接管理」中操作：
 
 1. 「本机身份」区域复制本节点公钥，交给对端。
 2. 在「添加 / 更新连接」填写：节点 ID、`ws://`/`wss://` URL、方向、对方公钥（对端 `config/keys/identity.json` 的 `publicKey`）。
@@ -325,13 +333,13 @@ npx tsx src/main.ts peer-add \
 
 ### 4.4 通过管理后台管理 Agent 池（可选）
 
-Web 右上角「Agent 池」可以动态管理本机可调度的 opencode 实例：
+管理端 `http://<host>:8789` 的「Agent 池」可以动态管理本机可调度的 opencode 实例：
 
-1. 「添加 opencode 实例」填写 Profile ID、实例 ID、Base URL、可选 Token/模型/Agent、标签与最大并发。
+1. 「添加 opencode 实例」填写 Profile ID、实例 ID、Base URL、可选 Token（v1）/密码（v2）/协议版本/模型/Agent/标签/最大并发。
 2. 保存后立即写入 `config/profiles.json`，立即加入调度池，并向已连接 Peer 广播能力变化。
-3. 列表支持测试健康、编辑、启用/禁用、删除；内部路由 profile（如 `x-router`）会标记 `internal`，默认不允许删除。
+3. 列表支持测试健康、编辑、启用/禁用、删除；内置 `x-router` 标记 `built-in`，仅 Base URL 可编辑，不可禁用或删除。
 4. 正在执行或排队中的 profile 不允许删除/禁用，需先停止相关会话，避免中断任务。
-5. 同一 `instanceId` 复用同一个 opencode 进程；若修改 baseUrl/token，建议使用新的 `instanceId`。
+5. 同一 `instanceId` 复用同一个 opencode 进程；若修改 baseUrl/token/password，建议使用新的 `instanceId`。
 
 > `profiles.json` 可能包含 opencode Token，文件以 `0600` 权限写入，且已加入 `.gitignore`。
 
@@ -430,7 +438,7 @@ server {
 
 ## 6. 使用 Web
 
-1. 打开 `http://<host>:8788`，输入 `authToken`，点击「连接」。
+1. 打开 Web 接入端 `http://<host>:8788`，输入 `authToken`，点击「连接」。
 2. 左侧「新建会话」。
 3. 在输入框发送任务。若未指定执行者，路由顺序为：显式 target → 本地标签 → 远端标签 → LLM → 回问用户。
 4. 顶部 `target` 输入框可显式指定：
@@ -443,12 +451,12 @@ server {
    - 权限请求出现审批横幅（允许一次/始终/拒绝）
    - 「取消」会中止本地 opencode 或通知远端取消
 6. 左侧能力面板展示本机与远端 Agent 的健康状态、标签与来源。
-7. 右上角「连接管理」：
+7. 管理端 `http://<host>:8789` 的「连接管理」：
    - 查看本机 `nodeId`、公钥与指纹（可一键复制）
    - 查看所有 peer 的 URL、方向、连接状态、重试次数
    - 添加/更新 peer、连接、断开、删除
    - 所有变更实时写入 `config/peers.json`
-8. 右上角「Agent 池」：
+8. 管理端 `http://<host>:8789` 的「Agent 池」：
    - 查看本机 opencode 实例的健康、并发/排队、标签、模型与熔断状态
    - 添加/编辑/测试/启用/禁用/删除 profile
    - 所有变更实时写入 `config/profiles.json` 并广播能力
@@ -458,6 +466,9 @@ server {
 ## 7. HTTP API
 
 所有 `/api/*` 需要 Token（`Authorization: Bearer <token>` 或 `x-x-token`）。
+
+- `8788`：Web 接入 API（sessions/capabilities/peers/ws）。
+- `8789`：管理 API（`/api/admin/*`、`/api/metrics`），Web 端口访问管理 API 返回 404。
 
 | 方法与路径 | 说明 |
 |---|---|
@@ -471,7 +482,7 @@ server {
 | `POST /api/sessions/:id/answer` | 回答提问 `{questionId, text}` |
 | `GET /api/capabilities` | 本机池状态 + 能力注册表 |
 | `GET /api/peers` | 已配置/已连接 peer + 远端能力 |
-| `GET /api/metrics` | 运行指标 |
+| `GET /api/metrics` | 运行指标（仅管理端） |
 | `GET /api/admin/peers` | 连接列表 + 本机身份 |
 | `POST /api/admin/peers` | 新增/更新连接 `{id,url,publicKey,direction?,enabled?}` |
 | `DELETE /api/admin/peers/:id` | 删除连接（同时断开） |
@@ -479,12 +490,12 @@ server {
 | `POST /api/admin/peers/:id/disconnect` | 断开并停止自动重连 |
 | `GET /api/admin/identity` | 本机 nodeId、公钥、指纹 |
 | `GET /api/admin/agents` | 本机 profile 列表（Token 不返回） |
-| `POST /api/admin/agents` | 新增/更新 profile `{id,instanceId?,baseUrl,token?,tags?,model?,agent?,maxConcurrency?,enabled?,internal?,readOnly?}` |
+| `POST /api/admin/agents` | 新增/更新 profile `{id,instanceId?,baseUrl,token?,password?,version?,tags?,model?,agent?,maxConcurrency?,enabled?,internal?,readOnly?}` |
 | `DELETE /api/admin/agents/:id` | 删除 profile（执行/排队中返回 409） |
 | `POST /api/admin/agents/:id/test` | 测试 opencode 健康 |
 | `POST /api/admin/agents/:id/toggle` | 启用/禁用 `{enabled}` |
 
-WebSocket：`ws://<host>:8788/ws?token=<token>`
+WebSocket（仅 Web 接入端）：`ws://<host>:8788/ws?token=<token>`
 
 - 服务端事件：`hello`、`session_created`、`route`、`chunk`、`tool`、`question`、`permission`、`done`、`error`、`status`
 - 客户端消息：`message`、`create_session`、`cancel`、`approve`、`answer`、`ping`
@@ -507,14 +518,15 @@ web/                  静态前端
 
 ```bash
 curl -s http://127.0.0.1:8788/api/health
-curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8788/api/metrics
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8789/api/metrics
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8788/api/peers
 ```
 
 ### 8.3 安全清单
 
 - [ ] 修改默认 `authToken`，使用强随机值
-- [ ] 只暴露 X 端口；opencode 不暴露公网
+- [ ] 只暴露 X 的 8788/8789 端口；opencode 不暴露公网
+- [ ] 管理端 8789 仅对可信网络开放，或单独加代理鉴权
 - [ ] 公网使用 TLS（对端用 `wss://`）
 - [ ] 核对双方公钥指纹（`identity` 输出）
 - [ ] `config/keys/` 权限 0600，不提交到仓库
@@ -527,6 +539,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8788/api/peers
 | 现象 | 排查 |
 |---|---|
 | 启动报 `missing identity` | 执行 `npm run keygen` 或重新 `npm run init` |
+| 启动报 `missing built-in decision agent base URL` | 在 `x.json` 设置 `routing.peerSelection.decisionBaseUrl`，或保留已有 `profiles.json` 的 `x-router.baseUrl` |
 | API 返回 401 | `authToken` 不一致；Bearer 头或 `x-x-token` 是否正确 |
 | 消息被回问「需要指定执行者」 | 会话未带标签且无 LLM；用 `target`（`local:oc-1` / `peer:x-b`）或给会话加 `tags` |
 | `peer not connected` | 检查 URL/防火墙/反代 Upgrade；`/api/peers` 是否 active |
@@ -554,13 +567,13 @@ npm run plugin:build
 ```jsonc
 // OpenCode 1.x：opencode.json
 "plugin": [
-  ["/abs/path/to/x/plugins/opencode", { "baseUrl": "http://127.0.0.1:8788", "token": "<X authToken>" }]
+  ["/abs/path/to/x/plugins/opencode", { "baseUrl": "http://127.0.0.1:8788", "adminBaseUrl": "http://127.0.0.1:8789", "token": "<X authToken>" }]
 ]
 
 // OpenCode 2.x：opencode.jsonc
 "plugins": [
   { "package": "/abs/path/to/x/plugins/opencode",
-    "options": { "baseUrl": "http://127.0.0.1:8788", "token": "<X authToken>" } }
+    "options": { "baseUrl": "http://127.0.0.1:8788", "adminBaseUrl": "http://127.0.0.1:8789", "token": "<X authToken>" } }
 ]
 ```
 

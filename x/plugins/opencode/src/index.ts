@@ -18,6 +18,7 @@ export const XPlugin: Plugin = async (_input, rawOptions?: PluginOptions) => {
 
   const client = new XClient({
     baseUrl: options.baseUrl,
+    adminBaseUrl: options.adminBaseUrl,
     token: options.token,
   });
 
