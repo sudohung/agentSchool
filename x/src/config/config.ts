@@ -370,11 +370,11 @@ function buildBuiltinDecisionProfile(
     version: current?.version,
     model: current?.model,
     agent: current?.agent,
-    tags: [...BUILTIN_DECISION_TAGS],
-    maxConcurrency: 1,
-    internal: true,
-    readOnly: true,
-    enabled: true,
+    tags: current ? [...current.tags] : [...BUILTIN_DECISION_TAGS],
+    maxConcurrency: current?.maxConcurrency ?? 1,
+    internal: current?.internal ?? true,
+    readOnly: current?.readOnly ?? true,
+    enabled: current?.enabled ?? true,
   };
 }
 

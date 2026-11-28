@@ -147,9 +147,9 @@ share: summary
 
 - 握手后先交换 `peer.describe`，未 ready 的 peer 不接受 session。
 - 远端精确 tag 唯一命中直接路由；多命中时由 `x-router` 决策 profile 选择；失败再最小负载。
-- 内置决策 Agent 固定为 `x-router`：profileId、instanceId、标签 `internal/router`、并发和只读属性均固定，只允许修改 Base URL。
+- 内置决策 Agent 固定为 `x-router`：只固定 Profile ID 和实例 ID；Base URL、模型/Agent、标签、并发、Token/密码/版本、internal/readOnly、启用状态都可在管理端编辑。
 - Base URL 必须显式填写：首次启动前在 `x.json` 设置 `routing.peerSelection.decisionBaseUrl`，或在已有的 `profiles.json` 中保留 `x-router.baseUrl`；不再回退到第一个 agent。之后可在「Agent 池」修改并写入 `profiles.json`。
-- 内置决策 Agent 不可删除、不可禁用、不可修改标签/实例 ID/并发；无描述文件时用 nodeId + profiles tags 生成降级摘要。
+- 内置决策 Agent 不可删除，但可禁用；默认标签为 `internal/router`，创建后可按需修改。无描述文件时用 nodeId + profiles tags 生成降级摘要。
 
 ### 传输性能配置
 
@@ -348,7 +348,7 @@ npx tsx src/main.ts peer-add \
 
 1. 「添加 opencode 实例」填写 Profile ID、实例 ID、Base URL、可选 Token（v1）/密码（v2）/协议版本/模型/Agent/标签/最大并发。
 2. 保存后立即写入 `config/profiles.json`，立即加入调度池，并向已连接 Peer 广播能力变化。
-3. 列表支持测试健康、编辑、启用/禁用、删除；内置 `x-router` 标记 `built-in`，仅 Base URL 可编辑，不可禁用或删除。
+3. 列表支持测试健康、编辑、启用/禁用、删除；内置 `x-router` 标记 `built-in`，仅 Profile ID/实例 ID 固定，其他配置可编辑，但不可删除。
 4. 正在执行或排队中的 profile 不允许删除/禁用，需先停止相关会话，避免中断任务。
 5. 同一 `instanceId` 复用同一个 opencode 进程；若修改 baseUrl/token/password，建议使用新的 `instanceId`。
 

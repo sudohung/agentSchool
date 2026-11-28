@@ -204,7 +204,7 @@ describe('agent pool admin API', () => {
 });
 
 describe('built-in decision agent admin API', () => {
-  it('only allows base URL updates and cannot be disabled or removed', async () => {
+  it('fixes only profile/instance IDs and keeps other fields editable', async () => {
     const { node, fake } = await setupNode();
     node.pool.upsertProfile({
       id: 'x-router',
@@ -237,16 +237,16 @@ describe('built-in decision agent admin API', () => {
     expect(updated.status).toBe(201);
     const profile = ((await updated.json()) as { profile: { instanceId: string; tags: string[]; maxConcurrency: number; enabled: boolean } }).profile;
     expect(profile.instanceId).toBe('x-router');
-    expect(profile.tags).toEqual(['internal', 'router']);
-    expect(profile.maxConcurrency).toBe(1);
-    expect(profile.enabled).toBe(true);
+    expect(profile.tags).toEqual(['hacked']);
+    expect(profile.maxConcurrency).toBe(99);
+    expect(profile.enabled).toBe(false);
 
     const toggle = await fetch(`${base}/api/admin/agents/x-router/toggle`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ enabled: false }),
+      body: JSON.stringify({ enabled: true }),
     });
-    expect(toggle.status).toBe(409);
+    expect(toggle.status).toBe(200);
 
     const removed = await fetch(`${base}/api/admin/agents/x-router`, { method: 'DELETE', headers });
     expect(removed.status).toBe(409);

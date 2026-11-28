@@ -208,7 +208,7 @@ openssl rand -hex 32
 ```
 
 - 不要在未确认的情况下把 X 的 `authToken` 填到 opencode 的 `password`/`token` 字段；两者是不同系统。
-- 内置 `x-router` 不是普通实例：只允许修改 Base URL，profileId/instanceId/tags/并发/内部只读属性固定。
+- 内置 `x-router` 不是普通实例：Profile ID/实例 ID 固定，其他配置（Base URL、模型、标签、并发、认证、启停等）均可在管理端编辑；不可删除。
 
 ### 3.5 确认 OpenCode 1.x / 2.x 协议
 

@@ -174,7 +174,6 @@ function renderAgents(profiles) {
     const toggle = document.createElement('button');
     toggle.className = 'ghost';
     toggle.textContent = profile.enabled ? '禁用' : '启用';
-    toggle.disabled = !!profile.builtin;
     toggle.onclick = () => agentToggle(profile, toggle);
     const remove = document.createElement('button');
     remove.className = 'ghost';
@@ -186,20 +185,15 @@ function renderAgents(profiles) {
   }
 }
 
-function setBuiltinFields(disabled) {
-  for (const id of [
-    'agentInstanceId', 'agentToken', 'agentPassword', 'agentVersion', 'agentModel',
-    'agentName', 'agentTags', 'agentMaxConcurrency', 'agentEnabled', 'agentInternal', 'agentReadOnly',
-  ]) {
-    $(id).disabled = disabled;
-  }
+function setBuiltinFields(builtin) {
+  $('agentInstanceId').disabled = builtin;
 }
 
 function editAgent(profile) {
   state.editingAgentId = profile.id;
   const builtin = !!profile.builtin;
   setBuiltinFields(builtin);
-  $('agentFormTitle').textContent = builtin ? '编辑内置决策 Agent（仅 Base URL）' : `编辑 ${profile.id}`;
+  $('agentFormTitle').textContent = builtin ? '编辑内置决策 Agent（ID / 实例 ID 固定）' : `编辑 ${profile.id}`;
   $('agentId').value = profile.id;
   $('agentId').readOnly = true;
   $('agentInstanceId').value = profile.instanceId || '';

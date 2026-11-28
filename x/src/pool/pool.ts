@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { BUILTIN_DECISION_INSTANCE_ID, BUILTIN_DECISION_TAGS, isBuiltinDecisionProfile, type AgentInstanceConfig, type AgentProfileConfig } from '../config/config';
+import { BUILTIN_DECISION_INSTANCE_ID, isBuiltinDecisionProfile, type AgentInstanceConfig, type AgentProfileConfig } from '../config/config';
 import { deriveProfiles } from '../config/config';
 import { createLogger, silentLogger, type Logger } from '../logger';
 import type { CapabilityEntry } from '../protocol/types';
@@ -214,17 +214,10 @@ export class AgentPool {
 
   upsertProfile(profile: AgentProfileConfig): void {
     if (isBuiltinDecisionProfile(profile.id)) {
-      const existing = this.configs.get(profile.id);
       profile = {
-        ...(existing ?? profile),
+        ...profile,
         id: profile.id,
         instanceId: BUILTIN_DECISION_INSTANCE_ID,
-        baseUrl: profile.baseUrl,
-        tags: [...BUILTIN_DECISION_TAGS],
-        maxConcurrency: 1,
-        internal: true,
-        readOnly: true,
-        enabled: true,
       };
     }
     const current = this.configs.get(profile.id);

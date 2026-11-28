@@ -10,7 +10,7 @@ import type { SessionManager, SessionEvent } from '../session/sessionManager';
 import type { PeerManager } from '../connection/peerManager';
 import type { PeerConfigStore } from '../config/peerConfigStore';
 import type { ProfileConfigStore } from '../config/profileConfigStore';
-import { BUILTIN_DECISION_INSTANCE_ID, BUILTIN_DECISION_TAGS, isBuiltinDecisionProfile, type AgentProfileConfig } from '../config/config';
+import { BUILTIN_DECISION_INSTANCE_ID, isBuiltinDecisionProfile, type AgentProfileConfig } from '../config/config';
 import { fingerprintOfPublicKey } from '../connection/crypto';
 import type { Store } from '../store/dao';
 
@@ -356,9 +356,6 @@ export class AccessServer {
           if (typeof body.enabled !== 'boolean') {
             return this.json(res, 400, { error: 'enabled must be boolean' });
           }
-          if (isBuiltinDecisionProfile(profileId)) {
-            return this.json(res, 409, { error: `profile ${profileId} is built-in` });
-          }
           const current = this.options.pool.getProfile(profileId);
           if (!current) {
             return this.json(res, 404, { error: 'profile not found' });
@@ -527,17 +524,10 @@ export class AccessServer {
     if (!isBuiltinDecisionProfile(profile.id)) {
       return profile;
     }
-    const current = this.options.pool.getProfile(profile.id);
     return {
-      ...(current ?? profile),
+      ...profile,
       id: profile.id,
       instanceId: BUILTIN_DECISION_INSTANCE_ID,
-      baseUrl: profile.baseUrl,
-      tags: [...BUILTIN_DECISION_TAGS],
-      maxConcurrency: 1,
-      internal: true,
-      readOnly: true,
-      enabled: true,
     };
   }
 

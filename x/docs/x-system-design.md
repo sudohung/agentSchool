@@ -244,7 +244,7 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 - **AgentProfile** 是调度单元；**instanceId** 对应一个真实 opencode 进程/地址。
 - 多个 profile 可以共享同一个 instanceId 和 runtime/client。
 - profile 字段：id、instanceId、baseUrl、token、model、agent、tags、maxConcurrency、enabled、internal、readOnly。
-- 内置决策 Agent 固定为 `x-router`：id/instanceId 固定为 `x-router`，tags 固定为 `internal/router`，maxConcurrency=1、internal=true、readOnly=true；只允许修改 Base URL，且不可禁用/删除。
+- 内置决策 Agent 固定为 `x-router`：仅 id/instanceId 固定；tags、maxConcurrency、internal/readOnly、模型/认证、Base URL 和启停状态可编辑；不可删除。初始默认 tags=`internal/router`、maxConcurrency=1、internal/readOnly=true。
 - `internal=true` 的 profile 不广播、不参与普通路由；Base URL 必须由用户显式填写：首次启动前设置 `routing.peerSelection.decisionBaseUrl`（已有 `profiles.json` 的 `x-router.baseUrl` 亦可），之后由后台修改并写入 `profiles.json`；不回退到第一个 agent。
 - 动态管理通过 `/api/admin/agents` 写入 `config/profiles.json`，立即更新池并广播能力。
 

@@ -57,7 +57,7 @@ describe('built-in decision profile', () => {
     expect(() => loadConfig({ configDir: dir, requireIdentity: false })).toThrow(/decisionBaseUrl/);
   });
 
-  it('normalizes an existing profile while preserving its base URL', () => {
+  it('keeps only id/instance fixed and preserves editable settings', () => {
     const dir = configDir();
     writeFileSync(join(dir, 'profiles.json'), JSON.stringify({
       profiles: [{
@@ -76,11 +76,11 @@ describe('built-in decision profile', () => {
       id: 'x-router',
       instanceId: BUILTIN_DECISION_INSTANCE_ID,
       baseUrl: 'http://custom-router:4097',
-      tags: BUILTIN_DECISION_TAGS,
-      maxConcurrency: 1,
-      internal: true,
-      readOnly: true,
-      enabled: true,
+      tags: ['old'],
+      maxConcurrency: 9,
+      internal: false,
+      readOnly: false,
+      enabled: false,
     });
   });
 
