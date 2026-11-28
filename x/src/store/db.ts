@@ -83,6 +83,16 @@ CREATE TABLE IF NOT EXISTS peer_inbox (
   PRIMARY KEY (peer_id, kind, key)
 );
 
+CREATE TABLE IF NOT EXISTS peer_descriptors (
+  peer_id TEXT PRIMARY KEY,
+  version TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  descriptor TEXT NOT NULL,
+  status TEXT NOT NULL,
+  received_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS peer_ack_watermark (
   peer_id TEXT NOT NULL,
   session_id TEXT NOT NULL,

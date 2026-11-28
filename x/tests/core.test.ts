@@ -1,4 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { startFakeOpencode } from './helpers/fakeOpencode';
 import { waitFor } from './helpers/testNode';
 import { generateIdentity } from '../src/connection/crypto';
@@ -69,4 +72,39 @@ describe('X Core embedding', () => {
     const messages = node.sessions.getMessages(session.id);
     expect(messages.at(-1)).toMatchObject({ role: 'assistant', content: 'Hello core' });
   }, 20000);
+
+  it('loads the node xagent.md descriptor at startup', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'x-manifest-core-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, 'xagent.md');
+    writeFileSync(
+      file,
+      '---\ntags: [java]\nxagent:\n  id: x-core-md\n  name: Core MD Node\n  summary: Java specialist\n  version: 4\n---\n# body\nsecret body\n',
+    );
+    const db = openDatabase(':memory:');
+    cleanups.push(() => closeDatabase(db));
+    const config: XConfig = {
+      nodeId: 'x-core-md',
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: '/tmp',
+      configDir: dir,
+      maxGlobalConcurrency: 2,
+      contextBudgetTokens: 32000,
+      heartbeatMs: 15000,
+      handshakeNonceTtlMs: 30000,
+      maxHop: 1,
+      maxDepth: 3,
+      agents: [],
+      profiles: [],
+      peers: [],
+      identity: generateIdentity(1024),
+      agentFile: file,
+    };
+    const node = createXNode(config, { store: new Store(db) });
+    cleanups.push(() => node.stop());
+    expect(node.manifest.descriptor.name).toBe('Core MD Node');
+    expect(node.manifest.descriptor.tags).toEqual(['java']);
+    expect(JSON.stringify(node.manifest.descriptor)).not.toContain('secret body');
+  });
 });

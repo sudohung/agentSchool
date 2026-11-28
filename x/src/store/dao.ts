@@ -704,6 +704,65 @@ function mapInteraction(row: Record<string, unknown>): PendingInteractionRecord 
   };
 }
 
+export interface PeerDescriptorRecord {
+  peerId: string;
+  version: string;
+  hash: string;
+  descriptor: string;
+  status: string;
+  receivedAt: number;
+  updatedAt: number;
+}
+
+export class PeerDescriptorStore {
+  constructor(private readonly db: Database) {}
+
+  upsert(input: {
+    peerId: string;
+    version: string;
+    hash: string;
+    descriptor: string;
+    status?: string;
+  }): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO peer_descriptors (peer_id, version, hash, descriptor, status, received_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(peer_id) DO UPDATE SET version=excluded.version, hash=excluded.hash,
+           descriptor=excluded.descriptor, status=excluded.status, updated_at=excluded.updated_at`,
+      )
+      .run(input.peerId, input.version, input.hash, input.descriptor, input.status ?? 'ready', now, now);
+  }
+
+  get(peerId: string): PeerDescriptorRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM peer_descriptors WHERE peer_id=?').get(peerId) as Record<string, unknown> | undefined;
+    return row ? mapPeerDescriptor(row) : undefined;
+  }
+
+  list(): PeerDescriptorRecord[] {
+    return (this.db.prepare('SELECT * FROM peer_descriptors ORDER BY peer_id').all() as Record<string, unknown>[]).map(
+      mapPeerDescriptor,
+    );
+  }
+
+  remove(peerId: string): void {
+    this.db.prepare('DELETE FROM peer_descriptors WHERE peer_id=?').run(peerId);
+  }
+}
+
+function mapPeerDescriptor(row: Record<string, unknown>): PeerDescriptorRecord {
+  return {
+    peerId: String(row.peer_id),
+    version: String(row.version),
+    hash: String(row.hash),
+    descriptor: String(row.descriptor),
+    status: String(row.status),
+    receivedAt: Number(row.received_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
 export class PeerAckWatermarkStore {
   constructor(private readonly db: Database) {}
 
@@ -756,6 +815,7 @@ export class Store {
   readonly inbox: PeerInboxStore;
   readonly inboundSeq: PeerInboundSeqStore;
   readonly ackWatermark: PeerAckWatermarkStore;
+  readonly descriptors: PeerDescriptorStore;
   readonly interactions: PendingInteractionStore;
 
   constructor(readonly db: Database) {
@@ -769,6 +829,7 @@ export class Store {
     this.inbox = new PeerInboxStore(db);
     this.inboundSeq = new PeerInboundSeqStore(db);
     this.ackWatermark = new PeerAckWatermarkStore(db);
+    this.descriptors = new PeerDescriptorStore(db);
     this.interactions = new PendingInteractionStore(db);
   }
 }

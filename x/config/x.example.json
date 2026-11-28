@@ -39,5 +39,16 @@
     "compact": {
       "enabled": true
     }
+  },
+  "agentFile": "xagent.md",
+  "routing": {
+    "peerSelection": {
+      "provider": "agent-pool",
+      "decisionProfile": "x-router",
+      "minConfidence": 0.6,
+      "timeoutMs": 4000,
+      "maxCandidates": 8,
+      "allowTagFallback": true
+    }
   }
 }

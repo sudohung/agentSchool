@@ -261,10 +261,20 @@ export class AccessServer {
         });
       }
       if (method === 'GET' && url.pathname === '/api/peers') {
+        const descriptors = this.options.peers.getPeerIds().map((peerId) => {
+          const live = this.options.peers.getDescriptor(peerId);
+          const cached = this.options.store.descriptors.get(peerId);
+          return {
+            peerId,
+            ready: this.options.peers.isReady(peerId),
+            descriptor: live ?? (cached ? (JSON.parse(cached.descriptor) as unknown) : undefined),
+          };
+        });
         return this.json(res, 200, {
           active: this.options.peers.getActivePeerIds(),
           configured: this.options.peers.getPeerIds(),
           capabilities: this.options.registry.snapshot().filter((e) => e.source === 'peer'),
+          descriptors,
         });
       }
       if (url.pathname === '/api/admin/identity' && method === 'GET') {

@@ -15,6 +15,7 @@ export interface AgentInstanceConfig {
 
 export interface AgentProfileConfig {
   id: string;
+  internal?: boolean;
   instanceId: string;
   baseUrl: string;
   token?: string;
@@ -58,6 +59,36 @@ export interface Identity {
   publicKey: string;
   privateKey: string;
   fingerprint: string;
+}
+
+export interface PeerSelectionConfig {
+  provider: 'agent-pool' | 'none';
+  decisionProfile: string;
+  minConfidence: number;
+  timeoutMs: number;
+  maxCandidates: number;
+  allowTagFallback: boolean;
+}
+
+export interface RoutingConfig {
+  peerSelection: PeerSelectionConfig;
+}
+
+export const DEFAULT_ROUTING: RoutingConfig = {
+  peerSelection: {
+    provider: 'agent-pool',
+    decisionProfile: 'x-router',
+    minConfidence: 0.6,
+    timeoutMs: 4000,
+    maxCandidates: 8,
+    allowTagFallback: true,
+  },
+};
+
+export function resolveRouting(input?: { peerSelection?: Partial<PeerSelectionConfig> }): RoutingConfig {
+  return {
+    peerSelection: { ...DEFAULT_ROUTING.peerSelection, ...(input?.peerSelection ?? {}) },
+  };
 }
 
 export interface TransportConfig {
@@ -136,6 +167,8 @@ export interface XConfig {
   identity: Identity;
   maxDepth: number;
   transport?: TransportConfig;
+  agentFile?: string;
+  routing?: RoutingConfig;
 }
 
 const agentsFileSchema = z.object({
@@ -190,6 +223,7 @@ const profilesFileSchema = z.object({
       maxConcurrency: z.number().int().positive().default(1),
       prompt: z.string().optional(),
       readOnly: z.boolean().optional(),
+      internal: z.boolean().optional(),
       enabled: z.boolean().default(true),
     }),
   ),
@@ -255,6 +289,21 @@ const mainFileSchema = z.object({
   handshakeNonceTtlMs: z.number().int().positive().default(30000),
   maxHop: z.number().int().min(1).max(8).default(1),
   maxDepth: z.number().int().min(1).max(16).default(3),
+  agentFile: z.string().default('xagent.md'),
+  routing: z
+    .object({
+      peerSelection: z
+        .object({
+          provider: z.enum(['agent-pool', 'none']).default('agent-pool'),
+          decisionProfile: z.string().default('x-router'),
+          minConfidence: z.number().min(0).max(1).default(0.6),
+          timeoutMs: z.number().int().positive().default(4000),
+          maxCandidates: z.number().int().positive().default(8),
+          allowTagFallback: z.boolean().default(true),
+        })
+        .default({}),
+    })
+    .optional(),
   transport: transportSchema,
   llm: z
     .object({
@@ -304,6 +353,25 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
         enabled: profile.enabled ?? true,
       }))
     : derived;
+  const routing = resolveRouting(main.routing);
+  if (
+    routing.peerSelection.provider === 'agent-pool' &&
+    !profiles.some((profile) => profile.id === routing.peerSelection.decisionProfile) &&
+    agents.length > 0
+  ) {
+    const base = agents[0];
+    profiles.push({
+      id: routing.peerSelection.decisionProfile,
+      instanceId: base.id,
+      baseUrl: base.baseUrl,
+      token: base.token,
+      model: base.model,
+      tags: ['internal', 'router'],
+      maxConcurrency: 1,
+      internal: true,
+      enabled: true,
+    });
+  }
 
   const identityPath = join(configDir, 'keys', 'identity.json');
   let identity: Identity | undefined;
@@ -333,6 +401,8 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
     maxHop: main.maxHop,
     maxDepth: main.maxDepth,
     transport: resolveTransport(main.transport),
+    agentFile: resolve(configDir, main.agentFile),
+    routing,
     llm: main.llm,
     agents: agents.map((a) => ({ ...a, enabled: a.enabled ?? true })),
     profiles,

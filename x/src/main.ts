@@ -139,6 +139,17 @@ function cmdInit(args: string[]): void {
       handshakeNonceTtlMs: 30000,
       maxHop: 1,
       maxDepth: 3,
+      agentFile: 'xagent.md',
+      routing: {
+        peerSelection: {
+          provider: 'agent-pool',
+          decisionProfile: 'x-router',
+          minConfidence: 0.6,
+          timeoutMs: 4000,
+          maxCandidates: 8,
+          allowTagFallback: true,
+        },
+      },
     });
   }
   const agentsPath = join(dir, 'agents.json');
@@ -154,6 +165,13 @@ function cmdInit(args: string[]): void {
         },
       ],
     });
+  }
+  const agentFilePath = join(dir, 'xagent.md');
+  if (!existsSync(agentFilePath)) {
+    writeFileSync(
+      agentFilePath,
+      `---\ndescription: X node ${nodeId}\ntags: [general]\nxagent:\n  id: ${nodeId}\n  name: ${nodeId}\n  summary: X SuperAgent node ${nodeId}\n  version: 1\n  domains:\n    - id: general\n      description: General purpose local agent node\n  when_to_use:\n    - General tasks delegated to this X node\n  not_for: []\n  limits:\n    max_concurrent_sessions: 4\nshare: summary\n---\n\n# ${nodeId}\n`,
+    );
   }
   const peersPath = join(dir, 'peers.json');
   if (!existsSync(peersPath)) {

@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Identity, PeerConfig } from '../config/config';
 import { createLogger, type Logger } from '../logger';
 import { parseEnvelope } from '../protocol/envelope';
-import type { CapabilityEntry, Envelope, MessageType, PayloadByType } from '../protocol/types';
+import type { CapabilityEntry, Envelope, MessageType, PayloadByType, PeerDescriptorPayload } from '../protocol/types';
 import { PeerLink, type SendMeta, type SocketLike } from './peerLink';
 import type { NonceStore } from './nonceStore';
 
@@ -25,12 +25,25 @@ export interface PeerManagerOptions {
   kind?: string;
   features?: string[];
   perMessageDeflate?: boolean | Record<string, unknown>;
+  localDescriptor?: () => PeerDescriptorPayload;
+  onDescriptor?: (peerId: string, descriptor: PeerDescriptorPayload) => void;
+  onPeerReady?: (peerId: string) => void;
+  describeTimeoutMs?: number;
 }
 
 interface DialState {
   timer?: NodeJS.Timeout;
   attempts: number;
   stopped: boolean;
+}
+
+interface DescribeState {
+  ready: boolean;
+  described: boolean;
+  capabilitySent: boolean;
+  descriptor?: PeerDescriptorPayload;
+  attempts: number;
+  timer?: NodeJS.Timeout;
 }
 
 export interface PeerStatus {
@@ -49,6 +62,7 @@ export class PeerManager {
   private readonly peers = new Map<string, PeerConfig>();
   private readonly links = new Map<string, PeerLink>();
   private readonly dials = new Map<string, DialState>();
+  private readonly describeStates = new Map<string, DescribeState>();
   private readonly logger: Logger;
   private readonly options: PeerManagerOptions;
   private readonly manualStop = new Set<string>();
@@ -129,6 +143,29 @@ export class PeerManager {
 
   getPolicy(peerId: string): PeerConfig['policy'] {
     return this.peers.get(peerId)?.policy;
+  }
+
+  isReady(peerId: string): boolean {
+    return this.links.get(peerId)?.isActive === true && (this.describeStates.get(peerId)?.ready ?? false);
+  }
+
+  getDescriptor(peerId: string): PeerDescriptorPayload | undefined {
+    return this.describeStates.get(peerId)?.descriptor;
+  }
+
+  broadcastDescribe(): void {
+    const descriptor = this.options.localDescriptor?.();
+    if (!descriptor) return;
+    for (const link of this.links.values()) {
+      if (!link.isActive) continue;
+      if (link.supports('describe')) {
+        try {
+          link.send('peer.describe', descriptor);
+        } catch (error) {
+          this.logger.warn('failed to push peer descriptor', { peerId: link.peerId, error: (error as Error).message });
+        }
+      }
+    }
   }
 
   listPeers(): PeerStatus[] {
@@ -242,7 +279,7 @@ export class PeerManager {
   broadcastCapabilities(): void {
     const entries = this.options.localCapabilities();
     for (const link of this.links.values()) {
-      if (!link.isActive) {
+      if (!link.isActive || !(this.describeStates.get(link.peerId)?.capabilitySent ?? false)) {
         continue;
       }
       try {
@@ -422,6 +459,103 @@ export class PeerManager {
     this.scheduleDial(peer, delay);
   }
 
+  private sendDescriptor(link: PeerLink, state: DescribeState): void {
+    const descriptor = this.options.localDescriptor?.();
+    if (!descriptor) {
+      this.markReady(link, state);
+      return;
+    }
+    try {
+      link.send('peer.describe', descriptor);
+      state.attempts += 1;
+    } catch (error) {
+      this.logger.warn('failed to send peer descriptor', { peerId: link.peerId, error: (error as Error).message });
+    }
+    if (state.timer) clearTimeout(state.timer);
+    const timeout = this.options.describeTimeoutMs ?? 5000;
+    state.timer = setTimeout(() => {
+      if (state.described || !link.isActive) return;
+      if (state.attempts < 3) {
+        this.sendDescriptor(link, state);
+      } else {
+        this.logger.warn('peer describe timeout', { peerId: link.peerId });
+      }
+    }, timeout);
+    state.timer.unref?.();
+  }
+
+  private markReady(link: PeerLink, state: DescribeState): void {
+    if (state.ready) return;
+    state.ready = true;
+    if (state.timer) {
+      clearTimeout(state.timer);
+      state.timer = undefined;
+    }
+    if (!state.capabilitySent) {
+      try {
+        link.send('capability.update', { version: Date.now(), entries: this.options.localCapabilities() });
+        state.capabilitySent = true;
+      } catch (error) {
+        this.logger.warn('failed to send capabilities', { peerId: link.peerId, error: (error as Error).message });
+      }
+    }
+    this.options.onPeerReady?.(link.peerId);
+  }
+
+  private handleDescribeEnvelope(link: PeerLink, envelope: Envelope): boolean {
+    if (envelope.type === 'peer.describe') {
+      const descriptor = envelope.payload as PeerDescriptorPayload;
+      const state = this.describeStates.get(link.peerId);
+      if (!state) return true;
+      const error = validateDescriptor(descriptor);
+      if (error) {
+        this.logger.warn('invalid peer descriptor', { peerId: link.peerId, error });
+        try {
+          link.send('peer.describe.ack', { hash: '', accepted: false });
+        } catch {
+          // ignore
+        }
+        return true;
+      }
+      state.described = true;
+      state.descriptor = descriptor;
+      if (state.timer) {
+        clearTimeout(state.timer);
+        state.timer = undefined;
+      }
+      this.options.onDescriptor?.(link.peerId, descriptor);
+      try {
+        link.send('peer.describe.ack', { hash: descriptor.hash, accepted: true });
+      } catch {
+        // ignore
+      }
+      this.markReady(link, state);
+      return true;
+    }
+    if (envelope.type === 'peer.describe.request') {
+      const payload = envelope.payload as { knownHash?: string };
+      const local = this.options.localDescriptor?.();
+      if (local && payload.knownHash === local.hash) {
+        try {
+          link.send('peer.describe.ack', { hash: local.hash, accepted: true });
+        } catch {
+          // ignore
+        }
+      } else if (local) {
+        try {
+          link.send('peer.describe', local);
+        } catch {
+          // ignore
+        }
+      }
+      return true;
+    }
+    if (envelope.type === 'peer.describe.ack') {
+      return true;
+    }
+    return false;
+  }
+
   private attach(link: PeerLink, outbound: boolean): void {
     link.on('active', () => {
       const existing = this.links.get(link.peerId);
@@ -436,15 +570,20 @@ export class PeerManager {
         state.attempts = 0;
       }
       this.logger.info('peer connected', { peerId: link.peerId });
-      try {
-        link.send('capability.update', { version: Date.now(), entries: this.options.localCapabilities() });
-      } catch {
-        // ignore
-      }
+      const describe: DescribeState = { ready: false, described: false, capabilitySent: false, attempts: 0 };
+      this.describeStates.set(link.peerId, describe);
       this.options.onPeerActive?.(link.peerId, link);
+      if (link.supports('describe') && this.options.localDescriptor) {
+        this.sendDescriptor(link, describe);
+      } else {
+        this.markReady(link, describe);
+      }
     });
 
     link.on('message', (envelope: Envelope) => {
+      if (this.handleDescribeEnvelope(link, envelope)) {
+        return;
+      }
       Promise.resolve(this.options.onMessage(envelope, link)).catch((error) => {
         this.logger.error('message handler failed', {
           peerId: link.peerId,
@@ -459,6 +598,9 @@ export class PeerManager {
     });
 
     link.on('closed', () => {
+      const describe = this.describeStates.get(link.peerId);
+      if (describe?.timer) clearTimeout(describe.timer);
+      this.describeStates.delete(link.peerId);
       const current = this.links.get(link.peerId);
       if (current === link) {
         this.links.delete(link.peerId);
@@ -480,4 +622,16 @@ function isSecureRequest(request?: IncomingMessage): boolean {
   if ((request.socket as unknown as { encrypted?: boolean }).encrypted) return true;
   const forwarded = String(request.headers['x-forwarded-proto'] ?? '').split(',')[0].trim();
   return forwarded === 'https' || forwarded === 'wss';
+}
+
+function validateDescriptor(descriptor: PeerDescriptorPayload): string | undefined {
+  if (!descriptor || typeof descriptor !== 'object') return 'descriptor is not an object';
+  if (typeof descriptor.id !== 'string' || !descriptor.id) return 'missing id';
+  if (typeof descriptor.name !== 'string' || !descriptor.name) return 'missing name';
+  if (typeof descriptor.summary !== 'string') return 'missing summary';
+  if (!Array.isArray(descriptor.tags) || !descriptor.tags.every((tag) => typeof tag === 'string')) return 'invalid tags';
+  if (!Array.isArray(descriptor.domains)) return 'invalid domains';
+  if (typeof descriptor.version !== 'string' || typeof descriptor.hash !== 'string') return 'missing version/hash';
+  if (descriptor.share !== 'summary') return 'unsupported share level';
+  return undefined;
 }

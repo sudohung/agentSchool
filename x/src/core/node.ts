@@ -1,10 +1,12 @@
-import { resolveTransport, type XConfig } from '../config/config';
+import { resolveRouting, resolveTransport, type XConfig } from '../config/config';
 import { fingerprintOfPublicKey } from '../connection/crypto';
 import { NonceStore } from '../connection/nonceStore';
 import { PeerManager } from '../connection/peerManager';
 import { CapabilityRegistry } from '../decision/registry';
 import { Router } from '../decision/router';
-import type { LlmDecider } from '../decision/llm';
+import { PeerDirectory } from '../decision/peerDirectory';
+import { AgentPoolDecisionModule } from '../decision/agentPoolDecision';
+import { XAgentManifest } from '../superagent/manifest';
 import { OpenAiLlmDecider } from '../decision/llm';
 import { createLogger, type Logger } from '../logger';
 import { AgentPool, type AgentClient } from '../pool/pool';
@@ -20,7 +22,6 @@ export interface XNodeOptions {
   clientFactory?: (profile: XConfig['profiles'][number], logger: Logger) => AgentClient;
   features?: string[];
   kind?: string;
-  decider?: LlmDecider;
   persistence?: OutboxPersistence;
 }
 
@@ -33,6 +34,8 @@ export interface XNode {
   sessions: SessionManager;
   peers: PeerManager;
   persistence: OutboxPersistence;
+  manifest: XAgentManifest;
+  directory: PeerDirectory;
   logger: Logger;
   start(): void;
   stop(): Promise<void>;
@@ -51,6 +54,7 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
   let peerManager: PeerManager | undefined;
   const peers: PeerTransport = {
     isActive: (peerId) => peerManager?.isActive(peerId) ?? false,
+    isReady: (peerId) => peerManager?.isReady(peerId) ?? false,
     sendTo: (peerId, type, payload, meta) => {
       if (!peerManager) {
         throw new Error('peer manager not ready');
@@ -62,12 +66,37 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     getPolicy: (peerId) => peerManager?.getPolicy(peerId),
   };
 
+  const manifest = new XAgentManifest({
+    filePath: config.agentFile,
+    nodeId: config.nodeId,
+    profiles: config.profiles,
+    logger,
+  });
+  manifest.reload();
+  const directory = new PeerDirectory();
+  const routing = config.routing ?? resolveRouting();
+  const peerDecision =
+    routing.peerSelection.provider === 'agent-pool'
+      ? new AgentPoolDecisionModule({
+          pool,
+          profileId: routing.peerSelection.decisionProfile,
+          logger,
+        })
+      : undefined;
   const router = new Router({
     registry,
     logger,
     isPeerActive: (peerId) => peers.isActive(peerId),
+    isPeerReady: (peerId) => peers.isReady?.(peerId) ?? peers.isActive(peerId),
+    peerDirectory: directory,
+    peerDecision,
+    peerSelection: routing.peerSelection,
+    peerLoadOf: (peerId) =>
+      options.store.sessions
+        .list(1000)
+        .filter((session) => session.peerId === peerId && (session.status === 'running' || session.status === 'queued'))
+        .length,
     loadOf: (agentId) => pool.status().find((entry) => entry.id === agentId)?.active ?? 0,
-    decider: options.decider ?? (config.llm ? new OpenAiLlmDecider({ config: config.llm, logger }) : undefined),
   });
 
   const transport = config.transport ?? resolveTransport();
@@ -98,6 +127,21 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     perMessageDeflate: transport.compression.perMessageDeflate
       ? { threshold: transport.compression.threshold, zlibDeflateOptions: { level: transport.compression.level } }
       : false,
+    localDescriptor: () => manifest.descriptor,
+    onDescriptor: (peerId, descriptor) => {
+      directory.set(peerId, descriptor);
+      options.store.descriptors.upsert({
+        peerId,
+        version: descriptor.version,
+        hash: descriptor.hash,
+        descriptor: JSON.stringify(descriptor),
+        status: 'ready',
+      });
+    },
+    onPeerReady: (peerId) => {
+      sessions.onPeerActive(peerId);
+      logger.info('peer ready', { peerId });
+    },
     logger,
     localCapabilities: () => pool.localCapabilities(),
     onMessage: async (envelope, link) => {
@@ -135,12 +179,12 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
           lastSeen: Date.now(),
         });
       }
-      sessions.onPeerActive(peerId);
       logger.info('peer active', { peerId });
     },
     onPeerClosed: (peerId) => {
       options.store.peers.setStatus(peerId, 'closed');
       registry.removePeer(peerId);
+      directory.remove(peerId);
       sessions.onPeerClosed(peerId);
       logger.info('peer closed', { peerId });
     },
@@ -156,6 +200,8 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     sessions,
     peers: peerManager,
     persistence,
+    manifest,
+    directory,
     logger,
     start() {
       if (started) {
@@ -175,9 +221,14 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
       pool.start();
       sessions.start();
       peerManager?.start();
+      manifest.watch((result) => {
+        logger.info('xagent descriptor updated', { version: result.descriptor.version, hash: result.descriptor.hash });
+        peerManager?.broadcastDescribe();
+      });
     },
     async stop() {
       started = false;
+      manifest.stop();
       await peerManager?.stop();
       sessions.stop();
       await persistence.close();
@@ -187,7 +238,7 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
 }
 
 function buildFeatures(transport: ReturnType<typeof resolveTransport>): string[] {
-  const features = ['streaming', 'question', 'permission', 'close', 'ack', 'resume'];
+  const features = ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'describe'];
   if (transport.chunkBatch.enabled) features.push('batch');
   if (transport.compact.enabled) features.push('compact');
   if (transport.msgpack.enabled) features.push('msgpack');

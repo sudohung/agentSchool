@@ -122,6 +122,13 @@ describe('federation', () => {
       8000,
       'B capabilities on A',
     );
+    expect(nodeA.peers.isReady('x-b')).toBe(true);
+    expect(nodeB.peers.isReady('x-a')).toBe(true);
+    expect(nodeA.peers.getDescriptor('x-b')?.id).toBe('x-b');
+    expect(nodeB.peers.getDescriptor('x-a')?.id).toBe('x-a');
+    expect(nodeA.peers.getDescriptor('x-b')?.tags).toContain('remote-only');
+    expect(nodeB.peers.getDescriptor('x-a')?.tags).toContain('local-only');
+    expect(nodeA.store.descriptors.get('x-b')?.hash).toBeTruthy();
     expect(nodeA.peers.getProtocol('x-b')).toBe(2);
     expect(nodeB.peers.getProtocol('x-a')).toBe(2);
     expect(nodeA.peers.getEpoch('x-b')).toBeTruthy();

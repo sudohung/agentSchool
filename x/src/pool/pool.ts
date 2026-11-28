@@ -54,6 +54,7 @@ export interface Lease {
 export interface AcquireOptions {
   tags?: string[];
   profileId?: string;
+  includeInternal?: boolean;
   /** Compatibility alias for profileId. */
   instanceId?: string;
   sessionId?: string;
@@ -64,6 +65,7 @@ export interface PoolStatus {
   id: string;
   instanceId: string;
   tags: string[];
+  internal?: boolean;
   model?: string;
   healthy: boolean;
   active: number;
@@ -207,7 +209,11 @@ export class AgentPool {
 
   choose(options: AcquireOptions = {}): ProfileEntry | undefined {
     const candidates = [...this.profiles.values()].filter(
-      (entry) => entry.config.enabled && entry.runtime.healthy && entry.runtime.breaker.allow(),
+      (entry) =>
+        entry.config.enabled &&
+        (options.includeInternal === true || !entry.config.internal) &&
+        entry.runtime.healthy &&
+        entry.runtime.breaker.allow(),
     );
     const requested = options.profileId ?? options.instanceId;
     if (requested) {
@@ -280,7 +286,9 @@ export class AgentPool {
   }
 
   localCapabilities(): CapabilityEntry[] {
-    return [...this.profiles.values()].map((entry) => ({
+    return [...this.profiles.values()]
+      .filter((entry) => !entry.config.internal)
+      .map((entry) => ({
       agentId: entry.config.id,
       instanceId: entry.config.instanceId,
       tags: entry.config.tags,
@@ -291,9 +299,9 @@ export class AgentPool {
           ? 'healthy'
           : 'degraded'
         : 'down',
-      source: 'local',
-      version: entry.version,
-    }));
+        source: 'local',
+        version: entry.version,
+      }));
   }
 
   status(): PoolStatus[] {
@@ -301,6 +309,7 @@ export class AgentPool {
       id: entry.config.id,
       instanceId: entry.config.instanceId,
       tags: entry.config.tags,
+      internal: entry.config.internal ?? false,
       model: entry.config.model,
       healthy: entry.runtime.healthy,
       active: entry.semaphore.activeCount,

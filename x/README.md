@@ -117,6 +117,34 @@ npx tsx src/main.ts identity --private
 
 环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_AUTH_TOKEN`、`X_WEB_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
 
+### SuperAgent 自描述与远端路由
+
+`config/xagent.md` 是节点级自描述文件（默认只共享 summary，正文不外发）：
+
+```md
+---
+description: Java 后端与日志排查节点
+tags: [java, logs]
+xagent:
+  id: x-a
+  name: 华东研发节点
+  summary: 专注 Java 后端与日志排查
+  version: 1
+  domains:
+    - id: observability
+      description: 日志、指标、链路定位
+  when_to_use: ["Java 服务报错"]
+  not_for: ["前端视觉设计"]
+share: summary
+---
+```
+
+- 握手后先交换 `peer.describe`，未 ready 的 peer 不接受 session。
+- 远端精确 tag 唯一命中直接路由；多命中时由 `x-router` 决策 profile 选择；失败再最小负载。
+- `x-router` 是 internal/readOnly profile，不广播、不参与普通路由，默认由 `loadConfig` 自动补一个（也可在 `profiles.json` 显式配置）。
+- 无描述文件时用 nodeId + profiles tags 生成降级摘要。
+- 默认由 `loadConfig` 自动补一个 `x-router` internal profile；也可在 `profiles.json` 显式配置。
+
 ### 传输性能配置
 
 v0.3 默认启用传输优化，可按部署调整：

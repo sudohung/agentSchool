@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { CapabilityRegistry } from '../src/decision/registry';
 import { Router } from '../src/decision/router';
-import type { CapabilityEntry } from '../src/protocol/types';
-import type { LlmDecider } from '../src/decision/llm';
+import { PeerDirectory } from '../src/decision/peerDirectory';
+import type { PeerDecision, PeerDecisionInput, PeerDecisionModule } from '../src/decision/peerDecision';
+import type { CapabilityEntry, PeerDescriptorPayload } from '../src/protocol/types';
+import { DEFAULT_ROUTING } from '../src/config/config';
 
 const localEntries: CapabilityEntry[] = [
   { agentId: 'oc-1', instanceId: 'oc-1', tags: ['java', 'backend'], maxConcurrency: 2, status: 'healthy', source: 'local', version: 1 },
@@ -10,19 +12,62 @@ const localEntries: CapabilityEntry[] = [
 ];
 
 const remoteEntries: CapabilityEntry[] = [
-  { agentId: 'oc-9', instanceId: 'oc-9', tags: ['gpu', 'java'], maxConcurrency: 1, status: 'healthy', source: 'peer', peerId: 'x-b', version: 1 },
+  { agentId: 'oc-b', instanceId: 'oc-b', tags: ['gpu', 'cuda'], maxConcurrency: 1, status: 'healthy', source: 'peer', peerId: 'x-b', version: 1 },
+  { agentId: 'oc-c', instanceId: 'oc-c', tags: ['gpu'], maxConcurrency: 2, status: 'healthy', source: 'peer', peerId: 'x-c', version: 1 },
 ];
 
-function setup(decider?: LlmDecider, peerActive = true) {
+function descriptor(id: string, tags: string[], summary: string): PeerDescriptorPayload {
+  return {
+    id,
+    name: id,
+    summary,
+    tags,
+    domains: [{ id: tags[0] ?? 'general', description: summary }],
+    whenToUse: tags,
+    notFor: [],
+    version: '1',
+    hash: `hash-${id}`,
+    share: 'summary',
+  };
+}
+
+class FakeDecision implements PeerDecisionModule {
+  readonly calls: PeerDecisionInput[] = [];
+  constructor(private readonly result: PeerDecision | null) {}
+  async select(input: PeerDecisionInput): Promise<PeerDecision | null> {
+    this.calls.push(input);
+    return this.result;
+  }
+}
+
+function setup(options: {
+  decision?: PeerDecisionModule;
+  peerActive?: boolean;
+  peerReady?: boolean;
+  allowTagFallback?: boolean;
+  minConfidence?: number;
+} = {}) {
   const registry = new CapabilityRegistry({ local: () => localEntries });
-  registry.setPeer('x-b', remoteEntries);
+  registry.setPeer('x-b', [remoteEntries[0]]);
+  registry.setPeer('x-c', [remoteEntries[1]]);
+  const directory = new PeerDirectory();
+  directory.set('x-b', descriptor('x-b', ['gpu', 'cuda'], 'GPU and CUDA specialist'));
+  directory.set('x-c', descriptor('x-c', ['gpu', 'ml'], 'GPU and ML specialist'));
   const router = new Router({
     registry,
-    isPeerActive: () => peerActive,
+    peerDirectory: directory,
+    peerDecision: options.decision,
+    peerSelection: {
+      ...DEFAULT_ROUTING.peerSelection,
+      allowTagFallback: options.allowTagFallback ?? true,
+      minConfidence: options.minConfidence ?? 0.6,
+    },
+    isPeerActive: () => options.peerActive ?? true,
+    isPeerReady: () => options.peerReady ?? true,
     loadOf: () => 0,
-    decider,
+    peerLoadOf: (peerId) => (peerId === 'x-c' ? 3 : 1),
   });
-  return { registry, router };
+  return { registry, directory, router };
 }
 
 describe('router', () => {
@@ -33,11 +78,17 @@ describe('router', () => {
     expect(decision.agentId).toBe('oc-2');
   });
 
-  it('routes explicitly to a peer', async () => {
+  it('routes explicitly to a ready peer', async () => {
     const { router } = setup();
     const decision = await router.route({ text: 'x', traceId: 't', target: 'peer:x-b' });
     expect(decision.kind).toBe('peer');
     expect(decision.peerId).toBe('x-b');
+  });
+
+  it('does not execute an explicit peer before describe ready', async () => {
+    const { router } = setup({ peerReady: false });
+    const decision = await router.route({ text: 'x', traceId: 't', target: 'peer:x-b' });
+    expect(decision.kind).toBe('user');
   });
 
   it('matches exact local tags before remote tags', async () => {
@@ -47,40 +98,59 @@ describe('router', () => {
     expect(decision.agentId).toBe('oc-1');
   });
 
-  it('falls back to remote tag match when local has none', async () => {
-    const { router } = setup();
-    const decision = await router.route({ text: 'x', traceId: 't', tags: ['gpu'] });
+  it('routes to a unique remote tag match without LLM', async () => {
+    const decisionModule = new FakeDecision(null);
+    const { router } = setup({ decision: decisionModule });
+    const decision = await router.route({ text: 'x', traceId: 't', tags: ['cuda'] });
+    expect(decision.kind).toBe('peer');
+    expect(decision.peerId).toBe('x-b');
+    expect(decisionModule.calls).toHaveLength(0);
+  });
+
+  it('uses the peer decision module when multiple remote peers match tags', async () => {
+    const decisionModule = new FakeDecision({ peerId: 'x-c', confidence: 0.9, reason: 'ML domain' });
+    const { router } = setup({ decision: decisionModule });
+    const decision = await router.route({ text: 'train a model', traceId: 't', tags: ['gpu'] });
+    expect(decision.kind).toBe('peer');
+    expect(decision.peerId).toBe('x-c');
+    expect(decision.decisionSource).toBe('llm');
+    expect(decisionModule.calls[0].candidates.map((candidate) => candidate.peerId).sort()).toEqual(['x-b', 'x-c']);
+    expect(decisionModule.calls[0].candidates.some((candidate) => candidate.name === 'oc-1')).toBe(false);
+  });
+
+  it('uses semantic peer selection when tags do not match exactly', async () => {
+    const decisionModule = new FakeDecision({ peerId: 'x-b', confidence: 0.75, reason: 'GPU task' });
+    const { router } = setup({ decision: decisionModule });
+    const decision = await router.route({ text: 'run cuda kernel', traceId: 't', tags: ['ml'] });
     expect(decision.kind).toBe('peer');
     expect(decision.peerId).toBe('x-b');
   });
 
-  it('ignores remote entries when the peer is disconnected', async () => {
-    const { router } = setup(undefined, false);
+  it('falls back to least load when LLM confidence is low', async () => {
+    const decisionModule = new FakeDecision({ peerId: 'x-c', confidence: 0.2, reason: 'unsure' });
+    const { router } = setup({ decision: decisionModule, minConfidence: 0.6 });
+    const decision = await router.route({ text: 'x', traceId: 't', tags: ['gpu'] });
+    expect(decision.kind).toBe('peer');
+    expect(decision.peerId).toBe('x-b');
+    expect(decision.decisionSource).toBe('fallback');
+  });
+
+  it('ignores remote entries when the peer is not ready', async () => {
+    const { router } = setup({ peerReady: false });
     const decision = await router.route({ text: 'x', traceId: 't', tags: ['gpu'] });
     expect(decision.kind).toBe('user');
   });
 
-  it('uses the LLM decider only as a fallback', async () => {
-    const decider: LlmDecider = {
-      choose: async () => ({ agentId: 'oc-2', reason: 'frontend task' }),
-    };
-    const { router } = setup(decider);
-    const decision = await router.route({ text: 'build a page', traceId: 't' });
-    expect(decision.kind).toBe('local');
-    expect(decision.agentId).toBe('oc-2');
-    expect(decision.reason).toContain('llm');
-  });
-
-  it('asks the user when nothing matches', async () => {
+  it('asks the user when no descriptor/rules match', async () => {
     const { router } = setup();
     const decision = await router.route({ text: 'x', traceId: 't', tags: ['unmatched'] });
     expect(decision.kind).toBe('user');
     expect(decision.candidates.length).toBeGreaterThan(0);
   });
 
-  it('exposes the full candidate list for the web route card', async () => {
+  it('exposes candidates for the route card', async () => {
     const { router } = setup();
     const decision = await router.route({ text: 'x', traceId: 't' });
-    expect(decision.candidates.map((c) => c.agentId).sort()).toEqual(['oc-1', 'oc-2', 'oc-9']);
+    expect(decision.candidates.map((c) => c.agentId).sort()).toEqual(['oc-1', 'oc-2', 'oc-b', 'oc-c']);
   });
 });

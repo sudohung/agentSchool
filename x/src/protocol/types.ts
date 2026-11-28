@@ -7,6 +7,9 @@ export const MESSAGE_TYPES = [
   'auth',
   'auth_ok',
   'capability.update',
+  'peer.describe',
+  'peer.describe.request',
+  'peer.describe.ack',
   'session.open',
   'session.accept',
   'session.reject',
@@ -93,6 +96,35 @@ export interface SealedPayload {
 export interface CapabilityUpdatePayload {
   version: number;
   entries: CapabilityEntry[];
+}
+
+export interface PeerDomainDescriptor {
+  id: string;
+  description: string;
+  examples?: string[];
+}
+
+export interface PeerDescriptorPayload {
+  version: string;
+  hash: string;
+  id: string;
+  name: string;
+  summary: string;
+  tags: string[];
+  domains: PeerDomainDescriptor[];
+  whenToUse: string[];
+  notFor: string[];
+  limits?: Record<string, unknown>;
+  share: 'summary';
+}
+
+export interface PeerDescribeRequestPayload {
+  knownHash?: string;
+}
+
+export interface PeerDescribeAckPayload {
+  hash: string;
+  accepted: boolean;
 }
 
 export interface SessionOpenPayload {
@@ -282,6 +314,9 @@ export interface PayloadByType {
   auth: SealedPayload;
   auth_ok: SealedPayload;
   'capability.update': CapabilityUpdatePayload;
+  'peer.describe': PeerDescriptorPayload;
+  'peer.describe.request': PeerDescribeRequestPayload;
+  'peer.describe.ack': PeerDescribeAckPayload;
   'session.open': SessionOpenPayload;
   'session.accept': SessionAcceptPayload;
   'session.reject': SessionRejectPayload;

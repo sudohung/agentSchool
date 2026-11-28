@@ -131,3 +131,26 @@ describe('agent profiles', () => {
     lease.release();
   });
 });
+
+describe('internal decision profile', () => {
+  it('is hidden from capabilities and normal routing', async () => {
+    const shared = new FakeClient();
+    const pool = new AgentPool({
+      profiles: [
+        { id: 'oc-1', instanceId: 'i-1', baseUrl: 'http://a', tags: ['java'], maxConcurrency: 1, enabled: true },
+        { id: 'x-router', instanceId: 'i-1', baseUrl: 'http://a', tags: ['internal'], maxConcurrency: 1, enabled: true, internal: true },
+      ],
+      globalConcurrency: 4,
+      logger: silentLogger,
+      clientFactory: () => shared,
+      healthIntervalMs: 60000,
+    });
+    expect(pool.localCapabilities().map((entry) => entry.agentId)).toEqual(['oc-1']);
+    expect(pool.choose({})?.config.id).toBe('oc-1');
+    await expect(pool.acquire({ profileId: 'x-router', timeoutMs: 50 })).rejects.toThrow(/no healthy agent/);
+    const lease = await pool.acquire({ profileId: 'x-router', includeInternal: true });
+    expect(lease.profileId).toBe('x-router');
+    lease.release();
+    expect(pool.status().find((entry) => entry.id === 'x-router')?.internal).toBe(true);
+  });
+});

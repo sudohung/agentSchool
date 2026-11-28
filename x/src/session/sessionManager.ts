@@ -35,6 +35,7 @@ export interface SessionEvent {
 
 export interface PeerTransport {
   isActive(peerId: string): boolean;
+  isReady?(peerId: string): boolean;
   sendTo<T extends MessageType>(peerId: string, type: T, payload: PayloadByType[T], meta?: SendMeta): void;
   getActivePeerIds(): string[];
   supports?(peerId: string, feature: string): boolean;
@@ -1189,8 +1190,8 @@ export class SessionManager {
       this.fail(sessionId, 'route selected peer without peerId');
       return;
     }
-    if (!this.options.peers.isActive(peerId)) {
-      this.fail(sessionId, `peer ${peerId} is not connected`);
+    if (!this.options.peers.isActive(peerId) || this.options.peers.isReady?.(peerId) === false) {
+      this.fail(sessionId, `peer ${peerId} is not ready`);
       return;
     }
     let remote = this.remoteOutbound.get(sessionId);
@@ -1379,6 +1380,15 @@ export class SessionManager {
   // ----- inbound execution (a peer asked this node) -----
 
   private async handleSessionOpen(envelope: Envelope, peerId: string): Promise<void> {
+    if (this.options.peers.isReady?.(peerId) === false) {
+      this.options.peers.sendTo(
+        peerId,
+        'session.reject',
+        { reason: 'PEER_NOT_READY: peer descriptor exchange is not complete' },
+        { corrId: (envelope.payload as { sessionId?: string }).sessionId },
+      );
+      return;
+    }
     const payload = envelope.payload as PayloadByType['session.open'];
     if (!this.allowedDepth(payload.origin ?? envelope.origin, payload.depth ?? envelope.depth ?? 0)) {
       this.options.peers.sendTo(

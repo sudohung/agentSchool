@@ -207,7 +207,7 @@ function showRoute(decision) {
   card.classList.remove('hidden');
   const target = decision.kind === 'peer' ? `peer:${decision.peerId}` : decision.agentId || '-';
   card.innerHTML = `
-    <div class="r-head">路由：${escapeHtml(decision.kind)} → ${escapeHtml(target)}</div>
+    <div class="r-head">路由：${escapeHtml(decision.kind)} → ${escapeHtml(target)}${decision.decisionSource ? ` · ${escapeHtml(decision.decisionSource)}` : ''}${typeof decision.confidence === 'number' ? ` · confidence ${decision.confidence.toFixed(2)}` : ''}</div>
     <div class="r-reason">${escapeHtml(decision.reason)}</div>
     <div class="r-candidates">候选：${(decision.candidates || []).map((c) => `${escapeHtml(c.agentId)}${c.peerId ? '@' + escapeHtml(c.peerId) : ''}`).join('，') || '无'}</div>`;
 }

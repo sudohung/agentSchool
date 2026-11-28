@@ -1,7 +1,10 @@
 import { silentLogger, type Logger } from '../logger';
 import type { CapabilityEntry } from '../protocol/types';
-import type { LlmDecider } from './llm';
+import type { PeerDecisionModule, PeerCandidate } from './peerDecision';
+import type { PeerDirectory } from './peerDirectory';
 import type { CapabilityRegistry } from './registry';
+import type { PeerSelectionConfig } from '../config/config';
+import { DEFAULT_ROUTING } from '../config/config';
 
 export type RouteKind = 'local' | 'peer' | 'user';
 
@@ -22,6 +25,8 @@ export interface RouteDecision {
   peerId?: string;
   candidates: RouteCandidate[];
   traceId: string;
+  confidence?: number;
+  decisionSource?: 'rule' | 'llm' | 'fallback';
 }
 
 export interface RouteInput {
@@ -34,16 +39,22 @@ export interface RouteInput {
 export interface RouterOptions {
   registry: CapabilityRegistry;
   loadOf?: (agentId: string, peerId?: string) => number;
+  peerLoadOf?: (peerId: string) => number;
   isPeerActive?: (peerId: string) => boolean;
-  decider?: LlmDecider;
+  isPeerReady?: (peerId: string) => boolean;
+  peerDirectory?: PeerDirectory;
+  peerDecision?: PeerDecisionModule;
+  peerSelection?: PeerSelectionConfig;
   logger?: Logger;
 }
 
 export class Router {
   private readonly log: Logger;
+  private readonly selection: PeerSelectionConfig;
 
   constructor(private readonly options: RouterOptions) {
     this.log = options.logger ?? silentLogger;
+    this.selection = options.peerSelection ?? DEFAULT_ROUTING.peerSelection;
   }
 
   async route(input: RouteInput): Promise<RouteDecision> {
@@ -51,67 +62,207 @@ export class Router {
     const candidates = entries.map((entry) => this.toCandidate(entry));
     const base = { candidates, traceId: input.traceId };
 
-    // 1. Explicit target wins.
     if (input.target) {
       const explicit = this.resolveTarget(input.target, entries);
-      if (explicit) {
+      if (explicit && this.executable(explicit)) {
         return {
           ...base,
           ...this.decisionFromEntry(explicit, `explicit target "${input.target}"`),
+          decisionSource: 'rule',
         };
       }
-      this.log.warn('explicit target not found, falling back', { target: input.target, traceId: input.traceId });
+      this.log.warn('explicit target not found or not ready, falling back', {
+        target: input.target,
+        traceId: input.traceId,
+      });
     }
 
-    // 2. Exact tag match locally.
-    const localMatch = this.pickByTags(entries.filter((e) => e.source === 'local'), input.tags);
+    const localMatch = this.pickByTags(entries.filter((entry) => entry.source === 'local'), input.tags);
     if (localMatch) {
-      return { ...base, ...this.decisionFromEntry(localMatch, `local agent matches tags [${(input.tags ?? []).join(', ')}]`) };
+      return {
+        ...base,
+        ...this.decisionFromEntry(localMatch, `local agent matches tags [${(input.tags ?? []).join(', ')}]`),
+        decisionSource: 'rule',
+      };
     }
 
-    // 3. Exact tag match on a connected peer (only when local has no match).
-    const remoteMatch = this.pickByTags(
-      entries.filter((e) => e.source === 'peer' && e.peerId && this.options.isPeerActive?.(e.peerId) !== false),
-      input.tags,
+    const remoteEntries = entries.filter(
+      (entry) => entry.source === 'peer' && entry.peerId && this.peerReady(entry.peerId),
     );
-    if (remoteMatch) {
-      return { ...base, ...this.decisionFromEntry(remoteMatch, `peer ${remoteMatch.peerId} matches tags [${(input.tags ?? []).join(', ')}]`) };
+    const remotePeers = groupByPeer(remoteEntries);
+
+    // 3. Exact tag match on remote peers.
+    if (input.tags && input.tags.length > 0) {
+      const exact = [...remotePeers.entries()].filter(([, group]) =>
+        group.some((entry) => input.tags!.every((tag) => entry.tags.includes(tag))),
+      );
+      const exactGroups = new Map(exact);
+      if (exact.length === 1) {
+        const entry = exact[0][1][0];
+        return {
+          ...base,
+          ...this.decisionFromEntry(entry, `peer ${entry.peerId} matches tags [${input.tags.join(', ')}]`),
+          decisionSource: 'rule',
+        };
+      }
+      if (exact.length > 1) {
+        const peerCandidates = this.buildCandidates(exact.map(([peerId]) => peerId), exactGroups);
+        const chosen = await this.decide(input, peerCandidates);
+        if (chosen) {
+          return { ...base, ...chosen };
+        }
+        const fallback = exact
+          .map(([peerId, group]) => ({ entry: group[0], load: this.peerLoad(peerId) }))
+          .sort((a, b) => a.load - b.load || a.entry.peerId!.localeCompare(b.entry.peerId!))[0].entry;
+        return {
+          ...base,
+          ...this.decisionFromEntry(fallback, `multiple peers matched tags; fallback to least loaded ${fallback.peerId}`),
+          decisionSource: 'fallback',
+        };
+      }
     }
 
-    // 4. LLM fallback over healthy candidates.
-    if (this.options.decider && candidates.length > 0) {
-      const choice = await this.options.decider.choose({ text: input.text, candidates: entries, traceId: input.traceId });
-      if (choice) {
-        const entry = entries.find((e) => e.agentId === choice.agentId);
-        if (entry) {
-          return { ...base, ...this.decisionFromEntry(entry, `llm: ${choice.reason}`) };
+    // 4. No exact tag match: semantic peer selection when descriptors exist.
+    const describedPeers = [...remotePeers.keys()].filter((peerId) => this.options.peerDirectory?.get(peerId));
+    if (describedPeers.length > 0) {
+      const peerCandidates = this.buildCandidates(describedPeers, remotePeers);
+      const chosen = await this.decide(input, peerCandidates);
+      if (chosen) {
+        return { ...base, ...chosen };
+      }
+      if (this.selection.allowTagFallback && input.tags && input.tags.length > 0) {
+        const fallbackEntry = this.bestTagOverlap(peerCandidates, remotePeers, input.tags);
+        if (fallbackEntry) {
+          return {
+            ...base,
+            ...this.decisionFromEntry(
+              fallbackEntry,
+              `llm unavailable; fallback to tag overlap on peer ${fallbackEntry.peerId}`,
+            ),
+            decisionSource: 'fallback',
+          };
         }
       }
     }
 
-    // 5. Nothing deterministic and no LLM answer: ask the user.
     return {
       ...base,
       kind: 'user',
       reason:
         candidates.length === 0
           ? 'no healthy agent available'
-          : 'no rule matched; please specify a target agent or add tags',
+          : describedPeers.length > 0
+            ? 'no peer decision available; please specify a target or tags'
+            : 'no rule matched; please specify a target agent or add tags',
+      decisionSource: 'fallback',
     };
+  }
+
+  private async decide(input: RouteInput, peerCandidates: PeerCandidate[]): Promise<RouteDecision | null> {
+    if (!this.options.peerDecision || peerCandidates.length === 0) {
+      return null;
+    }
+    const limited = peerCandidates.slice(0, this.selection.maxCandidates);
+    if (limited.length === 0) {
+      return null;
+    }
+    const decision = await this.options.peerDecision.select({
+      text: input.text,
+      tags: input.tags,
+      candidates: limited,
+      timeoutMs: this.selection.timeoutMs,
+    });
+    if (!decision) {
+      return null;
+    }
+    if (decision.confidence < this.selection.minConfidence) {
+      this.log.info('peer decision below confidence threshold', {
+        peerId: decision.peerId,
+        confidence: decision.confidence,
+      });
+      return null;
+    }
+    return {
+      kind: 'peer',
+      peerId: decision.peerId,
+      reason: `llm selected peer ${decision.peerId}: ${decision.reason}`,
+      candidates: this.options.registry
+        .snapshot()
+        .filter((entry) => entry.peerId === decision.peerId)
+        .map((entry) => this.toCandidate(entry)),
+      traceId: input.traceId,
+      confidence: decision.confidence,
+      decisionSource: 'llm',
+    };
+  }
+
+  private buildCandidates(peerIds: string[], groups: Map<string, CapabilityEntry[]>): PeerCandidate[] {
+    const out: PeerCandidate[] = [];
+    for (const peerId of peerIds) {
+      const entries = groups.get(peerId) ?? [];
+      if (entries.length === 0) continue;
+      const descriptor = this.options.peerDirectory?.get(peerId)?.descriptor;
+      if (!descriptor) continue;
+      const tags = unique([
+        ...descriptor.tags,
+        ...entries.flatMap((entry) => entry.tags),
+      ]);
+      out.push({
+        peerId,
+        name: descriptor.name,
+        summary: descriptor.summary,
+        tags,
+        domains: descriptor.domains,
+        whenToUse: descriptor.whenToUse,
+        notFor: descriptor.notFor,
+        health: entries.some((entry) => entry.status === 'healthy') ? 'healthy' : 'degraded',
+        activeSessions: this.options.peerLoadOf?.(peerId) ?? 0,
+        maxConcurrency: entries.reduce((sum, entry) => sum + entry.maxConcurrency, 0),
+        descriptor,
+      });
+    }
+    return out;
+  }
+
+  private bestTagOverlap(
+    candidates: PeerCandidate[],
+    groups: Map<string, CapabilityEntry[]>,
+    tags: string[],
+  ): CapabilityEntry | undefined {
+    let best: { peerId: string; score: number; load: number } | undefined;
+    for (const candidate of candidates) {
+      const score = tags.filter((tag) => candidate.tags.includes(tag)).length;
+      if (score === 0) continue;
+      const load = this.peerLoad(candidate.peerId);
+      if (!best || score > best.score || (score === best.score && load < best.load)) {
+        best = { peerId: candidate.peerId, score, load };
+      }
+    }
+    if (!best) return undefined;
+    return groups.get(best.peerId)?.[0];
   }
 
   private resolveTarget(target: string, entries: CapabilityEntry[]): CapabilityEntry | undefined {
     const [scope, id] = target.includes(':') ? target.split(':', 2) : [undefined, target];
     if (scope === 'local') {
-      return entries.find((e) => e.source === 'local' && e.agentId === id);
+      return entries.find((entry) => entry.source === 'local' && entry.agentId === id);
     }
     if (scope === 'peer') {
-      return entries.find((e) => e.source === 'peer' && e.peerId === id);
+      return entries.find((entry) => entry.source === 'peer' && entry.peerId === id);
     }
     return (
-      entries.find((e) => e.source === 'local' && e.agentId === target) ??
-      entries.find((e) => e.source === 'peer' && e.agentId === target)
+      entries.find((entry) => entry.source === 'local' && entry.agentId === target) ??
+      entries.find((entry) => entry.source === 'peer' && entry.agentId === target)
     );
+  }
+
+  private executable(entry: CapabilityEntry): boolean {
+    if (entry.source === 'local') return true;
+    return Boolean(entry.peerId && this.peerReady(entry.peerId));
+  }
+
+  private peerReady(peerId: string): boolean {
+    return this.options.isPeerReady?.(peerId) ?? this.options.isPeerActive?.(peerId) ?? false;
   }
 
   private pickByTags(entries: CapabilityEntry[], tags?: string[]): CapabilityEntry | undefined {
@@ -122,13 +273,17 @@ export class Router {
     if (matched.length === 0) {
       return undefined;
     }
-    return matched.sort(
-      (a, b) => this.loadFor(a) - this.loadFor(b) || a.agentId.localeCompare(b.agentId),
-    )[0];
+    return matched.sort((a, b) => this.loadFor(a) - this.loadFor(b) || a.agentId.localeCompare(b.agentId))[0];
   }
 
   private loadFor(entry: CapabilityEntry): number {
-    return this.options.loadOf?.(entry.agentId, entry.peerId) ?? 0;
+    return entry.source === 'peer' && entry.peerId
+      ? this.peerLoad(entry.peerId)
+      : this.options.loadOf?.(entry.agentId, entry.peerId) ?? 0;
+  }
+
+  private peerLoad(peerId: string): number {
+    return this.options.peerLoadOf?.(peerId) ?? this.options.loadOf?.('', peerId) ?? 0;
   }
 
   private toCandidate(entry: CapabilityEntry): RouteCandidate {
@@ -151,4 +306,19 @@ export class Router {
     }
     return { kind: 'peer', reason, agentId: entry.agentId, instanceId: entry.instanceId, peerId: entry.peerId };
   }
+}
+
+function groupByPeer(entries: CapabilityEntry[]): Map<string, CapabilityEntry[]> {
+  const out = new Map<string, CapabilityEntry[]>();
+  for (const entry of entries) {
+    if (!entry.peerId) continue;
+    const list = out.get(entry.peerId) ?? [];
+    list.push(entry);
+    out.set(entry.peerId, list);
+  }
+  return out;
+}
+
+function unique(values: string[]): string[] {
+  return [...new Set(values.filter(Boolean))];
 }

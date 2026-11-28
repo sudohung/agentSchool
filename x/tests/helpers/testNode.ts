@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { generateIdentity } from '../../src/connection/crypto';
 import { deriveProfiles, type AgentInstanceConfig, type Identity, type PeerConfig, type XConfig } from '../../src/config/config';
-import type { LlmDecider } from '../../src/decision/llm';
 import type { PeerManager } from '../../src/connection/peerManager';
 import type { AgentPool } from '../../src/pool/pool';
 import type { CapabilityRegistry } from '../../src/decision/registry';
@@ -21,7 +20,6 @@ export interface CreateNodeOptions {
   peers?: PeerConfig[];
   identity?: Identity;
   authToken?: string;
-  decider?: LlmDecider;
   port?: number;
   contextBudgetTokens?: number;
 }
@@ -69,7 +67,7 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     identity,
   };
 
-  const node = createXNode(config, { store, logger: silentLogger, decider: options.decider });
+  const node = createXNode(config, { store, logger: silentLogger });
   const peerConfigs = new PeerConfigStore(join(config.configDir, 'peers.json'));
   peerConfigs.save(config.peers);
   const access = new AccessServer({
