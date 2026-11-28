@@ -112,6 +112,7 @@ describe('federation', () => {
     await waitFor(() => nodeA.sessions.getPendingInteractions(session.id).length === 0, 5000, 'remote interaction resolved');
     const inbound = nodeB.sessions.listSessions('peer')[0];
     expect(inbound).toBeTruthy();
+    expect(nodeB.store.turns.listBySession(inbound.id).length).toBeGreaterThan(0);
     expect(await nodeB.sessions.deleteSession(inbound.id)).toBe(true);
     await waitFor(() => fakeB.aborted.length === 1, 5000, 'inbound execution aborted');
     expect(nodeB.sessions.getSession(inbound.id)).toBeUndefined();

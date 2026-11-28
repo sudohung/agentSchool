@@ -18,6 +18,7 @@ import { fingerprintOfPublicKey } from '../connection/crypto';
 import QRCode from 'qrcode';
 import { generateTotpSecret, totpUri, verifyTotp } from './totp';
 import type { Store } from '../store/dao';
+import { WebSessionAdapter } from './webSessionAdapter';
 
 export interface AccessServerOptions {
   config: XConfig;
@@ -68,6 +69,7 @@ export class AccessServer {
   private peerWsServer?: WebSocketServer;
   private readonly clients = new Map<WebSocket, WsClientMetrics>();
   private readonly adminSessions = new Map<string, number>();
+  private readonly webSessionAdapter: WebSessionAdapter;
   private readonly eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
   private lastCpuUsage = process.cpuUsage();
   private lastCpuAt = Date.now();
@@ -81,6 +83,7 @@ export class AccessServer {
 
   constructor(private readonly options: AccessServerOptions) {
     this.log = (options.logger ?? createLogger()).child({ component: 'access' });
+    this.webSessionAdapter = new WebSessionAdapter(options.sessions);
     this.eventLoopDelay.enable();
   }
 
@@ -223,83 +226,8 @@ export class AccessServer {
       metrics.lastMessageType = String(message.type ?? 'unknown');
       metrics.lastSeenAt = Date.now();
     }
-    switch (message.type) {
-      case 'ping':
-        this.send(ws, { type: 'pong' });
-        return;
-      case 'create_session': {
-        const session = this.options.sessions.createSession({
-          title: typeof message.title === 'string' ? message.title : undefined,
-          tags: Array.isArray(message.tags) ? (message.tags as string[]) : undefined,
-        });
-        this.send(ws, { type: 'session_created', session });
-        return;
-      }
-      case 'manual_reply': {
-        const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
-        const text = String(message.text ?? '');
-        if (!sessionId || !text) {
-          this.send(ws, { type: 'error', error: 'sessionId and text are required' });
-          return;
-        }
-        try {
-          await this.options.sessions.replyRemoteSession(sessionId, text);
-        } catch (error) {
-          this.send(ws, { type: 'error', sessionId, error: (error as Error).message });
-        }
-        return;
-      }
-      case 'message': {
-        const text = String(message.text ?? '');
-        if (!text) {
-          this.send(ws, { type: 'error', error: 'text is required' });
-          return;
-        }
-        let sessionId = typeof message.sessionId === 'string' ? message.sessionId : undefined;
-        if (!sessionId) {
-          sessionId = this.options.sessions.createSession({ title: text.slice(0, 40) }).id;
-          this.send(ws, { type: 'session_created', session: this.options.store.sessions.get(sessionId) });
-        }
-        await this.options.sessions.sendMessage(sessionId, text, {
-          target: typeof message.target === 'string' ? message.target : undefined,
-          tags: Array.isArray(message.tags) ? (message.tags as string[]) : undefined,
-        });
-        return;
-      }
-      case 'command': {
-        const command = String(message.command ?? '');
-        const sessionId = String(message.sessionId ?? '');
-        if (!sessionId) {
-          this.send(ws, { type: 'error', error: 'sessionId is required' });
-          return;
-        }
-        if (command === 'abort') {
-          await this.options.sessions.abortTurn(sessionId);
-          return;
-        }
-        this.send(ws, { type: 'error', sessionId, error: `unknown command ${command}` });
-        return;
-      }
-      case 'cancel':
-        await this.options.sessions.cancel(String(message.sessionId ?? ''));
-        return;
-      case 'approve':
-        await this.options.sessions.approve(
-          String(message.sessionId ?? ''),
-          String(message.permissionId ?? ''),
-          (message.response as 'once' | 'always' | 'reject') ?? 'reject',
-        );
-        return;
-      case 'answer':
-        await this.options.sessions.answerQuestion(
-          String(message.sessionId ?? ''),
-          String(message.questionId ?? ''),
-          String(message.text ?? ''),
-        );
-        return;
-      default:
-        this.send(ws, { type: 'error', error: `unknown client message type ${String(message.type)}` });
-    }
+    const result = await this.webSessionAdapter.handle(message);
+    for (const reply of result.replies) this.send(ws, reply);
   }
 
   private broadcast(event: SessionEvent): void {
@@ -445,7 +373,8 @@ export class AccessServer {
       }
       if (method === 'POST' && url.pathname === '/api/sessions') {
         const body = await this.readJson(req);
-        const session = this.options.sessions.createSession({
+        const result = await this.webSessionAdapter.execute({
+          type: 'session.create',
           title: typeof body.title === 'string' ? body.title : undefined,
           tags: Array.isArray(body.tags) ? (body.tags as string[]) : undefined,
           channel:
@@ -455,7 +384,7 @@ export class AccessServer {
           externalRef: typeof body.externalRef === 'string' ? body.externalRef : undefined,
           profileId: typeof body.profileId === 'string' ? body.profileId : undefined,
         });
-        return this.json(res, 201, { session });
+        return this.json(res, 201, { session: result.data });
       }
       if (method === 'GET' && url.pathname === '/api/capabilities') {
         return this.json(res, 200, {
@@ -688,8 +617,8 @@ export class AccessServer {
       }
       if (method === 'DELETE' && parts.length === 3 && parts[1] === 'sessions') {
         const sessionId = decodeURIComponent(parts[2]);
-        const deleted = await this.options.sessions.deleteSession(sessionId);
-        if (!deleted) return this.json(res, 404, { error: 'session not found' });
+        const result = await this.webSessionAdapter.execute({ type: 'session.delete', sessionId });
+        if (!result.data) return this.json(res, 404, { error: 'session not found' });
         return this.json(res, 200, { deleted: true, id: sessionId });
       }
       if (
@@ -702,21 +631,14 @@ export class AccessServer {
         const sessionId = decodeURIComponent(parts[2]);
         const interactionId = decodeURIComponent(parts[4]);
         const body = await this.readJson(req);
-        const kind = body.kind === 'question' ? 'question' : 'permission';
-        const response = (body.response as 'once' | 'always' | 'reject') ?? 'reject';
-        const text = typeof body.text === 'string' ? body.text : '';
-        const answers = body.answers && typeof body.answers === 'object'
-          ? (body.answers as Record<string, unknown>)
-          : undefined;
         try {
-          const interaction = await this.options.sessions.respondInteraction(
+          const result = await this.webSessionAdapter.execute({
+            type: 'interaction.respond',
             sessionId,
             interactionId,
-            kind === 'question'
-              ? { kind: 'question', text, answers }
-              : { kind: 'permission', response },
-          );
-          return this.json(res, 202, { interaction });
+            input: body,
+          });
+          return this.json(res, 202, { interaction: result.data });
         } catch (error) {
           const message = (error as Error).message;
           const status = message === 'INTERACTION_NOT_FOUND' ? 404 : message === 'INTERACTION_BUSY' ? 409 : 400;
@@ -745,35 +667,48 @@ export class AccessServer {
         }
         if (method === 'POST' && action === 'messages') {
           const body = await this.readJson(req);
-          const decision = await this.options.sessions.sendMessage(sessionId, String(body.text ?? ''), {
+          const result = await this.webSessionAdapter.execute({
+            type: 'session.send',
+            sessionId,
+            text: String(body.text ?? ''),
             target: typeof body.target === 'string' ? body.target : undefined,
             tags: Array.isArray(body.tags) ? (body.tags as string[]) : undefined,
             turnId: typeof body.turnId === 'string' ? body.turnId : undefined,
             promptId: typeof body.promptId === 'string' ? body.promptId : undefined,
           });
-          return this.json(res, 202, { decision });
+          return this.json(res, 202, { decision: result.data });
         }
         if (method === 'POST' && action === 'reply') {
           const body = await this.readJson(req);
-          const result = await this.options.sessions.replyRemoteSession(sessionId, String(body.text ?? ''));
-          return this.json(res, 202, result);
+          const result = await this.webSessionAdapter.execute({
+            type: 'session.reply',
+            sessionId,
+            text: String(body.text ?? ''),
+          });
+          return this.json(res, 202, result.data);
         }
         if (method === 'POST' && action === 'cancel') {
-          await this.options.sessions.cancel(sessionId);
+          await this.webSessionAdapter.execute({ type: 'session.cancel', sessionId });
           return this.json(res, 202, { ok: true });
         }
         if (method === 'POST' && action === 'approve') {
           const body = await this.readJson(req);
-          await this.options.sessions.approve(
+          await this.webSessionAdapter.execute({
+            type: 'interaction.approve',
             sessionId,
-            String(body.permissionId ?? ''),
-            (body.response as 'once' | 'always' | 'reject') ?? 'reject',
-          );
+            permissionId: String(body.permissionId ?? ''),
+            response: (body.response as 'once' | 'always' | 'reject') ?? 'reject',
+          });
           return this.json(res, 202, { ok: true });
         }
         if (method === 'POST' && action === 'answer') {
           const body = await this.readJson(req);
-          await this.options.sessions.answerQuestion(sessionId, String(body.questionId ?? ''), String(body.text ?? ''));
+          await this.webSessionAdapter.execute({
+            type: 'interaction.answer',
+            sessionId,
+            questionId: String(body.questionId ?? ''),
+            text: String(body.text ?? ''),
+          });
           return this.json(res, 202, { ok: true });
         }
       }

@@ -97,6 +97,7 @@ describe('store', () => {
     expect(store.inboundSeq.accept('x-a', session.id, 'turn-1', 1)).toBe(true);
     expect(store.inboundSeq.accept('x-a', session.id, 'turn-1', 1)).toBe(false);
     expect(store.inboundSeq.lastSeq('x-a', session.id, 'turn-1')).toBe(1);
+    expect(store.inboundSeq.accept('x-a', session.id, 'legacy', 0)).toBe(true);
 
     const interactionId = store.interactions.add({
       sessionId: session.id,
@@ -115,6 +116,12 @@ describe('store', () => {
     expect(store.interactions.listBySession(session.id)).toHaveLength(1);
     store.interactions.resolve(session.id, 'question', 'q1');
     expect(store.interactions.listBySession(session.id)).toHaveLength(0);
+
+    store.capabilities.replaceSource('peer', [
+      { agentId: 'oc-1', instanceId: 'i-1', tags: ['java'], maxConcurrency: 1, status: 'healthy', source: 'peer', peerId: 'x-a', version: 1 },
+      { agentId: 'oc-1', instanceId: 'i-1', tags: ['java'], maxConcurrency: 1, status: 'healthy', source: 'peer', peerId: 'x-a', version: 1 },
+    ], 'x-a');
+    expect(store.capabilities.list().filter((entry) => entry.peerId === 'x-a')).toHaveLength(1);
   });
 
   it('tracks pending events until delivered', () => {

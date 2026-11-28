@@ -13,6 +13,7 @@ export interface OpencodeSessionSnapshot {
   state: OpencodeSessionState;
   text?: string;
   error?: string;
+  reason?: 'idle' | 'current-turn-error' | 'legacy-completed' | 'missing' | 'unknown';
 }
 
 export class OpencodeHttpError extends Error {
@@ -476,25 +477,27 @@ function parseV2Snapshot(payload: unknown, startedAt: number): OpencodeSessionSn
   const recent = (message: Record<string, any>) => Number(message?.time?.created ?? 0) >= startedAt - 2000;
   const error = messages.find(
     (message) =>
-      (message.type === 'assistant' && message.finish === 'error') ||
-      (message.type === 'idle' && message.outcome === 'failed'),
+      recent(message) &&
+      ((message.type === 'assistant' && message.finish === 'error') ||
+        (message.type === 'idle' && message.outcome === 'failed')),
   );
   if (error) {
     return {
       state: 'error',
       error: stringOf(error?.error?.message ?? error?.error ?? error?.message) ?? 'opencode execution failed',
+      reason: 'current-turn-error',
     };
   }
-  const idle = messages.some((message) => message.type === 'idle' && recent(message));
-  const completed = messages.some(
-    (message) => message.type === 'assistant' && message.time?.completed && recent(message),
-  );
-  if (!idle && !completed) return { state: 'running' };
+  // A completed assistant step is not a completed turn in OpenCode v2. Only
+  // an explicit idle event is authoritative for whole-turn completion.
+  if (!messages.some((message) => message.type === 'idle' && recent(message))) {
+    return { state: 'running' };
+  }
   const assistants = messages
-    .filter((message) => message.type === 'assistant' && (message.time?.completed || recent(message)))
+    .filter((message) => message.type === 'assistant' && recent(message))
     .sort((a, b) => Number(a?.time?.created ?? 0) - Number(b?.time?.created ?? 0));
   const text = assistants.map((message) => textFromV2Message(message)).filter(Boolean).join('\n').trim();
-  return { state: 'idle', text };
+  return { state: 'idle', text, reason: 'idle' };
 }
 
 function parseV1Snapshot(payload: unknown, startedAt: number): OpencodeSessionSnapshot {
@@ -507,18 +510,23 @@ function parseV1Snapshot(payload: unknown, startedAt: number): OpencodeSessionSn
         : undefined;
   if (!list) return { state: 'unknown' };
   const messages = list as Record<string, any>[];
-  const error = messages.find((message) => message?.error);
-  if (error) {
-    return { state: 'error', error: stringOf(error.error?.message ?? error.error) ?? 'opencode execution failed' };
-  }
   const recent = (message: Record<string, any>) =>
     Number(message?.info?.time?.created ?? message?.time?.created ?? 0) >= startedAt - 2000;
+  const error = messages.find((message) => recent(message) && message?.error);
+  if (error) {
+    return {
+      state: 'error',
+      error: stringOf(error.error?.message ?? error.error) ?? 'opencode execution failed',
+      reason: 'current-turn-error',
+    };
+  }
   const assistants = messages
     .filter((message) => (message?.info?.role ?? message?.role) === 'assistant' && recent(message))
     .sort((a, b) => Number(a?.info?.time?.created ?? a?.time?.created ?? 0) - Number(b?.info?.time?.created ?? b?.time?.created ?? 0));
   const completed = assistants.some((message) => message?.info?.time?.completed || message?.time?.completed);
   const text = assistants.map((message) => textFromV1Message(message)).filter(Boolean).join('\n').trim();
-  if (completed) return { state: 'idle', text };
+  // v1 has no reliable idle event; retain the legacy message-completed signal.
+  if (completed) return { state: 'idle', text, reason: 'legacy-completed' };
   return assistants.length > 0 ? { state: 'running' } : { state: 'unknown' };
 }
 
@@ -588,8 +596,9 @@ function translateV2Event(raw: unknown): OpencodeEvent | undefined {
       };
     case 'session.idle':
     case 'session.execution.succeeded':
-    case 'session.execution.interrupted':
       return { type: 'session.idle', properties: { sessionID } };
+    case 'session.execution.interrupted':
+      return { type: 'session.interrupted', properties: { sessionID } };
     case 'session.execution.failed':
       return { type: 'session.error', properties: { sessionID, error: data.error } };
     case 'permission.asked':

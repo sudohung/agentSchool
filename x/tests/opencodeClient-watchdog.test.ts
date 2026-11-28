@@ -75,7 +75,50 @@ describe('opencode client stream resilience', () => {
     cleanups.push(() => close(server));
     const client = new OpencodeClient({ baseUrl: url, version: 'v2' });
     const snapshot = await client.getSessionSnapshot('s', now - 1000);
-    expect(snapshot).toEqual({ state: 'idle', text: 'finished text' });
+    expect(snapshot).toEqual({ state: 'idle', text: 'finished text', reason: 'idle' });
+  });
+
+  it('ignores historical errors and tool-step completion for the current turn', async () => {
+    const now = Date.now();
+    const { url, server } = await startServer((req, res) => {
+      if (req.url?.startsWith('/api/session/s/message')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          data: [
+            { type: 'assistant', time: { created: now - 10_000 }, finish: 'error', error: { message: 'old interrupted step' } },
+            { type: 'assistant', time: { created: now, completed: now }, content: [{ type: 'text', text: 'tool step' }] },
+          ],
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(() => close(server));
+    const client = new OpencodeClient({ baseUrl: url, version: 'v2' });
+    const snapshot = await client.getSessionSnapshot('s', now - 1000);
+    expect(snapshot).toEqual({ state: 'running' });
+  });
+
+  it('reports a current-turn error', async () => {
+    const now = Date.now();
+    const { url, server } = await startServer((req, res) => {
+      if (req.url?.startsWith('/api/session/s/message')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          data: [
+            { type: 'assistant', time: { created: now }, finish: 'error', error: { message: 'current error' } },
+          ],
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(() => close(server));
+    const client = new OpencodeClient({ baseUrl: url, version: 'v2' });
+    const snapshot = await client.getSessionSnapshot('s', now - 1000);
+    expect(snapshot).toEqual({ state: 'error', error: 'current error', reason: 'current-turn-error' });
   });
 
   it('does not cache a 400 version probe as v1', async () => {

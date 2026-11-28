@@ -426,5 +426,14 @@ describe('web socket commands', () => {
     await waitFor(() => fake.aborted.length > 0, 3000, 'abort request');
     await waitFor(() => node.sessions.getSession(session.id)?.status === 'cancelled', 3000, 'session cancelled');
     ws.close();
+
+    const second = await fetch(`${base}/api/sessions/${session.id}/messages`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer secret-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'continue after abort', tags: ['local-only'] }),
+    });
+    expect(second.status).toBe(202);
+    await fake.waitForPrompts(2);
+    expect(fake.prompts[1].sessionId).toBe(fake.prompts[0].sessionId);
   });
 });

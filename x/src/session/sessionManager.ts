@@ -13,6 +13,7 @@ import type { PeerPolicy, TransportConfig } from '../config/config';
 import { resolveTransport } from '../config/config';
 import { ChunkBatcher } from './chunkBatcher';
 import { InteractionManager, type InteractionView } from './interactionManager';
+import { TurnRuntime, type TurnScope } from './turnRuntime';
 import { InlinePersistence } from '../persistence/inline';
 import type { OutboxPersistence } from '../persistence/types';
 
@@ -67,12 +68,12 @@ export interface SessionManagerOptions {
 }
 
 interface ExecutionSink {
-  chunk(kind: 'text' | 'reasoning', text: string, partId?: string, turnId?: string): void;
-  tool(payload: { toolId?: string; name: string; state: 'running' | 'done' | 'error'; input?: unknown; output?: unknown }): void;
-  question(payload: { questionId: string; text: string; options?: string[] }): void;
-  permission(payload: { permissionId: string; title: string; type?: string }): void;
-  done(text: string): void;
-  error(message: string, outcome?: 'error' | 'cancelled'): void;
+  chunk(kind: 'text' | 'reasoning', text: string, partId?: string, turn?: TurnScope): void;
+  tool(payload: { toolId?: string; name: string; state: 'running' | 'done' | 'error'; input?: unknown; output?: unknown }, turn?: TurnScope): void;
+  question(payload: { questionId: string; text: string; options?: string[] }, turn?: TurnScope): void;
+  permission(payload: { permissionId: string; title: string; type?: string }, turn?: TurnScope): void;
+  done(text: string, turn?: TurnScope): void;
+  error(message: string, outcome?: 'error' | 'cancelled' | 'interrupted', turn?: TurnScope): void;
 }
 
 interface Execution {
@@ -87,18 +88,13 @@ interface Execution {
   client: AgentClient;
   lease: Lease;
   sink: ExecutionSink;
-  turnId?: string;
-  promptId?: string;
-  seq: number;
-  partTexts: Map<string, string>;
-  finalText: string;
+  turn?: TurnRuntime;
   pendingContext?: string;
-  startedAt: number;
   idleTtlMs: number;
   timer?: NodeJS.Timeout;
   idleTimer?: NodeJS.Timeout;
   finished: boolean;
-  lastCompletedTurnId?: string;
+  cancelRequested?: boolean;
   reconciling?: boolean;
 }
 
@@ -403,6 +399,7 @@ export class SessionManager {
     if (execution?.kind === 'inbound') {
       await this.abortInboundTurn(sessionId, execution);
     } else if (execution?.kind === 'local') {
+      execution.cancelRequested = true;
       try {
         await execution.client.abort(execution.ocSessionId);
       } catch (error) {
@@ -484,6 +481,7 @@ export class SessionManager {
     if (execution?.kind === 'inbound') {
       await this.cancelInbound(sessionId, execution, undefined, reason);
     } else if (execution?.kind === 'local') {
+      execution.cancelRequested = true;
       try {
         await execution.client.abort(execution.ocSessionId);
       } catch (error) {
@@ -496,7 +494,7 @@ export class SessionManager {
     if (remotePeer) {
       this.failPendingOutbox(sessionId, remotePeer);
       if (session.remoteSessionId && this.options.peers.isActive(remotePeer)) {
-        this.options.peers.sendTo(
+        this.trySendTo(
           remotePeer,
           'session.close',
           { sessionId, reason, openId: remote?.openId },
@@ -508,7 +506,7 @@ export class SessionManager {
     if (session.channel === 'peer' && session.peerId) {
       const upstream = session.externalRef?.split(':').slice(1).join(':') ?? session.remoteSessionId;
       if (upstream) {
-        this.options.peers.sendTo(
+        this.trySendTo(
           session.peerId,
           'session.closed',
           { sessionId: upstream, reason },
@@ -528,6 +526,25 @@ export class SessionManager {
     this.options.store.sessions.update(sessionId, { status: 'cancelled', queueState: 'idle', remoteSessionId: undefined });
     this.interactions.resolveSession(sessionId);
     this.emit({ type: 'status', sessionId, at: Date.now(), data: { status: 'cancelled' } });
+  }
+
+  private trySendTo<T extends MessageType>(
+    peerId: string,
+    type: T,
+    payload: PayloadByType[T],
+    meta?: SendMeta,
+  ): boolean {
+    try {
+      this.options.peers.sendTo(peerId, type, payload, meta);
+      return true;
+    } catch (error) {
+      this.log.warn('peer notification failed', {
+        peerId,
+        type,
+        error: (error as Error).message,
+      });
+      return false;
+    }
   }
 
   private failPendingOutbox(sessionId: string, peerId?: string): void {
@@ -1052,7 +1069,7 @@ export class SessionManager {
           this.remoteOutbound.delete(payload.sessionId);
           this.options.store.sessions.update(payload.sessionId, { status: 'cancelled', queueState: 'idle' });
         }
-        this.options.peers.sendTo(
+        this.trySendTo(
           peerId,
           'session.closed',
           { sessionId: payload.sessionId, reason: payload.reason ?? 'closed', openId: payload.openId },
@@ -1479,7 +1496,7 @@ export class SessionManager {
       queueState: 'running',
       status: 'running',
       turnId: item.turnId,
-      profileId: item.kind === 'local' ? item.decision?.agentId : undefined,
+      ...(item.kind === 'local' ? { profileId: item.decision?.agentId } : {}),
     });
     this.options.store.turns.update(item.turnId, { status: 'running' });
     this.emit({ type: 'status', sessionId, turnId: item.turnId, at: Date.now(), data: { status: 'running' } });
@@ -1637,9 +1654,15 @@ export class SessionManager {
       promptId: item.promptId,
     });
 
+    if (execution.cancelRequested || execution.finished) {
+      return;
+    }
     try {
       await lease.client.prompt(ocSessionId, item.text, { model: lease.model, agent: lease.agent });
     } catch (error) {
+      if (execution.cancelRequested || execution.finished) {
+        return;
+      }
       this.options.pool.recordFailure(lease.profileId);
       this.finishExecution(execution, error as Error);
     }
@@ -1693,8 +1716,10 @@ export class SessionManager {
         this.emit({ type: 'done', sessionId, turnId, seq: eventSeq, at: Date.now(), data: { text: finalText, promptId } });
         this.finishTurn(sessionId, 'done', { text: finalText, turnId });
       },
-      error: (message, outcome = 'error') => {
-        this.options.store.sessions.update(sessionId, { status: outcome === 'cancelled' ? 'cancelled' : 'error' });
+      error: (message, outcome: 'error' | 'cancelled' | 'interrupted' = 'error') => {
+        this.options.store.sessions.update(sessionId, {
+          status: outcome === 'cancelled' ? 'cancelled' : outcome === 'interrupted' ? 'interrupted' : 'error',
+        });
         this.emit({ type: 'error', sessionId, turnId, seq: next(), at: Date.now(), data: { message } });
         this.finishTurn(sessionId, outcome, { error: message, turnId });
       },
@@ -1921,10 +1946,11 @@ export class SessionManager {
     this.clearPendingPrompt(sessionId);
     const remote = this.remoteOutbound.get(sessionId);
     this.failPendingOutbox(sessionId, remote?.peerId);
-    this.options.store.sessions.update(sessionId, { status: 'error', remoteSessionId: undefined });
+    const outcome = code === 'INTERRUPTED' ? 'interrupted' : code === 'CANCELLED' ? 'cancelled' : 'error';
+    this.options.store.sessions.update(sessionId, { status: outcome, remoteSessionId: undefined });
     this.remoteOutbound.delete(sessionId);
     this.emit({ type: 'error', sessionId, turnId: remote?.turnId, at: Date.now(), data: { message, code } });
-    this.finishTurn(sessionId, 'error', { error: message, turnId: remote?.turnId });
+    this.finishTurn(sessionId, outcome, { error: message, turnId: remote?.turnId });
   }
 
   // ----- inbound execution (a peer asked this node) -----
@@ -2192,13 +2218,19 @@ export class SessionManager {
       clearTimeout(execution.idleTimer);
       execution.idleTimer = undefined;
     }
-    execution.turnId = item.turnId;
-    execution.promptId = item.promptId;
-    execution.lastCompletedTurnId = undefined;
-    execution.startedAt = Date.now();
-    execution.finalText = '';
-    execution.partTexts.clear();
-    execution.seq = 0;
+    if (!this.options.store.turns.get(item.turnId)) {
+      this.options.store.turns.create({
+        id: item.turnId,
+        sessionId,
+        promptId: item.promptId,
+        status: 'running',
+      });
+    }
+    execution.turn = new TurnRuntime({
+      turnId: item.turnId,
+      executionId: execution.executionId,
+      promptId: item.promptId,
+    });
     const session = this.options.store.sessions.get(sessionId);
     const promptText = execution.pendingContext ? `${execution.pendingContext}\n\n${item.text}` : item.text;
     execution.pendingContext = undefined;
@@ -2223,7 +2255,7 @@ export class SessionManager {
 
   private peerSink(peerId: string, upstreamSessionId: string): ExecutionSink {
     const key = `${peerId}~${upstreamSessionId}`;
-    const executionOf = () => this.executionsByXSession.get(key);
+    const scopeOf = (turn?: TurnScope) => turn ?? this.executionsByXSession.get(key)?.turn;
     const useBatch = this.transport.chunkBatch.enabled && (this.options.peers.supports?.(peerId, 'batch') ?? false);
     const sendReliable = <T extends MessageType>(
       type: T,
@@ -2249,9 +2281,12 @@ export class SessionManager {
         this.options.peers.sendTo(peerId, type, payload, { corrId: upstreamSessionId });
       }
     };
-    const nextSeq = () => {
-      const execution = executionOf();
-      return execution ? ++execution.seq : 0;
+    const event = (turn?: TurnScope) => {
+      const scope = scopeOf(turn);
+      return {
+        turnId: scope?.turnId ?? 'legacy',
+        seq: scope ? scope.nextSeq() : 0,
+      };
     };
     const flushBatch = () => {
       const batcher = this.batches.get(key);
@@ -2266,9 +2301,7 @@ export class SessionManager {
           maxBytes: this.transport.chunkBatch.maxBytes,
           maxQueueBytes: this.transport.chunkBatch.maxQueueBytes,
           onFlush: (segments, bytes) => {
-            const execution = executionOf();
-            const turnId = execution?.turnId ?? 'legacy';
-            const seq = nextSeq();
+            const { turnId, seq } = event(scopeOf());
             sendReliable('chunk.batch', { sessionId: upstreamSessionId, turnId, seq, segments, bytes }, turnId, seq);
           },
         })
@@ -2283,28 +2316,22 @@ export class SessionManager {
       }
     };
     return {
-      chunk: (kind, text, partId) => {
+      chunk: (kind, text, partId, turn) => {
         if (batcher) {
           batcher.append(kind, text, partId);
           return;
         }
-        const execution = executionOf();
-        const turnId = execution?.turnId ?? 'legacy';
-        const seq = nextSeq();
+        const { turnId, seq } = event(turn);
         sendReliable('chunk', { sessionId: upstreamSessionId, turnId, seq, kind, text, partId }, turnId, seq);
       },
-      tool: (payload) => {
+      tool: (payload, turn) => {
         flushBatch();
-        const execution = executionOf();
-        const turnId = execution?.turnId ?? 'legacy';
-        const seq = nextSeq();
+        const { turnId, seq } = event(turn);
         sendReliable('tool', { sessionId: upstreamSessionId, turnId, seq, ...payload }, turnId, seq);
       },
-      question: (payload) => {
+      question: (payload, turn) => {
         flushBatch();
-        const execution = executionOf();
-        const turnId = execution?.turnId ?? 'legacy';
-        const seq = nextSeq();
+        const { turnId, seq } = event(turn);
         sendReliable(
           'question',
           { sessionId: upstreamSessionId, turnId, seq, questionId: payload.questionId, text: payload.text, options: payload.options },
@@ -2312,11 +2339,9 @@ export class SessionManager {
           seq,
         );
       },
-      permission: (payload) => {
+      permission: (payload, turn) => {
         flushBatch();
-        const execution = executionOf();
-        const turnId = execution?.turnId ?? 'legacy';
-        const seq = nextSeq();
+        const { turnId, seq } = event(turn);
         sendReliable(
           'permission',
           { sessionId: upstreamSessionId, turnId, seq, permissionId: payload.permissionId, title: payload.title, type: payload.type },
@@ -2324,11 +2349,9 @@ export class SessionManager {
           seq,
         );
       },
-      done: (text) => {
+      done: (text, turn) => {
         flushBatch();
-        const execution = executionOf();
-        const turnId = execution?.turnId ?? 'legacy';
-        const seq = nextSeq();
+        const { turnId, seq } = event(turn);
         sendReliable('done', { sessionId: upstreamSessionId, turnId, seq, text, reason: 'completed' }, turnId, seq);
         this.options.store.messages.append({
           sessionId: key,
@@ -2339,20 +2362,25 @@ export class SessionManager {
         this.options.store.sessions.update(key, { status: 'done' });
         this.finishTurn(key, 'done', { text, turnId });
       },
-      error: (message, outcome = 'error') => {
+      error: (message, outcome: 'error' | 'cancelled' | 'interrupted' = 'error', turn) => {
         flushBatch();
-        const execution = executionOf();
-        const turnId = execution?.turnId ?? 'legacy';
-        const seq = nextSeq();
+        const { turnId, seq } = event(turn);
         sendReliable(
           'error',
-          { sessionId: upstreamSessionId, turnId, seq, message, code: outcome === 'cancelled' ? 'CANCELLED' : 'INTERNAL', retryable: false },
+          {
+            sessionId: upstreamSessionId,
+            turnId,
+            seq,
+            message,
+            code: outcome === 'cancelled' ? 'CANCELLED' : outcome === 'interrupted' ? 'INTERRUPTED' : 'INTERNAL',
+            retryable: false,
+          },
           turnId,
           seq,
         );
         finishBatcher();
         this.options.store.sessions.update(key, {
-          status: outcome === 'cancelled' ? 'cancelled' : 'error',
+          status: outcome === 'cancelled' ? 'cancelled' : outcome === 'interrupted' ? 'interrupted' : 'error',
         });
         this.finishTurn(key, outcome, { error: message, turnId });
       },
@@ -2396,13 +2424,16 @@ export class SessionManager {
     } catch (error) {
       this.log.warn('inbound abort failed', { error: (error as Error).message });
     }
-    execution.finalText = '';
-    execution.partTexts.clear();
+    const currentTurn = execution.turn;
+    if (currentTurn) {
+      currentTurn.markTerminal('cancelled', 'user');
+      currentTurn.finalText = '';
+      currentTurn.partTexts.clear();
+      currentTurn.touch();
+    }
     execution.pendingContext = undefined;
-    execution.seq = 0;
-    execution.startedAt = Date.now();
     const queue = this.queues.get(localId);
-    const turnId = queue?.current?.turnId ?? execution.turnId;
+    const turnId = queue?.current?.turnId ?? currentTurn?.turnId;
     if (queue) {
       queue.items = [];
       if (queue.current) this.finishTurn(localId, 'cancelled', { turnId: queue.current.turnId });
@@ -2425,7 +2456,7 @@ export class SessionManager {
     } catch {
       // ignore
     }
-    this.finishExecution(execution, new Error(reason), 'cancelled');
+    this.finishExecution(execution, new Error(reason), 'cancelled', false);
     this.options.store.sessions.update(localId, { status: 'cancelled', queueState: 'idle' });
     this.options.store.interactions.resolveAll(localId);
   }
@@ -2448,8 +2479,9 @@ export class SessionManager {
     promptId?: string;
     idleTtlMs?: number;
   }): Execution {
+    const executionId = randomUUID();
     const execution: Execution = {
-      executionId: randomUUID(),
+      executionId,
       kind: input.kind,
       xSessionId: input.xSessionId,
       peerId: input.peerId,
@@ -2460,12 +2492,13 @@ export class SessionManager {
       client: input.client,
       lease: input.lease,
       sink: input.sink,
-      turnId: input.turnId,
-      promptId: input.promptId,
-      seq: 0,
-      partTexts: new Map(),
-      finalText: '',
-      startedAt: Date.now(),
+      turn: input.turnId
+        ? new TurnRuntime({
+            turnId: input.turnId,
+            executionId,
+            promptId: input.promptId ?? input.turnId,
+          })
+        : undefined,
       idleTtlMs: input.idleTtlMs ?? this.sessionIdleTtlMs,
       finished: false,
     };
@@ -2493,12 +2526,16 @@ export class SessionManager {
     if (execution.finished || execution.reconciling) return;
     const client = execution.client;
     if (!client.getSessionSnapshot) return;
+    const turn = execution.turn;
+    if (!turn || turn.terminalAt) return;
+    if (Date.now() - turn.lastSseAt < 3000) return;
     execution.reconciling = true;
     try {
-      const state = await client.getSessionSnapshot(execution.ocSessionId, execution.startedAt);
+      const state = await client.getSessionSnapshot(execution.ocSessionId, turn.startedAt);
+      if (turn.terminalAt) return;
       if (state.state === 'idle') {
-        if (state.text && !execution.finalText) {
-          execution.finalText = state.text;
+        if (state.text && !turn.finalText) {
+          turn.finalText = state.text;
         }
         if (execution.kind === 'inbound') {
           this.completeInboundTurn(execution);
@@ -2531,6 +2568,9 @@ export class SessionManager {
     if (!execution) {
       return;
     }
+    const turn = execution.turn;
+    if (!turn || turn.terminalAt) return;
+    turn.touch();
     switch (event.type) {
       case 'message.part.updated': {
         const part = (props.part ?? {}) as {
@@ -2543,14 +2583,14 @@ export class SessionManager {
         const partId = part.id ?? 'default';
         if (part.type === 'text' || part.type === 'reasoning') {
           const full = part.text ?? '';
-          const previous = execution.partTexts.get(partId) ?? '';
+          const previous = turn.partTexts.get(partId) ?? '';
           const delta = full.startsWith(previous) ? full.slice(previous.length) : full;
           if (delta) {
-            execution.partTexts.set(partId, full);
+            turn.partTexts.set(partId, full);
             if (part.type === 'text') {
-              execution.finalText += delta;
+              turn.finalText += delta;
             }
-            execution.sink.chunk(part.type === 'text' ? 'text' : 'reasoning', delta, partId, execution.turnId);
+            execution.sink.chunk(part.type === 'text' ? 'text' : 'reasoning', delta, partId, turn);
           }
         } else if (part.type === 'tool') {
           const status = part.state?.status;
@@ -2560,7 +2600,7 @@ export class SessionManager {
             state: status === 'completed' || status === 'done' ? 'done' : status === 'error' ? 'error' : 'running',
             input: part.state?.input,
             output: part.state?.output,
-          });
+          }, turn);
         }
         return;
       }
@@ -2569,7 +2609,7 @@ export class SessionManager {
           permissionId: String(props.id ?? props.permissionID ?? ''),
           title: String(props.title ?? props.permission ?? 'permission requested'),
           type: props.type ? String(props.type) : undefined,
-        });
+        }, turn);
         return;
       }
       case 'question.asked': {
@@ -2577,7 +2617,7 @@ export class SessionManager {
           questionId: String(props.id ?? props.questionID ?? ''),
           text: String(props.text ?? props.question ?? ''),
           options: Array.isArray(props.options) ? (props.options as string[]) : undefined,
-        });
+        }, turn);
         return;
       }
       case 'session.error': {
@@ -2593,6 +2633,10 @@ export class SessionManager {
         }
         return;
       }
+      case 'session.interrupted': {
+        this.finishExecution(execution, new Error('opencode execution interrupted'), 'interrupted');
+        return;
+      }
       default:
         return;
     }
@@ -2602,19 +2646,18 @@ export class SessionManager {
     if (execution.finished) {
       return;
     }
-    if (execution.lastCompletedTurnId && execution.lastCompletedTurnId === execution.turnId) {
+    const turn = execution.turn;
+    if (!turn || !turn.markTerminal('done', 'sse')) {
       return;
     }
-    execution.lastCompletedTurnId = execution.turnId;
     if (execution.timer) {
       clearTimeout(execution.timer);
     }
     if (execution.idleTimer) {
       clearTimeout(execution.idleTimer);
     }
-    execution.sink.done(execution.finalText);
-    execution.finalText = '';
-    execution.partTexts.clear();
+    execution.sink.done(turn.finalText, turn);
+    execution.turn = undefined;
     execution.idleTimer = setTimeout(() => {
       this.finishExecution(execution, new Error('session idle timeout'));
     }, execution.idleTtlMs);
@@ -2625,6 +2668,10 @@ export class SessionManager {
     if (execution.finished) {
       return;
     }
+    const turn = execution.turn;
+    if (!turn || !turn.markTerminal('done', 'sse')) {
+      return;
+    }
     execution.finished = true;
     if (execution.timer) {
       clearTimeout(execution.timer);
@@ -2632,16 +2679,23 @@ export class SessionManager {
     if (execution.idleTimer) {
       clearTimeout(execution.idleTimer);
     }
+    execution.sink.done(turn.finalText, turn);
     this.executions.delete(execution.ocSessionId);
     this.executionsByXSession.delete(execution.xSessionId);
     execution.lease.release();
-    execution.sink.done(execution.finalText);
   }
 
-  private finishExecution(execution: Execution, error: Error, outcome: 'error' | 'cancelled' = 'error'): void {
+  private finishExecution(
+    execution: Execution,
+    error: Error,
+    outcome: 'error' | 'cancelled' | 'interrupted' = 'error',
+    notify = true,
+  ): void {
     if (execution.finished) {
       return;
     }
+    const turn = execution.turn;
+    turn?.markTerminal(outcome === 'cancelled' ? 'cancelled' : outcome === 'interrupted' ? 'interrupted' : 'error', 'sse');
     execution.finished = true;
     if (execution.timer) {
       clearTimeout(execution.timer);
@@ -2657,10 +2711,10 @@ export class SessionManager {
       batcher.close();
       this.batches.delete(execution.xSessionId);
     }
+    if (notify) execution.sink.error(error.message, outcome, turn);
     this.executions.delete(execution.ocSessionId);
     this.executionsByXSession.delete(execution.xSessionId);
     execution.lease.release();
-    execution.sink.error(error.message, outcome);
   }
 
   private fail(sessionId: string, message: string): void {

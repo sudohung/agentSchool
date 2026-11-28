@@ -159,7 +159,7 @@ export class CapabilityStore {
         this.db.prepare('DELETE FROM capabilities WHERE source = ? AND peer_id = ?').run('peer', peerId ?? '');
       }
       const insert = this.db.prepare(
-        `INSERT INTO capabilities (source, peer_id, agent_id, instance_id, tags, model, max_concurrency, status, version)
+        `INSERT OR REPLACE INTO capabilities (source, peer_id, agent_id, instance_id, tags, model, max_concurrency, status, version)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const entry of entries) {
@@ -656,7 +656,9 @@ export class PeerInboundSeqStore {
       .prepare('SELECT last_seq FROM peer_inbound_seq WHERE peer_id=? AND session_id=? AND turn_id=?')
       .get(peerId, sessionId, turnId) as { last_seq: number } | undefined;
     const last = row ? Number(row.last_seq) : 0;
-    if (seq <= last) {
+    // seq=0 is the legacy/unsequenced form. It cannot participate in
+    // monotonic deduplication; envelope-level idempotency still applies.
+    if (seq > 0 && seq <= last) {
       return false;
     }
     this.db
