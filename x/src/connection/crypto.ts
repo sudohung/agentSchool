@@ -5,6 +5,7 @@ import {
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
+  hkdfSync,
   privateDecrypt,
   publicEncrypt,
   randomBytes,
@@ -34,6 +35,62 @@ export function generateIdentity(modulusLength = 2048): Identity {
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   });
   return { publicKey, privateKey, fingerprint: fingerprintOfPublicKey(publicKey) };
+}
+
+export interface PskSealedBox {
+  v: 1;
+  keyId?: string;
+  iv: string;
+  data: string;
+  tag: string;
+}
+
+function derivePskKey(secret: string, nonce: string, role: 'initiator' | 'responder', keyId?: string): Buffer {
+  const info = Buffer.from(`x-peer-psk-v1|${role}|${keyId ?? 'default'}`);
+  return Buffer.from(hkdfSync('sha256', Buffer.from(secret, 'utf8'), Buffer.from(nonce, 'utf8'), info, 32));
+}
+
+/** Encrypt the RSA-sealed handshake payload with a pre-shared key. */
+export function sealPsk(
+  secret: string,
+  plaintext: string,
+  nonce: string,
+  role: 'initiator' | 'responder',
+  keyId?: string,
+): PskSealedBox {
+  const key = derivePskKey(secret, nonce, role, keyId);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(`x-peer-psk-v1|${role}|${keyId ?? 'default'}|${nonce}`));
+  const data = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  return {
+    v: 1,
+    keyId,
+    iv: iv.toString('base64'),
+    data: data.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+  };
+}
+
+export function openPsk(
+  secret: string,
+  box: PskSealedBox,
+  nonce: string,
+  role: 'initiator' | 'responder',
+  keyId?: string,
+): string {
+  if (!box || box.v !== 1 || !box.iv || !box.data || !box.tag) {
+    throw new CryptoError('invalid PSK sealed payload');
+  }
+  const key = derivePskKey(secret, nonce, role, keyId ?? box.keyId);
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(box.iv, 'base64'));
+    decipher.setAAD(Buffer.from(`x-peer-psk-v1|${role}|${keyId ?? 'default'}|${nonce}`));
+    decipher.setAuthTag(Buffer.from(box.tag, 'base64'));
+    return Buffer.concat([decipher.update(Buffer.from(box.data, 'base64')), decipher.final()]).toString('utf8');
+  } catch {
+    throw new CryptoError('PSK authentication failed');
+  }
 }
 
 interface SealedBox {

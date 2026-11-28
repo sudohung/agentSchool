@@ -22,6 +22,8 @@ export interface CreateNodeOptions {
   identity?: Identity;
   authToken?: string;
   adminTotpSecret?: string;
+  peerPsk?: string;
+  peerPskId?: string;
   port?: number;
   contextBudgetTokens?: number;
 }
@@ -58,6 +60,8 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     adminPort: 0,
     authToken: options.authToken,
     adminTotpSecret: options.adminTotpSecret,
+    peerPsk: options.peerPsk,
+    peerPskId: options.peerPskId,
     dataDir: runtimeDir,
     configDir: runtimeDir,
     maxGlobalConcurrency: 4,

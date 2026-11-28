@@ -81,6 +81,7 @@ export interface HelloPayload {
   protocols?: number[];
   kind?: string;
   features?: string[];
+  pskId?: string;
 }
 
 export interface ChallengePayload {
@@ -89,10 +90,19 @@ export interface ChallengePayload {
   protocol?: number;
   kind?: string;
   features?: string[];
+  pskId?: string;
 }
 
 export interface SealedPayload {
   sealed: string;
+}
+
+export interface PskSealedPayload {
+  v: 1;
+  keyId?: string;
+  iv: string;
+  data: string;
+  tag: string;
 }
 
 export interface CapabilityUpdatePayload {
@@ -326,8 +336,8 @@ export interface HeartbeatPayload {
 export interface PayloadByType {
   hello: HelloPayload;
   challenge: ChallengePayload;
-  auth: SealedPayload;
-  auth_ok: SealedPayload;
+  auth: SealedPayload | PskSealedPayload;
+  auth_ok: SealedPayload | PskSealedPayload;
   'capability.update': CapabilityUpdatePayload;
   'peer.describe': PeerDescriptorPayload;
   'peer.describe.request': PeerDescribeRequestPayload;

@@ -61,3 +61,38 @@ describe('handshake', () => {
     expect(() => initiator.handleAuthOk({ sealed: forged })).toThrow(/nonce/i);
   });
 });
+
+describe('handshake with PSK', () => {
+  function pskSetup(initiatorPsk: string, responderPsk: string) {
+    const a = generateIdentity(1024);
+    const b = generateIdentity(1024);
+    const store = new NonceStore();
+    const initiator = new InitiatorHandshake(a, b.publicKey, { psk: initiatorPsk, pskId: 'test-psk' });
+    const responder = new ResponderHandshake(b, a.publicKey, store, { psk: responderPsk, pskId: 'test-psk' });
+    const challenge = responder.handleHello({ ...initiator.hello(), nodeId: 'x-a' }, 'x-a');
+    return { a, b, initiator, responder, challenge };
+  }
+
+  it('completes the PSK-wrapped mutual handshake', () => {
+    const { initiator, responder, challenge, b } = pskSetup('correct-secret', 'correct-secret');
+    const auth = initiator.handleChallenge(challenge);
+    expect('sealed' in auth).toBe(false);
+    const reply = responder.handleAuth(auth, 'x-a');
+    expect('sealed' in reply).toBe(false);
+    const result = initiator.handleAuthOk(reply);
+    expect(result.peerFingerprint).toBe(b.fingerprint);
+  });
+
+  it('rejects a wrong PSK', () => {
+    const { initiator, responder, challenge } = pskSetup('correct-secret', 'wrong-secret');
+    const auth = initiator.handleChallenge(challenge);
+    expect(() => responder.handleAuth(auth, 'x-a')).toThrow(/PSK/);
+  });
+
+  it('rejects a peer that omits the PSK id when PSK is required', () => {
+    const a = generateIdentity(1024);
+    const b = generateIdentity(1024);
+    const responder = new ResponderHandshake(b, a.publicKey, new NonceStore(), { psk: 'secret', pskId: 'p1' });
+    expect(() => responder.handleHello({ nodeId: 'x-a', protocol: 2 }, 'x-a')).toThrow(/PSK/);
+  });
+});

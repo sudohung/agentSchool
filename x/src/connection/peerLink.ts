@@ -6,6 +6,7 @@ import { Deduplicator, type DeduplicatorOptions } from '../protocol/dedupe';
 import { encodeEnvelope, parseEnvelope, isHandshakeType, ProtocolError } from '../protocol/envelope';
 import type {
   ChallengePayload,
+  PskSealedPayload,
   Envelope,
   HelloPayload,
   MessageType,
@@ -14,7 +15,7 @@ import type {
 } from '../protocol/types';
 import { PROTOCOL_VERSION } from '../protocol/types';
 import { decodeFrame, encodeAckFrame, encodeBatchFrame } from '../protocol/frames';
-import { InitiatorHandshake, ResponderHandshake, HandshakeError, assertSealedPayload } from './handshake';
+import { InitiatorHandshake, ResponderHandshake, HandshakeError } from './handshake';
 import type { NonceStore } from './nonceStore';
 import { LinkStateMachine, type LinkState } from './stateMachine';
 
@@ -40,6 +41,8 @@ export interface PeerLinkOptions {
   now?: () => number;
   kind?: string;
   features?: string[];
+  psk?: string;
+  pskId?: string;
 }
 
 export interface SendMeta {
@@ -71,6 +74,7 @@ export class PeerLink extends EventEmitter {
   private remoteKind: string | undefined;
   private readonly localFeatures: string[];
   private readonly localKind: string;
+  private readonly localPskId?: string;
 
   constructor(options: PeerLinkOptions) {
     super();
@@ -85,13 +89,20 @@ export class PeerLink extends EventEmitter {
     this.missLimit = options.missLimit ?? 3;
     this.localFeatures = options.features ?? ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'batch', 'compact', 'msgpack'];
     this.localKind = options.kind ?? 'x';
+    this.localPskId = options.psk ? options.pskId ?? 'default' : undefined;
     const onChange = (_from: LinkState, to: LinkState) => this.emit('state', to);
     this.fsm = new LinkStateMachine('CONNECTING', onChange);
 
     if (options.role === 'initiator') {
-      this.initiator = new InitiatorHandshake(options.identity, options.peerPublicKey);
+      this.initiator = new InitiatorHandshake(options.identity, options.peerPublicKey, {
+        psk: options.psk,
+        pskId: options.pskId,
+      });
     } else {
-      this.responder = new ResponderHandshake(options.identity, options.peerPublicKey, options.nonceStore);
+      this.responder = new ResponderHandshake(options.identity, options.peerPublicKey, options.nonceStore, {
+        psk: options.psk,
+        pskId: options.pskId,
+      });
     }
 
     this.socket.on('message', (data: unknown, isBinary?: unknown) =>
@@ -139,6 +150,7 @@ export class PeerLink extends EventEmitter {
         protocols: [1, PROTOCOL_VERSION],
         kind: this.localKind,
         features: this.localFeatures,
+        pskId: this.localPskId,
       });
       this.fsm.transition('CHALLENGE_SENT');
     }
@@ -370,10 +382,10 @@ export class PeerLink extends EventEmitter {
         if (this.fsm.state !== 'CHALLENGE_SENT') {
           throw new ProtocolError('auth received in wrong state', 'UNEXPECTED_AUTH');
         }
-        const reply = this.responder.handleAuth(assertSealedPayload(envelope.payload), this.peerId);
+        const reply = this.responder.handleAuth(envelope.payload as SealedPayload | PskSealedPayload, this.peerId);
         this.linkEpoch = this.responder.linkId;
         this.fsm.transition('AUTH_PENDING');
-        this.sendHandshake('auth_ok', reply as SealedPayload);
+        this.sendHandshake('auth_ok', reply);
         this.markActive();
         return;
       }
@@ -384,7 +396,7 @@ export class PeerLink extends EventEmitter {
         if (this.fsm.state !== 'AUTH_PENDING') {
           throw new ProtocolError('auth_ok received in wrong state', 'UNEXPECTED_AUTH_OK');
         }
-        this.initiator.handleAuthOk(assertSealedPayload(envelope.payload));
+        this.initiator.handleAuthOk(envelope.payload as SealedPayload | PskSealedPayload);
         this.linkEpoch = this.initiator.linkId;
         this.markActive();
         return;

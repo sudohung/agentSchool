@@ -124,6 +124,8 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     heartbeatMs: config.heartbeatMs,
     kind: options.kind ?? 'x',
     features,
+    psk: config.peerPsk,
+    pskId: config.peerPskId,
     perMessageDeflate: transport.compression.perMessageDeflate
       ? { threshold: transport.compression.threshold, zlibDeflateOptions: { level: transport.compression.level } }
       : false,

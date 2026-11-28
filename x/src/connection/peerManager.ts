@@ -25,6 +25,8 @@ export interface PeerManagerOptions {
   kind?: string;
   features?: string[];
   perMessageDeflate?: boolean | Record<string, unknown>;
+  psk?: string;
+  pskId?: string;
   localDescriptor?: () => PeerDescriptorPayload;
   onDescriptor?: (peerId: string, descriptor: PeerDescriptorPayload) => void;
   onPeerReady?: (peerId: string) => void;
@@ -363,6 +365,8 @@ export class PeerManager {
         logger: this.logger,
         kind: this.options.kind,
         features: this.options.features,
+        psk: this.options.psk,
+        pskId: this.options.pskId,
       });
       this.attach(link, false);
       link.start();
@@ -425,6 +429,8 @@ export class PeerManager {
         logger: this.logger,
         kind: this.options.kind,
         features: this.options.features,
+        psk: this.options.psk,
+        pskId: this.options.pskId,
       });
       this.attach(link, true);
       link.start();

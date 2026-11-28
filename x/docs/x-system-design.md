@@ -134,6 +134,7 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 流程：`hello → challenge → auth → auth_ok → ACTIVE`。
 
 - 使用 **RSA-OAEP 包裹 AES-256-GCM 会话密钥**，不是直接用 RSA 加密业务数据。
+- 配置 `peerPsk` 时，`auth/auth_ok` 在外层再使用 PSK AES-256-GCM；密钥由 `HKDF-SHA256(PSK, nonceA, role, pskId)` 派生。两端 PSK/`pskId` 不一致则在 ACTIVE 前拒绝，不降级。
 - `nonceA` 一次性、30s TTL、Peer 级限频；`nonceB` 回程校验。
 - 双方公钥指纹必须与配置一致；不一致立即断开。
 - 握手成功后派生 `linkId = hash(nonceA, nonceB)`，作为链路 epoch。
