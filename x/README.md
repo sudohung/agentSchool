@@ -47,8 +47,9 @@ npm install
 
 # 生成配置与身份密钥（默认目录 ./config）
 # 省略 --node-id 会自动生成随机 nodeId，推荐每个实例独立生成，不要复制
+# 加 --admin-totp 会生成管理端 2FA 密钥，并打印 otpauth URI
 npm run init -- --port 8788 --admin-port 8789 \
-  --decision-base-url http://127.0.0.1:4097
+  --admin-totp --decision-base-url http://127.0.0.1:4097
 # 如需固定节点名，可显式传 --node-id x-a
 ```
 
@@ -115,6 +116,7 @@ npx tsx src/main.ts identity --private
 | `host` / `port` | `0.0.0.0` / `8788` | Web 接入监听地址与端口 |
 | `adminPort` | `8789` | 管理端监听端口（Peer/Agent/指标） |
 | `authToken` | `change-me` | Web/HTTP 访问 Token，**必须修改** |
+| `adminTotpSecret` | 无 | 可选；管理端 TOTP 基密钥，启用后管理 API 需要先登录换会话 Token |
 | `dataDir` | `data` | SQLite 与运行数据目录 |
 | `maxGlobalConcurrency` | `4` | 全局并发上限 |
 | `contextBudgetTokens` | `32000` | 跨 X 会话上下文预算 |
@@ -123,7 +125,7 @@ npx tsx src/main.ts identity --private
 | `maxHop` | `1` | 最大转发跳数 |
 | `llm` | 无 | 可选：路由 LLM 兜底（OpenAI 兼容接口） |
 
-环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_ADMIN_PORT`、`X_AUTH_TOKEN`、`X_WEB_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
+环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_ADMIN_PORT`、`X_AUTH_TOKEN`、`X_ADMIN_TOTP_SECRET`、`X_WEB_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
 
 ### SuperAgent 自描述与远端路由
 
@@ -195,7 +197,7 @@ npm start
 启动后：
 
 - Web 接入：`http://<host>:8788`
-- 管理端：`http://<host>:8789`（Peer / Agent 池 / 指标）
+- 管理端：`http://<host>:8789`（先输入 `authToken`，如启用 2FA 再输入 6 位验证码；Peer / Agent 池 / 指标）
 - 健康检查：`GET /api/health`（无需 Token）
 - 日志：JSON 结构；`X_LOG_PRETTY=1` 输出易读格式
 
@@ -454,7 +456,7 @@ server {
 1. 打开 Web 接入端 `http://<host>:8788`，输入 `authToken`，点击「连接」。
 2. 左侧「新建会话」。
 3. 在输入框发送任务。若未指定执行者，路由顺序为：显式 target → 本地标签 → 远端标签 → LLM → 回问用户。
-4. 顶部 `target` 输入框可显式指定：
+4. 顶部 `target` 下拉框可显式指定：
    - `local:oc-1`：本机某实例
    - `peer:x-b`：指定远端节点
    - 留空：走标签/LLM 决策（会话未带标签时可能提示你补充）
@@ -466,12 +468,13 @@ server {
    - 「取消」会中止本地 opencode 或通知远端取消
 6. 左侧能力面板展示本机与远端 Agent 的健康状态、标签与来源。
 7. 左侧「本机会话 / 远端接入」分开列表：远端接入会话只能人工回复，target 固定为来源 Peer；回复通过 `peer.manual_reply` 写回 A 原会话，不会新建 A 会话。
-8. 管理端 `http://<host>:8789` 的「连接管理」：
+8. 管理端 `http://<host>:8789` 登录页：输入 `authToken`；若配置了 `adminTotpSecret`，再输入认证器 6 位验证码。验证成功后才展示管理内容。
+9. 管理端「连接管理」：
    - 查看本机 `nodeId`、公钥与指纹（可一键复制）
    - 查看所有 peer 的 URL、方向、连接状态、重试次数
    - 添加/更新 peer、连接、断开、删除
    - 所有变更实时写入 `config/peers.json`
-9. 管理端 `http://<host>:8789` 的「Agent 池」：
+10. 管理端「Agent 池」：
    - 查看本机 opencode 实例的健康、并发/排队、标签、模型与熔断状态
    - 添加/编辑/测试/启用/禁用/删除 profile
    - 所有变更实时写入 `config/profiles.json` 并广播能力
@@ -493,6 +496,7 @@ server {
 | `GET /api/sessions/:id` | 会话详情 + 消息历史 |
 | `POST /api/sessions/:id/messages` | 发送消息 `{text, target?, tags?}`；入站 peer 会话拒绝，需用 `/reply` |
 | `POST /api/sessions/:id/reply` | 入站 peer 会话人工回复，写入原远端会话 |
+| `DELETE /api/sessions/:id` | 删除会话及其消息；运行中会先中止并通知远端 |
 | `POST /api/sessions/:id/cancel` | 取消 |
 | `POST /api/sessions/:id/approve` | 审批 `{permissionId, response: once\|always\|reject}` |
 | `POST /api/sessions/:id/answer` | 回答提问 `{questionId, text}` |
@@ -504,6 +508,8 @@ server {
 | `DELETE /api/admin/peers/:id` | 删除连接（同时断开） |
 | `POST /api/admin/peers/:id/connect` | 主动连接/重连 |
 | `POST /api/admin/peers/:id/disconnect` | 断开并停止自动重连 |
+| `GET /api/admin/auth/config` | 查询是否启用管理端 TOTP |
+| `POST /api/admin/auth` | `{token, code}` 验证并返回短时 admin session Token |
 | `GET /api/admin/identity` | 本机 nodeId、公钥、指纹 |
 | `GET /api/admin/topology` | X-Route 拓扑数据：本机、Agent、Peer、远端能力 |
 | `GET /api/admin/agents` | 本机 profile 列表（Token 不返回） |
@@ -516,6 +522,7 @@ WebSocket（仅 Web 接入端）：`ws://<host>:8788/ws?token=<token>`
 
 - 服务端事件：`hello`、`session_created`、`route`、`chunk`、`tool`、`question`、`permission`、`done`、`error`、`status`
 - 客户端消息：`message`、`create_session`、`cancel`、`command`（`abort`）、`approve`、`answer`、`ping`
+- 会话列表支持删除；删除运行中会话会先 abort，再清理本地消息/队列，并通知远端关闭。
 
 ---
 

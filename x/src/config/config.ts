@@ -95,7 +95,7 @@ export const DEFAULT_ROUTING: RoutingConfig = {
     provider: 'agent-pool',
     decisionProfile: BUILTIN_DECISION_PROFILE_ID,
     minConfidence: 0.6,
-    timeoutMs: 4000,
+    timeoutMs: 20000,
     maxCandidates: 8,
     allowTagFallback: true,
   },
@@ -170,6 +170,7 @@ export interface XConfig {
   port: number;
   adminPort: number;
   authToken?: string;
+  adminTotpSecret?: string;
   dataDir: string;
   configDir: string;
   maxGlobalConcurrency: number;
@@ -306,6 +307,7 @@ const mainFileSchema = z.object({
   port: z.number().int().positive().default(8788),
   adminPort: z.number().int().positive().default(8789),
   authToken: z.string().optional(),
+  adminTotpSecret: z.string().min(1).optional(),
   dataDir: z.string().default('data'),
   maxGlobalConcurrency: z.number().int().positive().default(4),
   contextBudgetTokens: z.number().int().positive().default(32000),
@@ -322,7 +324,7 @@ const mainFileSchema = z.object({
           decisionProfile: z.string().default(BUILTIN_DECISION_PROFILE_ID),
           decisionBaseUrl: z.string().url().optional(),
           minConfidence: z.number().min(0).max(1).default(0.6),
-          timeoutMs: z.number().int().positive().default(4000),
+          timeoutMs: z.number().int().positive().default(20000),
           maxCandidates: z.number().int().positive().default(8),
           allowTagFallback: z.boolean().default(true),
         })
@@ -432,6 +434,7 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
   const envAdminPort = process.env.X_ADMIN_PORT ? Number(process.env.X_ADMIN_PORT) : undefined;
   const envHost = process.env.X_HOST;
   const envToken = process.env.X_AUTH_TOKEN;
+  const envAdminTotpSecret = process.env.X_ADMIN_TOTP_SECRET;
 
   return {
     nodeId: process.env.X_NODE_ID ?? main.nodeId,
@@ -439,6 +442,7 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
     port: envPort ?? main.port,
     adminPort: envAdminPort ?? main.adminPort,
     authToken: envToken ?? main.authToken,
+    adminTotpSecret: envAdminTotpSecret ?? main.adminTotpSecret,
     dataDir: resolve(configDir, '..', main.dataDir),
     configDir,
     maxGlobalConcurrency: main.maxGlobalConcurrency,

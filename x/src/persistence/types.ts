@@ -27,6 +27,7 @@ export interface OutboxPersistence {
   lastInbound(peerId: string, sessionId: string, turnId: string): number;
   listInbound(peerId: string): InboundSeqEntry[];
   flushCritical(): Promise<void>;
+  removeSession?(sessionId: string, peerId?: string, remoteSessionId?: string): void;
   pruneAcked?(): void;
   close(): Promise<void>;
 }

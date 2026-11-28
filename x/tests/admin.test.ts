@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { startFakeOpencode } from './helpers/fakeOpencode';
 import { createTestNode, waitFor, sleep, type TestNode } from './helpers/testNode';
 import { generateIdentity } from '../src/connection/crypto';
+import { currentTotp } from '../src/access/totp';
 
 const cleanups: (() => Promise<void>)[] = [];
 afterAll(async () => {
@@ -203,5 +204,44 @@ describe('admin topology API', () => {
     expect(body.localAgents.map((agent) => agent.id)).toContain('oc-1');
     expect(body.localInstances.some((instance) => instance.instanceId === 'oc-1')).toBe(true);
     expect(body.peers).toEqual([]);
+  });
+});
+
+
+describe('admin TOTP', () => {
+  it('requires a TOTP code and issues an admin session token', async () => {
+    const fake = await startFakeOpencode({ chunks: ['x'] });
+    cleanups.push(() => fake.close());
+    const secret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+    const node = await createTestNode({
+      nodeId: 'x-totp',
+      authToken: 'admin-token',
+      adminTotpSecret: secret,
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local'], maxConcurrency: 1 }],
+    });
+    cleanups.push(() => node.close());
+    const base = apiBase(node);
+    const config = await fetch(`${base}/api/admin/auth/config`);
+    expect((await config.json()) as { totpRequired: boolean }).toEqual({ totpRequired: true });
+    const denied = await fetch(`${base}/api/admin/agents`, { headers: authHeaders() });
+    expect(denied.status).toBe(401);
+    const noCode = await fetch(`${base}/api/admin/auth`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'admin-token' }),
+    });
+    expect(noCode.status).toBe(401);
+    const auth = await fetch(`${base}/api/admin/auth`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'admin-token', code: currentTotp(secret) }),
+    });
+    expect(auth.status).toBe(200);
+    const body = (await auth.json()) as { adminToken: string };
+    expect(body.adminToken).toBeTruthy();
+    const allowed = await fetch(`${base}/api/admin/agents`, {
+      headers: { authorization: `Bearer ${body.adminToken}` },
+    });
+    expect(allowed.status).toBe(200);
   });
 });

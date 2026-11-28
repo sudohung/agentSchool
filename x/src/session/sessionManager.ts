@@ -409,6 +409,32 @@ export class SessionManager {
     this.options.store.interactions.resolveAll(sessionId);
   }
 
+  async deleteSession(sessionId: string): Promise<boolean> {
+    const session = this.options.store.sessions.get(sessionId);
+    if (!session) return false;
+    await this.closeSession(sessionId, 'deleted');
+    this.acquireAborts.get(sessionId)?.abort();
+    this.acquireAborts.delete(sessionId);
+    for (const [key, pending] of [...this.pendingOpens.entries()]) {
+      if (!key.endsWith(`:${sessionId}`)) continue;
+      clearTimeout(pending.timer);
+      this.pendingOpens.delete(key);
+      pending.reject(new Error('session deleted'));
+    }
+    this.queues.delete(sessionId);
+    this.localSessions.delete(sessionId);
+    this.eventLog.delete(sessionId);
+    this.lastOutcome.delete(sessionId);
+    this.remoteOutbound.delete(sessionId);
+    this.clearPendingPrompt(sessionId);
+    this.rejectCompletion(sessionId, new Error('session deleted'));
+    this.options.pool.unbindSession(sessionId);
+    const deleted = this.options.store.deleteSession(sessionId, session.peerId, session.remoteSessionId);
+    this.persistence.removeSession?.(sessionId, session.peerId, session.remoteSessionId);
+    this.emit({ type: 'session', sessionId, at: Date.now(), data: { ...session, deleted: true } });
+    return deleted;
+  }
+
   async closeSession(sessionId: string, reason = 'closed'): Promise<void> {
     const session = this.options.store.sessions.get(sessionId);
     if (!session) {

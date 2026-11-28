@@ -131,9 +131,13 @@ describe('web/admin port separation', () => {
 
     const webPage = await (await fetch(`${webBase}/`)).text();
     const adminPage = await (await fetch(`${adminBase}/`)).text();
+    const adminUi = await (await fetch(`${adminBase}/admin.html`)).text();
     expect(webPage).toContain('Agent 协作节点');
     expect(adminPage).toContain('X 管理端');
+    expect(adminPage).toContain('验证并进入');
+    expect(adminUi).toContain('id="adminContent"');
     expect((await fetch(`${webBase}/admin.html`)).status).toBe(404);
+    expect((await fetch(`${webBase}/admin-login.html`)).status).toBe(404);
   });
 });
 
@@ -149,6 +153,27 @@ describe('session scopes', () => {
     expect(localBody.sessions.map((session) => session.id)).toContain(local.id);
     expect(localBody.sessions.map((session) => session.id)).not.toContain(remote.id);
     expect(remoteBody.sessions.map((session) => session.id)).toEqual([remote.id]);
+  });
+});
+
+describe('session deletion', () => {
+  it('deletes a session and its messages through the HTTP API', async () => {
+    const { node } = await setupNode();
+    const headers = { authorization: 'Bearer secret-token', 'content-type': 'application/json' };
+    const base = `http://127.0.0.1:${node.port}`;
+    const created = await fetch(`${base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ title: 'delete me' }),
+    });
+    const { session } = (await created.json()) as { session: { id: string } };
+    node.store.messages.append({ sessionId: session.id, role: 'user', content: 'hello', traceId: 't' });
+    const response = await fetch(`${base}/api/sessions/${session.id}`, { method: 'DELETE', headers });
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { deleted: boolean }).deleted).toBe(true);
+    expect(node.store.sessions.get(session.id)).toBeUndefined();
+    expect(node.store.messages.list(session.id)).toEqual([]);
+    expect((await fetch(`${base}/api/sessions/${session.id}`, { headers })).status).toBe(404);
   });
 });
 

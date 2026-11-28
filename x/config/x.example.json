@@ -48,7 +48,7 @@
       "decisionProfile": "x-router",
       "decisionBaseUrl": "http://127.0.0.1:4097",
       "minConfidence": 0.6,
-      "timeoutMs": 4000,
+      "timeoutMs": 20000,
       "maxCandidates": 8,
       "allowTagFallback": true
     }

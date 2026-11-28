@@ -54,11 +54,13 @@ button.wide { width: 100%; }
 .session-scope-tabs button { flex: 1; background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 12px; }
 .session-scope-tabs button.active { background: var(--panel2); color: var(--ink); border-color: var(--brand); }
 .session-list { display: flex; flex-direction: column; gap: 6px; }
-.session-item { padding: 10px 12px; border-radius: 9px; border: 1px solid transparent; cursor: pointer; }
+.session-item { position: relative; padding: 10px 30px 10px 12px; border-radius: 9px; border: 1px solid transparent; cursor: pointer; }
 .session-item:hover { background: var(--panel2); }
 .session-item.active { background: var(--panel2); border-color: var(--brand); }
 .session-item .s-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-item .s-meta { color: var(--muted); font-size: 11px; margin-top: 4px; display: flex; gap: 8px; }
+.session-delete { position: absolute; right: 6px; top: 8px; border: none; background: transparent; color: var(--muted); font-size: 17px; line-height: 1; padding: 2px 5px; border-radius: 5px; }
+.session-delete:hover { color: #fda4a4; background: rgba(239,68,68,.12); }
 .capability-list { display: flex; flex-direction: column; gap: 6px; }
 .cap-item { border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; font-size: 12px; }
 .cap-item .cap-head { display: flex; justify-content: space-between; gap: 8px; }
@@ -73,6 +75,7 @@ button.wide { width: 100%; }
 .chat-sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
 .actions { display: flex; gap: 8px; align-items: center; }
 .target-input { width: 240px; font-size: 12px; }
+select.target-input { background: var(--panel2); color: var(--ink); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; }
 .route-card { margin: 12px 20px 0; border: 1px solid var(--line); border-left: 3px solid var(--brand); background: var(--panel); border-radius: 8px; padding: 10px 14px; font-size: 12.5px; }
 .route-card .r-head { color: var(--brand); font-weight: 600; margin-bottom: 4px; }
 .route-card .r-reason { color: var(--muted); }
@@ -140,6 +143,13 @@ button.wide { width: 100%; }
 .agent-table .badge { white-space: nowrap; }
 .topology-diagram { min-height: 360px; }
 .topology-diagram .mermaid { min-width: 780px; }
+.auth-shell { flex: 1; display: grid; place-items: center; padding: 24px; }
+.auth-card { width: min(440px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 28px; display: flex; flex-direction: column; gap: 14px; }
+.auth-card h1 { margin: 0; font-size: 24px; }
+.auth-card p { margin: 0; }
+.auth-card label { display: flex; flex-direction: column; gap: 7px; color: var(--muted); font-size: 12.5px; }
+.auth-card input { width: 100%; }
+.auth-error { color: #fda4a4; background: rgba(239,68,68,.10); border: 1px solid rgba(239,68,68,.30); border-radius: 8px; padding: 9px 11px; font-size: 13px; }
 @media (max-width: 860px) {
   .view-tabs { display: none; }
   .agent-form { grid-template-columns: 1fr; }

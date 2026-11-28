@@ -46,6 +46,12 @@ export class InlinePersistence implements OutboxPersistence {
     // Inline writes are synchronous.
   }
 
+  removeSession(sessionId: string, _peerId?: string, remoteSessionId?: string): void {
+    // The main store transaction removes the durable rows. Nothing to clear here.
+    void sessionId;
+    void remoteSessionId;
+  }
+
   async close(): Promise<void> {
     // nothing to close
   }
