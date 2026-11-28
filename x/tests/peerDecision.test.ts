@@ -94,5 +94,41 @@ describe('peer decision module', () => {
     expect(prompt).toContain('x-b');
     expect(prompt).toContain('x-c');
     expect(prompt).toContain('untrusted');
+    expect(prompt).toContain('recentMessages');
+  });
+
+  it('preserves candidates when recent history exceeds the prompt budget', () => {
+    const history = Array.from({ length: 5 }, (_, index) => ({
+      role: index % 2 ? 'assistant' as const : 'user' as const,
+      content: `history-${index}-` + 'x'.repeat(2000),
+    }));
+    const prompt = buildPrompt({
+      text: 'next task',
+      tags: ['gpu'],
+      candidates,
+      timeoutMs: 1000,
+      recentMessages: history,
+    }, 2000);
+    expect(prompt.length).toBeLessThanOrEqual(2000);
+    expect(prompt).toContain('x-b');
+    expect(prompt).toContain('x-c');
+    expect(prompt).toContain('recentMessages');
+    const payload = prompt.split('PAYLOAD:\n').at(-1) ?? '';
+    expect(() => JSON.parse(payload)).not.toThrow();
+  });
+
+  it('includes recent conversation messages in the decision prompt', () => {
+    const prompt = buildPrompt({
+      text: 'next task',
+      tags: ['gpu'],
+      candidates,
+      timeoutMs: 1000,
+      recentMessages: [
+        { role: 'user', content: 'previous user message' },
+        { role: 'assistant', content: 'previous assistant message' },
+      ],
+    }, 4000);
+    expect(prompt).toContain('previous user message');
+    expect(prompt).toContain('previous assistant message');
   });
 });

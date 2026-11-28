@@ -202,6 +202,7 @@ export interface ToolPayload {
   sessionId: string;
   turnId?: string;
   seq: number;
+  toolId?: string;
   name: string;
   state: 'running' | 'done' | 'error';
   input?: unknown;

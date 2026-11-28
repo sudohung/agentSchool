@@ -5,7 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import { loadConfig, ensureRuntimeDirs, type PeerConfig } from './config/config';
 import { PeerConfigStore } from './config/peerConfigStore';
 import { ProfileConfigStore } from './config/profileConfigStore';
-import { createLogger } from './logger';
+import { createFileLogger, defaultLogDir } from './logging/fileLogger';
+import { errorFields } from './logger';
 import { generateIdentity, fingerprintOfPublicKey } from './connection/crypto';
 import { generateTotpSecret, totpUri } from './access/totp';
 import { AccessServer } from './access/server';
@@ -201,9 +202,29 @@ function cmdInit(args: string[]): void {
 }
 
 async function cmdServe(): Promise<void> {
-  const logger = createLogger({ pretty: process.env.X_LOG_PRETTY === '1' });
   const config = loadConfig();
   ensureRuntimeDirs(config);
+  const { logger, close: closeLogs } = createFileLogger({
+    dir: resolve(process.env.X_LOG_DIR ?? defaultLogDir(config.dataDir)),
+    pretty: process.env.X_LOG_PRETTY === '1',
+  });
+  let fatalHandling = false;
+  const handleUncaught = async (error: unknown) => {
+    logger.error('uncaught exception', errorFields(error));
+    if (fatalHandling) return;
+    fatalHandling = true;
+    try {
+      await closeLogs();
+    } finally {
+      process.exit(1);
+    }
+  };
+  process.on('uncaughtException', (error) => {
+    void handleUncaught(error);
+  });
+  process.on('unhandledRejection', (reason) => {
+    logger.error('unhandled rejection', errorFields(reason));
+  });
   const db = openDatabase(join(config.dataDir, 'x.db'));
   const store = new Store(db);
   const transport = config.transport!;
@@ -249,6 +270,7 @@ async function cmdServe(): Promise<void> {
     await access.stop();
     await node.stop();
     closeDatabase(db);
+    await closeLogs();
     process.exit(0);
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));
@@ -292,7 +314,7 @@ Usage:
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
+  console.error(error instanceof Error ? error.stack ?? error.message : error);
   process.exit(1);
 });
 

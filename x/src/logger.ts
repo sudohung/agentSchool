@@ -40,6 +40,13 @@ export function createLogger(options: LoggerOptions = {}): Logger {
   return make({});
 }
 
+export function errorFields(error: unknown): Record<string, unknown> {
+  if (error instanceof Error) {
+    return { error: error.message, stack: error.stack };
+  }
+  return { error: String(error) };
+}
+
 export const silentLogger: Logger = {
   debug() {},
   info() {},

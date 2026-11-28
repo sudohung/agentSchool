@@ -85,6 +85,35 @@ describe('access layer', () => {
     expect(node.sessions.getPendingInteractions(session.id)).toEqual([]);
   }, 20000);
 
+  it('exposes process and websocket resource metrics on the admin API', async () => {
+    const { node } = await setupNode();
+    const ws = new WebSocket(`ws://127.0.0.1:${node.port}/ws?token=secret-token`);
+    await new Promise<void>((resolve, reject) => {
+      ws.on('open', () => resolve());
+      ws.on('error', reject);
+    });
+    try {
+      const response = await fetch(`http://127.0.0.1:${node.adminPort}/api/admin/resources`, {
+        headers: { authorization: 'Bearer secret-token' },
+      });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as {
+        process: { cpuPercent: number; rss: number; eventLoop: { p99Ms: number } };
+        ws: { active: number; clients: { id: string }[] };
+        sessions: { total: number; statuses: Record<string, number> };
+        outbox: { pending: number };
+      };
+      expect(body.process.rss).toBeGreaterThan(0);
+      expect(body.process.eventLoop.p99Ms).toBeGreaterThanOrEqual(0);
+      expect(body.ws.active).toBeGreaterThanOrEqual(1);
+      expect(body.ws.clients[0].id).toBeTruthy();
+      expect(body.sessions.total).toBe(0);
+      expect(body.outbox.pending).toBe(0);
+    } finally {
+      ws.close();
+    }
+  });
+
   it('creates sessions and streams replies over the web socket', async () => {
     const { node, fake } = await setupNode();
     const created = await fetch(`http://127.0.0.1:${node.port}/api/sessions`, {

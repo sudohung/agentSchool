@@ -214,7 +214,7 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 1. **显式 target**：`local:<agentId>`、`peer:<peerId>` 或 agentId；目标不存在/不 ready 时记录告警并继续。
 2. **本地精确标签**：所有 tags 都匹配，按本地负载升序选择。
 3. **远端精确标签**：只考虑 ready 的 Peer；唯一 Peer 直接选择；多个 Peer 交给 PeerDecisionModule。
-4. **语义选择**：无精确标签时，对已有 `peer.describe` 描述的远端 Peer 做 LLM 语义选择。
+4. **语义选择**：无精确标签时，对已有 `peer.describe` 描述的远端 Peer 做 LLM 语义选择；决策提示中携带当前会话最近 5 条消息正文（不足 5 条按实际数量）。
 5. **Tag 重叠兜底**：LLM 不可用/低置信度且允许回退时，按标签重叠度选，再按负载。
 6. **回问用户**：仍无法决策时返回 `kind=user`，Web 显示路由原因。
 
@@ -405,7 +405,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 
 ## 13. 可观测性与运维
 
-- 日志：结构化 JSON；可带 traceId/peerId/sessionId；`X_LOG_PRETTY=1` 便于本地阅读。
+- 日志：结构化 JSON；可带 traceId/peerId/sessionId；默认 `data/logs/log-<timestamp>-<seq>.log`，单文件 1MB 滚动、内存缓冲区达到 80% 主动刷盘、队列异步落盘、保留 24h；`X_LOG_DIR` 可覆盖目录，`X_LOG_PRETTY=1` 便于本地阅读。
 - 指标：`/api/metrics` 提供 uptime、内存、会话数、通道分布、池状态、活跃 Peer。
 - 健康：`/api/health`；opencode 健康由 AgentPool 15s 探测。
 - 管理：Peer 与 Agent 池可在 Web 后台热更新；配置写入 `peers.json`/`profiles.json`。
@@ -417,7 +417,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 
 ### 14.1 验证
 
-- 当前测试：30 个测试文件 / 146 个用例通过。
+- 当前测试：30 个测试文件 / 153 个用例通过。
 - 业务帧加密已验证：secure frame 编解码、篡改拒绝、跨节点 chunk 传输。
 - 覆盖：协议/信封/帧、握手与证书、连接状态机、Agent 池、路由、上下文预算、队列、SQLite、outbox/ack/resume、Federation、管理 API、插件 1.x/2.x。
 - 构建：`npm run build`、`npm run typecheck`、`npm run plugin:typecheck` 通过。

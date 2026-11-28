@@ -110,6 +110,11 @@ describe('federation', () => {
     await nodeA.sessions.respondInteraction(session.id, interaction.id, { kind: 'permission', response: 'once' });
     await waitFor(() => fakeB.permissions.length === 1, 5000, 'remote permission reply');
     await waitFor(() => nodeA.sessions.getPendingInteractions(session.id).length === 0, 5000, 'remote interaction resolved');
+    const inbound = nodeB.sessions.listSessions('peer')[0];
+    expect(inbound).toBeTruthy();
+    expect(await nodeB.sessions.deleteSession(inbound.id)).toBe(true);
+    await waitFor(() => fakeB.aborted.length === 1, 5000, 'inbound execution aborted');
+    expect(nodeB.sessions.getSession(inbound.id)).toBeUndefined();
   }, 20000);
 
   it('forwards a session from node A to node B and streams the reply back', async () => {

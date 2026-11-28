@@ -1,5 +1,5 @@
 import { silentLogger, type Logger } from '../logger';
-import type { CapabilityEntry } from '../protocol/types';
+import type { CapabilityEntry, ChatMessage } from '../protocol/types';
 import type { PeerDecisionModule, PeerCandidate } from './peerDecision';
 import type { PeerDirectory } from './peerDirectory';
 import type { CapabilityRegistry } from './registry';
@@ -34,6 +34,7 @@ export interface RouteInput {
   traceId: string;
   tags?: string[];
   target?: string;
+  recentMessages?: ChatMessage[];
 }
 
 export interface RouterOptions {
@@ -169,6 +170,7 @@ export class Router {
     const decision = await this.options.peerDecision.select({
       text: input.text,
       tags: input.tags,
+      recentMessages: input.recentMessages?.slice(-5),
       candidates: limited,
       timeoutMs: this.selection.timeoutMs,
     });

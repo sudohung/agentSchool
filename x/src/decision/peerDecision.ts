@@ -1,4 +1,4 @@
-import type { PeerDescriptorPayload } from '../protocol/types';
+import type { ChatMessage, PeerDescriptorPayload } from '../protocol/types';
 
 export interface PeerCandidate {
   peerId: string;
@@ -17,6 +17,7 @@ export interface PeerCandidate {
 export interface PeerDecisionInput {
   text: string;
   tags?: string[];
+  recentMessages?: ChatMessage[];
   candidates: PeerCandidate[];
   timeoutMs: number;
 }

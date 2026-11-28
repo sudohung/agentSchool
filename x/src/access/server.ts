@@ -1,10 +1,12 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { extname, join, normalize } from 'node:path';
 import WebSocket, { WebSocketServer } from 'ws';
 import { resolveTransport, type PeerConfig, type PeerPolicy, type XConfig } from '../config/config';
-import { createLogger, type Logger } from '../logger';
+import { createLogger, errorFields, type Logger } from '../logger';
 import type { AgentPool } from '../pool/pool';
 import type { CapabilityRegistry } from '../decision/registry';
 import type { SessionManager, SessionEvent } from '../session/sessionManager';
@@ -13,6 +15,7 @@ import type { PeerConfigStore } from '../config/peerConfigStore';
 import type { ProfileConfigStore } from '../config/profileConfigStore';
 import { BUILTIN_DECISION_INSTANCE_ID, isBuiltinDecisionProfile, saveAdminTotpSecret, type AgentProfileConfig } from '../config/config';
 import { fingerprintOfPublicKey } from '../connection/crypto';
+import QRCode from 'qrcode';
 import { generateTotpSecret, totpUri, verifyTotp } from './totp';
 import type { Store } from '../store/dao';
 
@@ -27,6 +30,25 @@ export interface AccessServerOptions {
   profileConfigs: ProfileConfigStore;
   webDir: string;
   logger?: Logger;
+}
+
+interface WsClientMetrics {
+  id: string;
+  remoteAddress: string;
+  connectedAt: number;
+  messagesIn: number;
+  messagesOut: number;
+  bytesIn: number;
+  bytesOut: number;
+  lastSeenAt: number;
+  lastMessageType?: string;
+}
+
+function rawSize(raw: unknown): number {
+  if (Buffer.isBuffer(raw)) return raw.length;
+  if (typeof raw === 'string') return Buffer.byteLength(raw);
+  if (ArrayBuffer.isView(raw)) return raw.byteLength;
+  return 0;
 }
 
 const MIME: Record<string, string> = {
@@ -44,13 +66,22 @@ export class AccessServer {
   private adminServer?: Server;
   private wsServer?: WebSocketServer;
   private peerWsServer?: WebSocketServer;
-  private readonly clients = new Set<WebSocket>();
+  private readonly clients = new Map<WebSocket, WsClientMetrics>();
   private readonly adminSessions = new Map<string, number>();
+  private readonly eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
+  private lastCpuUsage = process.cpuUsage();
+  private lastCpuAt = Date.now();
+  private wsTotalConnections = 0;
+  private wsMessagesIn = 0;
+  private wsMessagesOut = 0;
+  private wsBytesIn = 0;
+  private wsBytesOut = 0;
   private readonly totpSetups = new Map<string, { secret: string; expiresAt: number }>();
   private unsubscribe?: () => void;
 
   constructor(private readonly options: AccessServerOptions) {
     this.log = (options.logger ?? createLogger()).child({ component: 'access' });
+    this.eventLoopDelay.enable();
   }
 
   get port(): number | undefined {
@@ -96,7 +127,7 @@ export class AccessServer {
           socket.destroy();
           return;
         }
-        this.wsServer?.handleUpgrade(req, socket, head, (ws) => this.onWebClient(ws));
+        this.wsServer?.handleUpgrade(req, socket, head, (ws) => this.onWebClient(ws, req));
         return;
       }
       socket.destroy();
@@ -114,7 +145,8 @@ export class AccessServer {
 
   async stop(): Promise<void> {
     this.unsubscribe?.();
-    for (const client of this.clients) {
+    this.eventLoopDelay.disable();
+    for (const client of this.clients.keys()) {
       try {
         client.close();
       } catch {
@@ -132,18 +164,37 @@ export class AccessServer {
   }
 
   private failHttp(res: ServerResponse, error: unknown): void {
-    this.log.error('http handler failed', { error: (error as Error).message });
+    this.log.error('http handler failed', errorFields(error));
     if (!res.headersSent) {
       res.writeHead(500, { 'content-type': 'application/json' });
     }
     res.end(JSON.stringify({ error: 'internal error' }));
   }
 
-  private onWebClient(ws: WebSocket): void {
-    this.clients.add(ws);
+  private onWebClient(ws: WebSocket, req: IncomingMessage): void {
+    this.wsTotalConnections += 1;
+    this.clients.set(ws, {
+      id: randomBytes(6).toString('hex'),
+      remoteAddress: req.socket.remoteAddress ?? '',
+      connectedAt: Date.now(),
+      messagesIn: 0,
+      messagesOut: 0,
+      bytesIn: 0,
+      bytesOut: 0,
+      lastSeenAt: Date.now(),
+    });
     ws.on('close', () => this.clients.delete(ws));
     ws.on('message', (raw) => {
+      const metrics = this.clients.get(ws);
+      if (metrics) {
+        metrics.messagesIn += 1;
+        metrics.bytesIn += rawSize(raw);
+        metrics.lastSeenAt = Date.now();
+        this.wsMessagesIn += 1;
+        this.wsBytesIn += rawSize(raw);
+      }
       void this.handleWebMessage(ws, raw as Buffer).catch((error) => {
+        this.log.error('websocket message handler failed', errorFields(error));
         this.send(ws, { type: 'error', error: (error as Error).message });
       });
     });
@@ -166,6 +217,11 @@ export class AccessServer {
     } catch {
       this.send(ws, { type: 'error', error: 'invalid json' });
       return;
+    }
+    const metrics = this.clients.get(ws);
+    if (metrics) {
+      metrics.lastMessageType = String(message.type ?? 'unknown');
+      metrics.lastSeenAt = Date.now();
     }
     switch (message.type) {
       case 'ping':
@@ -247,17 +303,22 @@ export class AccessServer {
   }
 
   private broadcast(event: SessionEvent): void {
-    const payload = JSON.stringify(event);
-    for (const client of this.clients) {
-      if (client.readyState === 1) {
-        client.send(payload);
-      }
+    for (const client of this.clients.keys()) {
+      this.send(client, event);
     }
   }
 
   private send(ws: WebSocket, data: unknown): void {
-    if (ws.readyState === 1) {
-      ws.send(JSON.stringify(data));
+    if (ws.readyState !== 1) return;
+    const payload = JSON.stringify(data);
+    ws.send(payload);
+    const metrics = this.clients.get(ws);
+    if (metrics) {
+      metrics.messagesOut += 1;
+      metrics.bytesOut += Buffer.byteLength(payload);
+      metrics.lastSeenAt = Date.now();
+      this.wsMessagesOut += 1;
+      this.wsBytesOut += Buffer.byteLength(payload);
     }
   }
 
@@ -319,11 +380,19 @@ export class AccessServer {
         const setupId = randomBytes(18).toString('base64url');
         const secret = generateTotpSecret();
         const expiresAt = Date.now() + 5 * 60 * 1000;
+        const uri = totpUri(secret, this.options.config.nodeId);
+        const qrSvg = await QRCode.toString(uri, {
+          type: 'svg',
+          width: 240,
+          margin: 1,
+          errorCorrectionLevel: 'M',
+        });
         this.totpSetups.set(setupId, { secret, expiresAt });
         return this.json(res, 200, {
           setupId,
           secret,
-          uri: totpUri(secret, this.options.config.nodeId),
+          uri,
+          qrSvg,
           expiresAt,
         });
       }
@@ -599,6 +668,9 @@ export class AccessServer {
           }
           return this.json(res, 200, { result, peer: this.options.peers.getPeerStatus(peerId) });
         }
+      }
+      if (method === 'GET' && url.pathname === '/api/admin/resources') {
+        return this.json(res, 200, this.resourceSnapshot());
       }
       if (method === 'GET' && url.pathname === '/api/metrics') {
         const memory = process.memoryUsage();
@@ -893,6 +965,95 @@ export class AccessServer {
       return false;
     }
     return true;
+  }
+
+  private resourceSnapshot(): unknown {
+    const now = Date.now();
+    const usage = process.cpuUsage();
+    const elapsedMs = Math.max(1, now - this.lastCpuAt);
+    const cpuMs = ((usage.user - this.lastCpuUsage.user) + (usage.system - this.lastCpuUsage.system)) / 1000;
+    const cpuPercent = Math.round((cpuMs / elapsedMs) * 1000) / 10;
+    this.lastCpuUsage = usage;
+    this.lastCpuAt = now;
+    const memory = process.memoryUsage();
+    const eventLoop = {
+      meanMs: Math.round((this.eventLoopDelay.mean / 1e6) * 100) / 100,
+      p99Ms: Math.round((this.eventLoopDelay.percentile(99) / 1e6) * 100) / 100,
+      maxMs: Math.round((this.eventLoopDelay.max / 1e6) * 100) / 100,
+    };
+    this.eventLoopDelay.reset();
+    const clients = [...this.clients.entries()].map(([ws, metrics]) => ({
+      ...metrics,
+      readyState: ws.readyState,
+      bufferedAmount: ws.bufferedAmount,
+    }));
+    const sessions = this.options.store.sessions.list(10000);
+    const statuses: Record<string, number> = {};
+    const channels: Record<string, number> = {};
+    for (const session of sessions) {
+      statuses[session.status] = (statuses[session.status] ?? 0) + 1;
+      channels[session.channel] = (channels[session.channel] ?? 0) + 1;
+    }
+    const pendingInteractions = this.options.sessions.getPendingInteractions();
+    const interactions: Record<string, number> = {};
+    for (const item of pendingInteractions) {
+      interactions[item.kind] = (interactions[item.kind] ?? 0) + 1;
+    }
+    const outbox = this.options.store.outbox.listPending();
+    let dbBytes = 0;
+    let walBytes = 0;
+    try {
+      dbBytes = statSync(join(this.options.config.dataDir, 'x.db')).size;
+    } catch {
+      // database file may not exist yet
+    }
+    try {
+      walBytes = statSync(join(this.options.config.dataDir, 'x.db-wal')).size;
+    } catch {
+      // WAL may not exist
+    }
+    return {
+      at: now,
+      process: {
+        cpuPercent,
+        uptimeSec: Math.round(process.uptime()),
+        rss: memory.rss,
+        heapUsed: memory.heapUsed,
+        heapTotal: memory.heapTotal,
+        external: memory.external,
+        arrayBuffers: memory.arrayBuffers,
+        eventLoop,
+      },
+      ws: {
+        active: clients.length,
+        total: this.wsTotalConnections,
+        messagesIn: this.wsMessagesIn,
+        messagesOut: this.wsMessagesOut,
+        bytesIn: this.wsBytesIn,
+        bytesOut: this.wsBytesOut,
+        clients,
+      },
+      sessions: {
+        total: sessions.length,
+        statuses,
+        channels,
+      },
+      interactions: {
+        active: pendingInteractions.length,
+        pending: pendingInteractions.filter((item) => item.status === 'pending').length,
+        byKind: interactions,
+      },
+      outbox: {
+        pending: outbox.length,
+        maxAttempts: outbox.reduce((max, row) => Math.max(max, row.attempts), 0),
+      },
+      pool: this.options.pool.status(),
+      peers: {
+        active: this.options.peers.getActivePeerIds(),
+        configured: this.options.peers.getPeerIds().length,
+      },
+      storage: { dbBytes, walBytes },
+    };
   }
 
   private cleanupTotpSetups(): void {

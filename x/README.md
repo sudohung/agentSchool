@@ -128,7 +128,7 @@ npx tsx src/main.ts identity --private
 | `maxHop` | `1` | 最大转发跳数 |
 | `llm` | 无 | 可选：路由 LLM 兜底（OpenAI 兼容接口） |
 
-环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_ADMIN_PORT`、`X_AUTH_TOKEN`、`X_ADMIN_TOTP_SECRET`、`X_PEER_PSK`、`X_PEER_PSK_ID`、`X_PEER_FRAME_ENCRYPTION`、`X_WEB_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
+环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_ADMIN_PORT`、`X_AUTH_TOKEN`、`X_ADMIN_TOTP_SECRET`、`X_PEER_PSK`、`X_PEER_PSK_ID`、`X_PEER_FRAME_ENCRYPTION`、`X_WEB_DIR`、`X_LOG_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
 
 ### SuperAgent 自描述与远端路由
 
@@ -153,7 +153,7 @@ share: summary
 ```
 
 - 握手后先交换 `peer.describe`，未 ready 的 peer 不接受 session。
-- 远端精确 tag 唯一命中直接路由；多命中时由 `x-router` 决策 profile 选择；失败再最小负载。
+- 远端精确 tag 唯一命中直接路由；多命中时由 `x-router` 决策 profile 选择，并携带当前会话最近 5 条正文作为上下文；失败再最小负载。
 - 内置决策 Agent 固定为 `x-router`：只固定 Profile ID 和实例 ID；Base URL、模型/Agent、标签、并发、Token/密码/版本、internal/readOnly、启用状态都可在管理端编辑。
 - Base URL 必须显式填写：首次启动前在 `x.json` 设置 `routing.peerSelection.decisionBaseUrl`，或在已有的 `profiles.json` 中保留 `x-router.baseUrl`；不再回退到第一个 agent。之后可在「Agent 池」修改并写入 `profiles.json`。
 - 内置决策 Agent 不可删除，但可禁用；默认标签为 `internal/router`，创建后可按需修改。无描述文件时用 nodeId + profiles tags 生成降级摘要。
@@ -200,9 +200,9 @@ npm start
 启动后：
 
 - Web 接入：`http://<host>:8788`
-- 管理端：`http://<host>:8789`（先输入 `authToken`，如启用 2FA 再输入 6 位验证码；Peer / Agent 池 / 指标）
+- 管理端：`http://<host>:8789`（先输入 `authToken`，如启用 2FA 再输入 6 位验证码；Peer / Agent 池 / 资源监控 / 指标）
 - 健康检查：`GET /api/health`（无需 Token）
-- 日志：JSON 结构；`X_LOG_PRETTY=1` 输出易读格式
+- 日志：JSON 结构；默认写入 `data/logs/log-<timestamp>-<seq>.log`，单文件 1MB 硬限制滚动，失败自动退避重试，保留 24h；`X_LOG_DIR` 可覆盖目录，`X_LOG_PRETTY=1` 输出易读格式
 
 ### 2.5 systemd 示例
 
@@ -471,7 +471,7 @@ server {
    - 「取消」会中止当前执行、清空队列并关闭远端绑定；历史保留，下一条消息会用新的 openId 重开远端会话
 6. 左侧能力面板展示本机与远端 Agent 的健康状态、标签与来源。
 7. 左侧「本机会话 / 远端接入」分开列表：远端接入会话只能人工回复，target 固定为来源 Peer；回复通过 `peer.manual_reply` 写回 A 原会话，不会新建 A 会话。远端 X 删除后会置为 `frozen`，本侧禁止回复/取消/继续执行，仅允许删除本地副本。
-8. 管理端 `http://<host>:8789` 登录页：输入 `authToken`；若配置了 `adminTotpSecret`，再输入认证器 6 位验证码。验证成功后才展示管理内容。未开启时可在管理端「安全设置」中生成密钥、复制 URI/密钥并输入验证码开启；由环境变量 `X_ADMIN_TOTP_SECRET` 管理时，管理端只读。
+8. 管理端 `http://<host>:8789` 登录页：输入 `authToken`；若配置了 `adminTotpSecret`，再输入认证器 6 位验证码。验证成功后才展示管理内容。未开启时可在管理端「安全设置」中生成二维码和密钥，手机扫码后输入验证码开启；由环境变量 `X_ADMIN_TOTP_SECRET` 管理时，管理端只读。
 9. 管理端「连接管理」：
    - 查看本机 `nodeId`、公钥与指纹（可一键复制）
    - 查看所有 peer 的 URL、方向、连接状态、重试次数
@@ -507,7 +507,8 @@ server {
 | `POST /api/sessions/:id/answer` | 兼容旧回答接口 `{questionId, text}` |
 | `GET /api/capabilities` | 本机池状态 + 能力注册表 |
 | `GET /api/peers` | 已配置/已连接 peer + 远端能力 |
-| `GET /api/metrics` | 运行指标（仅管理端） |
+| `GET /api/metrics` | 基础运行指标（仅管理端） |
+| `GET /api/admin/resources` | CPU、内存、事件循环、WS 连接明细、会话/队列/outbox/storage 资源指标 |
 | `GET /api/admin/peers` | 连接列表 + 本机身份 |
 | `POST /api/admin/peers` | 新增/更新连接 `{id,url,publicKey,direction?,enabled?}` |
 | `DELETE /api/admin/peers/:id` | 删除连接（同时断开） |

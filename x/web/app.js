@@ -28,6 +28,143 @@ function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function inlineMarkdown(raw) {
+  const code = [];
+  let text = escapeHtml(raw);
+  text = text.replace(/`([^`\n]+)`/g, (_, value) => {
+    const token = `\u0000${code.length}\u0000`;
+    code.push(`<code>${value}</code>`);
+    return token;
+  });
+  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, label, url) => {
+    const normalized = url.replace(/&amp;/g, '&');
+    if (!/^(https?:\/\/|mailto:|\/|#)/i.test(normalized)) return match;
+    return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+  text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  text = text.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+  text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  text = text.replace(/\u0000(\d+)\u0000/g, (_, index) => code[Number(index)]);
+  return text;
+}
+
+function renderMarkdown(raw) {
+  const lines = String(raw ?? '').replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  let listType = '';
+  let code = null;
+  let codeLang = '';
+  const closeList = () => {
+    if (listType) {
+      out.push(`</${listType}>`);
+      listType = '';
+    }
+  };
+  for (const line of lines) {
+    if (code !== null) {
+      if (line.startsWith('```')) {
+        out.push(`<pre class="md-code${codeLang ? ` language-${escapeHtml(codeLang)}` : ''}"><code>${escapeHtml(code.join('\n'))}</code></pre>`);
+        code = null;
+        codeLang = '';
+      } else {
+        code.push(line);
+      }
+      continue;
+    }
+    if (line.startsWith('```')) {
+      closeList();
+      code = [];
+      codeLang = line.slice(3).trim();
+      continue;
+    }
+    if (!line.trim()) {
+      closeList();
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      closeList();
+      const level = heading[1].length;
+      out.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
+      continue;
+    }
+    if (/^\s*(---+|___+|\*\*\*+)\s*$/.test(line)) {
+      closeList();
+      out.push('<hr>');
+      continue;
+    }
+    const quote = line.match(/^>\s?(.*)$/);
+    if (quote) {
+      closeList();
+      out.push(`<blockquote>${inlineMarkdown(quote[1])}</blockquote>`);
+      continue;
+    }
+    const bullet = line.match(/^\s*[-*+]\s+(.*)$/);
+    if (bullet) {
+      if (listType !== 'ul') {
+        closeList();
+        out.push('<ul>');
+        listType = 'ul';
+      }
+      out.push(`<li>${inlineMarkdown(bullet[1])}</li>`);
+      continue;
+    }
+    const ordered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (ordered) {
+      if (listType !== 'ol') {
+        closeList();
+        out.push('<ol>');
+        listType = 'ol';
+      }
+      out.push(`<li>${inlineMarkdown(ordered[1])}</li>`);
+      continue;
+    }
+    closeList();
+    out.push(`<p>${inlineMarkdown(line)}</p>`);
+  }
+  if (code !== null) {
+    out.push(`<pre class="md-code${codeLang ? ` language-${escapeHtml(codeLang)}` : ''}"><code>${escapeHtml(code.join('\n'))}</code></pre>`);
+  }
+  closeList();
+  return out.join('');
+}
+
+function renderAssistantBody(el, text) {
+  const body = el.querySelector('.msg-body');
+  if (body) body.innerHTML = renderMarkdown(text);
+}
+
+let markdownRenderTimer = null;
+let pendingMarkdown = null;
+
+function cancelAssistantRender() {
+  if (markdownRenderTimer) clearTimeout(markdownRenderTimer);
+  markdownRenderTimer = null;
+  pendingMarkdown = null;
+}
+
+function scheduleAssistantRender(el) {
+  pendingMarkdown = { el, text: state.assistantText };
+  if (markdownRenderTimer) return;
+  markdownRenderTimer = setTimeout(() => {
+    markdownRenderTimer = null;
+    const pending = pendingMarkdown;
+    pendingMarkdown = null;
+    if (!pending) return;
+    renderAssistantBody(pending.el, pending.text);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }, 80);
+}
+
+function flushAssistantRender(el) {
+  const text = state.assistantText;
+  cancelAssistantRender();
+  if (el) {
+    renderAssistantBody(el, text);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+}
+
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
@@ -148,6 +285,7 @@ function applySessionMode() {
 
 async function selectSession(sessionId) {
   state.currentSessionId = sessionId;
+  cancelAssistantRender();
   state.assistantEl = null;
   state.assistantText = '';
   $('routeCard').classList.add('hidden');
@@ -177,6 +315,7 @@ async function selectSession(sessionId) {
 function clearChat() {
   state.currentSessionId = null;
   state.currentSession = null;
+  cancelAssistantRender();
   state.assistantEl = null;
   state.assistantText = '';
   $('chatTitle').textContent = '未选择会话';
@@ -214,7 +353,8 @@ function appendMessage(role, text) {
     el.innerHTML = `<div class="msg-meta">${role === 'peer' ? 'peer · 人工回复' : 'assistant'}</div>`;
     const body = document.createElement('div');
     body.className = 'msg-body';
-    body.textContent = text;
+    if (role === 'assistant') body.innerHTML = renderMarkdown(text);
+    else body.textContent = text;
     el.appendChild(body);
   } else {
     el.textContent = text;
@@ -229,37 +369,84 @@ function ensureAssistant() {
   clearEmpty();
   const el = document.createElement('div');
   el.className = 'msg assistant';
-  el.innerHTML = '<div class="msg-meta">assistant</div><div class="msg-body"></div>';
+  el.innerHTML = '<div class="msg-meta">assistant</div>' +
+    '<div class="msg-process hidden"><details class="process"><summary>思考过程</summary><div class="process-body"><div class="process-reasoning"></div><div class="process-tools"></div></div></details></div>' +
+    '<div class="msg-body"></div>';
   messagesEl.appendChild(el);
   state.assistantEl = el;
   state.assistantText = '';
   return el;
 }
 
+function processBlocks(el) {
+  const wrapper = el.querySelector('.msg-process');
+  wrapper?.classList.remove('hidden');
+  return {
+    reasoning: el.querySelector('.process-reasoning'),
+    tools: el.querySelector('.process-tools'),
+  };
+}
+
+function updateProcessSummary(el, finished = false) {
+  const summary = el.querySelector('.process summary');
+  if (!summary) return;
+  const tools = [...el.querySelectorAll('.process-tools .tool-item')];
+  const latest = tools[tools.length - 1];
+  const latestName = latest?.querySelector('.tool-name')?.textContent || '';
+  const running = tools.some((item) => item.classList.contains('running'));
+  const parts = ['思考过程'];
+  if (tools.length) parts.push(`${tools.length} 次工具调用`);
+  if (latestName) parts.push(`最近：${latestName}`);
+  if (running) parts.push('运行中');
+  else if (finished) parts.push('已完成');
+  summary.textContent = parts.join(' · ');
+}
+
+function toolStateLabel(state) {
+  return state === 'done' ? '完成' : state === 'error' ? '失败' : '运行中';
+}
+
+function appendToolRow(tools, data) {
+  let row;
+  if (data.toolId) {
+    row = [...tools.querySelectorAll('.tool-item')].find((item) => item.dataset.toolId === data.toolId);
+  }
+  if (!row) {
+    row = document.createElement('div');
+    row.className = 'tool-item';
+    if (data.toolId) row.dataset.toolId = data.toolId;
+    tools.appendChild(row);
+  }
+  row.classList.toggle('running', data.state === 'running');
+  row.classList.toggle('done', data.state === 'done');
+  row.classList.toggle('error', data.state === 'error');
+  const input = data.input === undefined ? '' : JSON.stringify(data.input, null, 2);
+  const output = data.output === undefined ? '' : JSON.stringify(data.output, null, 2);
+  row.innerHTML = `<div class="tool-head"><span class="tool-name">${escapeHtml(data.name || 'tool')}</span><span class="tool-state ${escapeHtml(data.state || 'running')}">${toolStateLabel(data.state)}</span></div>` +
+    (input ? `<pre class="tool-detail">${escapeHtml(input)}</pre>` : '') +
+    (output ? `<pre class="tool-detail">${escapeHtml(output)}</pre>` : '');
+}
+
 function appendChunk(kind, text) {
   const el = ensureAssistant();
   if (kind === 'reasoning') {
-    let reasoning = el.querySelector('.reasoning:last-of-type');
-    if (!reasoning) {
-      reasoning = document.createElement('div');
-      reasoning.className = 'reasoning';
-      el.appendChild(reasoning);
-    }
-    reasoning.textContent += text;
+    const blocks = processBlocks(el);
+    if (blocks.reasoning) blocks.reasoning.textContent += text;
+    updateProcessSummary(el);
   } else {
-    const body = el.querySelector('.msg-body');
-    body.textContent += text;
     state.assistantText += text;
+    scheduleAssistantRender(el);
   }
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
 function appendTool(data) {
   const el = ensureAssistant();
-  const chip = document.createElement('div');
-  chip.className = 'tool-chip';
-  chip.textContent = `🔧 ${data.name} · ${data.state}`;
-  el.appendChild(chip);
+  const blocks = processBlocks(el);
+  if (!blocks.tools) return;
+  appendToolRow(blocks.tools, data);
+  updateProcessSummary(el);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
 function showRoute(decision) {
@@ -550,8 +737,10 @@ function handleMessage(message) {
     case 'done': {
       const el = ensureAssistant();
       if (!state.assistantText && message.data && message.data.text) {
-        el.querySelector('.msg-body').textContent = message.data.text;
+        state.assistantText = message.data.text;
       }
+      flushAssistantRender(el);
+      updateProcessSummary(el, true);
       state.assistantEl = null;
       state.assistantText = '';
       refreshSessions();

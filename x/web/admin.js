@@ -32,7 +32,7 @@ async function api(path, options = {}) {
 }
 
 async function loadAll() {
-  await Promise.all([loadAdmin(), loadAgents(), loadTopology(), loadSecurity()]);
+  await Promise.all([loadAdmin(), loadAgents(), loadTopology(), loadSecurity(), loadResources()]);
 }
 
 let totpSetupId = '';
@@ -55,6 +55,7 @@ async function startTotpSetup() {
     totpSetupId = data.setupId;
     $('totpSecret').textContent = data.secret;
     $('totpUri').value = data.uri;
+    $('totpQr').innerHTML = data.qrSvg || '';
     $('totpExpires').textContent = new Date(data.expiresAt).toLocaleString();
     $('totpCode').value = '';
     $('totpSetup').classList.remove('hidden');
@@ -98,6 +99,66 @@ async function copyText(text, label) {
   } catch {
     toast('复制失败，请手动选择文本');
   }
+}
+
+function formatBytes(value) {
+  const bytes = Number(value) || 0;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function formatDuration(ms) {
+  const value = Math.max(0, Math.round(Number(ms) || 0));
+  const seconds = Math.floor(value / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m`;
+}
+
+function formatTime(value) {
+  if (!value) return '-';
+  return new Date(value).toLocaleTimeString();
+}
+
+async function loadResources() {
+  const data = await api('/api/admin/resources');
+  const processInfo = data.process || {};
+  const ws = data.ws || {};
+  const sessions = data.sessions || {};
+  const interactions = data.interactions || {};
+  const outbox = data.outbox || {};
+  const pool = data.pool || {};
+  const peers = data.peers || {};
+  const storage = data.storage || {};
+  $('resCpu').textContent = `${processInfo.cpuPercent ?? 0}%`;
+  $('resRss').textContent = formatBytes(processInfo.rss);
+  $('resHeap').textContent = `${formatBytes(processInfo.heapUsed)} / ${formatBytes(processInfo.heapTotal)}`;
+  $('resLoop').textContent = `${processInfo.eventLoop?.p99Ms ?? 0} ms`;
+  $('resUptime').textContent = formatDuration((processInfo.uptimeSec || 0) * 1000);
+  $('resWs').textContent = String(ws.active ?? 0);
+  $('resWsSummary').textContent = `当前 ${ws.active ?? 0} · 累计 ${ws.total ?? 0} · 收 ${ws.messagesIn ?? 0} 条 / ${formatBytes(ws.bytesIn)} · 发 ${ws.messagesOut ?? 0} 条 / ${formatBytes(ws.bytesOut)}`;
+  const rows = (ws.clients || []).map((client) => `
+    <tr>
+      <td class="mono">${escapeHtml(client.id || '-')}</td>
+      <td class="mono">${escapeHtml(client.remoteAddress || '-')}</td>
+      <td>${formatDuration(Date.now() - Number(client.connectedAt || Date.now()))}</td>
+      <td>${client.messagesIn ?? 0} / ${client.messagesOut ?? 0}</td>
+      <td>${formatBytes(client.bytesIn)} / ${formatBytes(client.bytesOut)}</td>
+      <td>${formatBytes(client.bufferedAmount)}</td>
+      <td>${formatTime(client.lastSeenAt)}</td>
+    </tr>`).join('');
+  $('resWsRows').innerHTML = rows || '<tr><td colspan="7" class="muted">暂无连接</td></tr>';
+  $('resSessions').textContent = String(sessions.total ?? 0);
+  $('resStatuses').textContent = Object.entries(sessions.statuses || {}).map(([key, value]) => `${key}:${value}`).join(' · ') || '-';
+  $('resInteractions').textContent = `${interactions.active ?? 0}（pending ${interactions.pending ?? 0}）`;
+  $('resOutbox').textContent = `${outbox.pending ?? 0}（max attempts ${outbox.maxAttempts ?? 0}）`;
+  $('resPool').textContent = `${pool.active ?? 0} active / ${pool.queued ?? 0} queued`;
+  $('resPeers').textContent = `${peers.active?.length ?? 0} active / ${peers.configured ?? 0} configured`;
+  $('resStorage').textContent = `DB ${formatBytes(storage.dbBytes)} · WAL ${formatBytes(storage.walBytes)}`;
 }
 
 let mermaidPromise;
@@ -528,6 +589,36 @@ $('agentForm').onsubmit = async (event) => {
 $('agentCancelEdit').onclick = resetAgentForm;
 $('refreshAgents').onclick = () => loadAgents().catch((error) => toast(error.message));
 $('refreshTopology').onclick = () => loadTopology().catch((error) => toast(error.message));
+$('refreshResources').onclick = () => loadResources().catch((error) => toast(error.message));
+function setupAdminNav() {
+  const root = $('adminContent');
+  const nav = $('adminNav');
+  if (!root || !nav) return;
+  const buttons = [...nav.querySelectorAll('button[data-target]')];
+  const activate = (id) => {
+    for (const button of buttons) button.classList.toggle('active', button.dataset.target === id);
+  };
+  for (const button of buttons) {
+    button.onclick = () => {
+      const target = $(button.dataset.target);
+      if (!target) return;
+      activate(button.dataset.target);
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  }
+  if (!('IntersectionObserver' in window)) return;
+  const observer = new IntersectionObserver((entries) => {
+    const visible = entries
+      .filter((entry) => entry.isIntersecting)
+      .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+    if (visible?.target?.id) activate(visible.target.id);
+  }, { root: null, rootMargin: '-10% 0px -70% 0px', threshold: 0 });
+  for (const button of buttons) {
+    const target = $(button.dataset.target);
+    if (target) observer.observe(target);
+  }
+}
+
 $('refreshSecurity').onclick = () => loadSecurity().catch((error) => toast(error.message));
 $('enableTotp').onclick = () => startTotpSetup();
 $('confirmTotp').onclick = () => confirmTotp();
@@ -548,6 +639,7 @@ async function boot() {
   try {
     await api('/api/admin/identity');
     $('adminContent').classList.remove('hidden');
+    setupAdminNav();
     await loadAll();
   } catch (error) {
     localStorage.removeItem('x-admin-token');
@@ -565,4 +657,8 @@ setInterval(() => {
 
 setInterval(() => {
   if (!document.hidden) loadTopology().catch(() => {});
+}, 3000);
+
+setInterval(() => {
+  if (!document.hidden) loadResources().catch(() => {});
 }, 3000);

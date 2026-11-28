@@ -1,11 +1,12 @@
 import type { LlmConfig } from '../config/config';
 import { silentLogger, type Logger } from '../logger';
-import type { CapabilityEntry } from '../protocol/types';
+import type { CapabilityEntry, ChatMessage } from '../protocol/types';
 
 export interface LlmChoiceInput {
   text: string;
   candidates: CapabilityEntry[];
   traceId: string;
+  recentMessages?: ChatMessage[];
 }
 
 export interface LlmChoice {
@@ -63,7 +64,14 @@ export class OpenAiLlmDecider implements LlmDecider {
             },
             {
               role: 'user',
-              content: JSON.stringify({ task: truncate(input.text, 4000), candidates }),
+              content: JSON.stringify({
+                task: truncate(input.text, 4000),
+                recentMessages: (input.recentMessages ?? []).slice(-5).map((message) => ({
+                  role: message.role,
+                  content: truncate(message.content, 2000),
+                })),
+                candidates,
+              }),
             },
           ],
         }),

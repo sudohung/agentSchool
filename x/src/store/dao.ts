@@ -444,6 +444,21 @@ export class MessageStore {
     return Number(row.seq) + 1;
   }
 
+  listRecent(sessionId: string, limit = 5): StoredMessage[] {
+    const rows = this.db
+      .prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?')
+      .all(sessionId, limit) as Record<string, unknown>[];
+    return rows.reverse().map((row) => ({
+      id: String(row.id),
+      sessionId: String(row.session_id),
+      seq: Number(row.seq),
+      role: String(row.role),
+      content: String(row.content),
+      traceId: String(row.trace_id),
+      createdAt: Number(row.created_at),
+    }));
+  }
+
   list(sessionId: string, limit = 200): StoredMessage[] {
     return (this.db.prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC LIMIT ?').all(sessionId, limit) as Record<string, unknown>[]).map(
       (row) => ({

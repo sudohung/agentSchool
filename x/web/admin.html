@@ -6,7 +6,7 @@
 <title>X · 管理端</title>
 <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body class="admin-page">
 <header class="topbar">
   <div class="brand">
     <span class="logo">X</span>
@@ -21,6 +21,16 @@
 </header>
 
 <div id="adminContent" class="admin hidden">
+  <div class="admin-shell">
+    <aside id="adminNav" class="admin-nav" aria-label="管理功能导航">
+      <div class="section-label">功能导航</div>
+      <button type="button" data-target="topologyView" class="active">X-Route 拓扑</button>
+      <button type="button" data-target="resourcesView">资源监控</button>
+      <button type="button" data-target="adminView">连接管理</button>
+      <button type="button" data-target="agentsView">Agent 池</button>
+      <button type="button" data-target="securityView">安全设置</button>
+    </aside>
+    <div class="admin-main">
 <section id="topologyView">
   <div class="admin-head">
     <div>
@@ -34,6 +44,43 @@
     <div id="topologyDiagram" class="diagram topology-diagram">
       <div class="muted">暂无拓扑数据</div>
     </div>
+  </div>
+</section>
+
+<section id="resourcesView">
+  <div class="admin-head">
+    <div>
+      <h2>资源监控</h2>
+      <p class="muted">本机 X 进程、WebSocket 连接、会话队列和持久化状态。</p>
+    </div>
+    <button id="refreshResources" class="ghost">刷新</button>
+  </div>
+
+  <div class="metric-grid">
+    <div class="metric-card"><div class="metric-label">CPU</div><div id="resCpu" class="metric-value">-</div></div>
+    <div class="metric-card"><div class="metric-label">RSS 内存</div><div id="resRss" class="metric-value">-</div></div>
+    <div class="metric-card"><div class="metric-label">Heap</div><div id="resHeap" class="metric-value">-</div></div>
+    <div class="metric-card"><div class="metric-label">事件循环延迟 P99</div><div id="resLoop" class="metric-value">-</div></div>
+    <div class="metric-card"><div class="metric-label">运行时长</div><div id="resUptime" class="metric-value">-</div></div>
+    <div class="metric-card"><div class="metric-label">WS 连接</div><div id="resWs" class="metric-value">-</div></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">WebSocket 连接</div>
+    <div id="resWsSummary" class="muted">暂无连接</div>
+    <table class="peer-table resource-table">
+      <thead><tr><th>ID</th><th>来源</th><th>在线</th><th>收 / 发</th><th>字节</th><th>Buffer</th><th>最后活跃</th></tr></thead>
+      <tbody id="resWsRows"><tr><td colspan="7" class="muted">暂无连接</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="metric-grid">
+    <div class="metric-card"><div class="metric-label">会话</div><div id="resSessions" class="metric-value">-</div><div id="resStatuses" class="muted">-</div></div>
+    <div class="metric-card"><div class="metric-label">待处理交互</div><div id="resInteractions" class="metric-value">-</div></div>
+    <div class="metric-card"><div class="metric-label">Outbox pending</div><div id="resOutbox" class="metric-value">-</div></div>
+    <div class="metric-card"><div class="metric-label">Agent Pool</div><div id="resPool" class="metric-value">-</div></div>
+    <div class="metric-card"><div class="metric-label">Peer</div><div id="resPeers" class="metric-value">-</div></div>
+    <div class="metric-card"><div class="metric-label">SQLite</div><div id="resStorage" class="metric-value">-</div></div>
   </div>
 </section>
 
@@ -151,7 +198,8 @@
     <button id="enableTotp" class="primary" type="button" style="margin-top:12px">开启双因素认证</button>
 
     <div id="totpSetup" class="hidden" style="margin-top:16px">
-      <p class="muted">用手机认证器扫描 URI 或手动输入密钥，然后输入当前的 6 位验证码完成绑定。</p>
+      <p class="muted">用手机认证器扫描二维码，或复制密钥手动添加，然后输入当前的 6 位验证码完成绑定。</p>
+      <div id="totpQr" class="totp-qr"></div>
       <div class="identity-grid">
         <div><div class="muted">Secret</div><div id="totpSecret" class="mono">-</div></div>
         <div><div class="muted">有效期</div><div id="totpExpires" class="muted">-</div></div>
@@ -168,7 +216,8 @@
     </div>
   </div>
 </section>
-
+    </div>
+  </div>
 </div>
 <div id="toast" class="toast hidden"></div>
 <script src="admin.js"></script>

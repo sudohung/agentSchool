@@ -68,7 +68,7 @@ export interface SessionManagerOptions {
 
 interface ExecutionSink {
   chunk(kind: 'text' | 'reasoning', text: string, partId?: string, turnId?: string): void;
-  tool(payload: { name: string; state: 'running' | 'done' | 'error'; input?: unknown; output?: unknown }): void;
+  tool(payload: { toolId?: string; name: string; state: 'running' | 'done' | 'error'; input?: unknown; output?: unknown }): void;
   question(payload: { questionId: string; text: string; options?: string[] }): void;
   permission(payload: { permissionId: string; title: string; type?: string }): void;
   done(text: string): void;
@@ -345,6 +345,12 @@ export class SessionManager {
     if (options.tags) {
       this.options.store.sessions.update(sessionId, { tags: options.tags });
     }
+    const recentMessages = this.options.store.messages
+      .listRecent(sessionId, 5)
+      .map((message) => ({
+        role: message.role === 'assistant' ? 'assistant' as const : 'user' as const,
+        content: message.content,
+      }));
     this.options.store.messages.append({ sessionId, role: 'user', content: text, traceId });
     this.emit({ type: 'message', sessionId, turnId, at: Date.now(), data: { role: 'user', content: text } });
 
@@ -353,6 +359,7 @@ export class SessionManager {
       traceId,
       tags: options.tags ?? session.tags,
       target: options.target,
+      recentMessages,
     });
     this.emit({ type: 'route', sessionId, at: Date.now(), data: decision });
     this.options.store.turns.create({ id: turnId, sessionId, promptId, status: 'queued' });
@@ -393,7 +400,9 @@ export class SessionManager {
       this.acquireAborts.delete(sessionId);
     }
     const execution = this.executionsByXSession.get(sessionId);
-    if (execution && execution.kind === 'local') {
+    if (execution?.kind === 'inbound') {
+      await this.abortInboundTurn(sessionId, execution);
+    } else if (execution?.kind === 'local') {
       try {
         await execution.client.abort(execution.ocSessionId);
       } catch (error) {
@@ -472,7 +481,9 @@ export class SessionManager {
       pending.reject(new Error('session closed'));
     }
     const execution = this.executionsByXSession.get(sessionId);
-    if (execution && execution.kind === 'local') {
+    if (execution?.kind === 'inbound') {
+      await this.cancelInbound(sessionId, execution, undefined, reason);
+    } else if (execution?.kind === 'local') {
       try {
         await execution.client.abort(execution.ocSessionId);
       } catch (error) {
@@ -2544,6 +2555,7 @@ export class SessionManager {
         } else if (part.type === 'tool') {
           const status = part.state?.status;
           execution.sink.tool({
+            toolId: partId,
             name: part.tool ?? 'tool',
             state: status === 'completed' || status === 'done' ? 'done' : status === 'error' ? 'error' : 'running',
             input: part.state?.input,

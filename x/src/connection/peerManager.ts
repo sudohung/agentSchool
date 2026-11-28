@@ -1,7 +1,7 @@
 import WebSocket from 'ws';
 import type { IncomingMessage } from 'node:http';
 import type { Identity, PeerConfig } from '../config/config';
-import { createLogger, type Logger } from '../logger';
+import { createLogger, errorFields, type Logger } from '../logger';
 import { parseEnvelope } from '../protocol/envelope';
 import type { CapabilityEntry, Envelope, MessageType, PayloadByType, PeerDescriptorPayload } from '../protocol/types';
 import { PeerLink, type SecureFrameMode, type SendMeta, type SocketLike } from './peerLink';
@@ -597,7 +597,7 @@ export class PeerManager {
         this.logger.error('message handler failed', {
           peerId: link.peerId,
           type: envelope.type,
-          error: (error as Error).message,
+          ...errorFields(error),
         });
       });
     });

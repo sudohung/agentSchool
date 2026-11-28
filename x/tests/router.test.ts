@@ -107,6 +107,27 @@ describe('router', () => {
     expect(decisionModule.calls).toHaveLength(0);
   });
 
+  it('passes the latest five conversation messages to the LLM decision', async () => {
+    const decisionModule = new FakeDecision({ peerId: 'x-c', confidence: 0.9, reason: 'history match' });
+    const { router } = setup({ decision: decisionModule });
+    const recentMessages = [
+      { role: 'user' as const, content: 'first' },
+      { role: 'assistant' as const, content: 'second' },
+      { role: 'user' as const, content: 'third' },
+      { role: 'assistant' as const, content: 'fourth' },
+      { role: 'user' as const, content: 'fifth' },
+      { role: 'assistant' as const, content: 'sixth' },
+    ];
+    await router.route({ text: 'next', traceId: 't', tags: ['gpu'], recentMessages });
+    expect(decisionModule.calls[0].recentMessages?.map((message) => message.content)).toEqual([
+      'second',
+      'third',
+      'fourth',
+      'fifth',
+      'sixth',
+    ]);
+  });
+
   it('uses the peer decision module when multiple remote peers match tags', async () => {
     const decisionModule = new FakeDecision({ peerId: 'x-c', confidence: 0.9, reason: 'ML domain' });
     const { router } = setup({ decision: decisionModule });

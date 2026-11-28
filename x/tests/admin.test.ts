@@ -261,9 +261,10 @@ describe('admin TOTP setup from the console', () => {
       method: 'POST',
       headers: { authorization: `Bearer ${loginBody.adminToken}` },
     });
-    const beginBody = (await begin.json()) as { setupId: string; secret: string; uri: string };
+    const beginBody = (await begin.json()) as { setupId: string; secret: string; uri: string; qrSvg: string };
     expect(begin.status).toBe(200);
     expect(beginBody.uri).toContain('otpauth://totp/');
+    expect(beginBody.qrSvg).toContain('<svg');
     const confirm = await fetch(`${base}/api/admin/auth/totp/confirm`, {
       method: 'POST',
       headers: { authorization: `Bearer ${loginBody.adminToken}`, 'content-type': 'application/json' },
