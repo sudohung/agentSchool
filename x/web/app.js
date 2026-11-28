@@ -128,13 +128,22 @@ function setChatSub(text) {
 
 function applySessionMode() {
   const remote = state.currentSession?.channel === 'peer';
+  const frozen = state.currentSession?.status === 'frozen';
   $('target').classList.toggle('hidden', remote);
-  $('target').disabled = remote;
+  $('target').disabled = remote || frozen;
   $('remoteSessionBadge').classList.toggle('hidden', !remote);
+  $('remoteSessionBadge').textContent = frozen ? '远端已删除 · 已冻结' : '远端会话';
   $('newSession').classList.toggle('hidden', state.sessionScope === 'remote');
-  $('input').placeholder = remote
-    ? `向 peer:${state.currentSession?.peerId || ''} 发送人工回复`
-    : '输入任务，Enter 发送，Shift+Enter 换行';
+  $('abortBtn').disabled = frozen;
+  $('cancelBtn').disabled = frozen;
+  $('input').disabled = frozen;
+  const sendButton = document.querySelector('#composer button[type="submit"]');
+  if (sendButton) sendButton.disabled = frozen;
+  $('input').placeholder = frozen
+    ? '远端已删除，本会话已冻结；仅可删除本地副本'
+    : remote
+      ? `向 peer:${state.currentSession?.peerId || ''} 发送人工回复`
+      : '输入任务，Enter 发送，Shift+Enter 换行';
 }
 
 async function selectSession(sessionId) {
@@ -149,7 +158,7 @@ async function selectSession(sessionId) {
     applySessionMode();
     $('chatTitle').textContent = data.session.title || sessionId;
     const remote = data.session.channel === 'peer';
-    setChatSub(`${data.session.status}${remote ? ' · 远端接入 peer:' + (data.session.peerId || '') : data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
+    setChatSub(`${data.session.status}${data.session.status === 'frozen' ? ' · 远端已删除，仅可删除本地副本' : ''}${remote ? ' · 远端接入 peer:' + (data.session.peerId || '') : data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
     messagesEl.innerHTML = '';
     for (const message of data.messages || []) {
       appendMessage(message.role || 'user', message.content);
@@ -497,10 +506,16 @@ function handleMessage(message) {
     return;
   }
   switch (message.type) {
-    case 'status':
-      setChatSub(message.data.status);
-      if (message.data.status === 'done' || message.data.status === 'error') refreshSessions();
+    case 'status': {
+      const status = message.data?.status;
+      if (state.currentSession && status) {
+        state.currentSession.status = status;
+        if (status === 'frozen') applySessionMode();
+      }
+      setChatSub(status);
+      if (status === 'done' || status === 'error' || status === 'frozen') refreshSessions();
       break;
+    }
     case 'session':
       if (message.data?.deleted) {
         if (state.currentSessionId === message.sessionId) clearChat();
@@ -643,21 +658,24 @@ for (const button of document.querySelectorAll('.session-scope-tabs button')) {
 }
 
 $('abortBtn').onclick = () => {
-  if (!state.currentSessionId) return;
+  if (!state.currentSessionId || state.currentSession?.status === 'frozen') return;
   send({ type: 'command', command: 'abort', sessionId: state.currentSessionId });
 };
 
 $('cancelBtn').onclick = () => {
-  if (state.currentSessionId) send({ type: 'cancel', sessionId: state.currentSessionId });
+  if (!state.currentSessionId || state.currentSession?.status === 'frozen') return;
+  send({ type: 'cancel', sessionId: state.currentSessionId });
 };
 
 $('composer').onsubmit = async (event) => {
   event.preventDefault();
+  if (state.currentSession?.status === 'frozen') return toast('远端会话已删除，仅可删除本地副本');
   const input = $('input');
   const text = input.value.trim();
   if (!text) return;
   let sessionId = state.currentSessionId;
   if (state.currentSession?.channel === 'peer') {
+    if (state.currentSession?.status === 'frozen') return toast('远端会话已删除，仅可删除本地副本');
     send({ type: 'manual_reply', sessionId, text });
     input.value = '';
     return;

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 
@@ -389,6 +389,24 @@ function buildBuiltinDecisionProfile(
 export interface LoadConfigOptions {
   configDir?: string;
   requireIdentity?: boolean;
+}
+
+export function saveAdminTotpSecret(configDir: string, secret: string): void {
+  const path = join(configDir, 'x.json');
+  if (!existsSync(path)) {
+    throw new Error(`missing config file: ${path}`);
+  }
+  const current = readJson(path) as Record<string, unknown>;
+  if (!current || typeof current !== 'object' || Array.isArray(current)) {
+    throw new Error(`invalid config file: ${path}`);
+  }
+  current.adminTotpSecret = secret;
+  writeFileSync(path, `${JSON.stringify(current, null, 2)}\n`, { mode: 0o600 });
+  try {
+    chmodSync(path, 0o600);
+  } catch {
+    // best effort; Windows or restricted filesystems may not support this
+  }
 }
 
 export function loadConfig(options: LoadConfigOptions = {}): XConfig {

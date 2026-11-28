@@ -116,7 +116,7 @@ npx tsx src/main.ts identity --private
 | `host` / `port` | `0.0.0.0` / `8788` | Web 接入监听地址与端口 |
 | `adminPort` | `8789` | 管理端监听端口（Peer/Agent/指标） |
 | `authToken` | `change-me` | Web/HTTP 访问 Token，**必须修改** |
-| `adminTotpSecret` | 无 | 可选；管理端 TOTP 基密钥，启用后管理 API 需要先登录换会话 Token |
+| `adminTotpSecret` | 无 | 可选；管理端 TOTP 基密钥，启用后管理 API 需要先登录换会话 Token；也可在管理端「安全设置」中生成 |
 | `peerPsk` | 无 | 可选；X-X 握手 PSK。两端必须配置相同值；配置任一端后双方都必须配置 |
 | `peerPskId` | `default` | 可选；PSK 版本/标识，双方必须一致，便于轮换 |
 | `peerFrameEncryption` | `preferred` | 业务帧加密模式：`off` / `preferred` / `required` |
@@ -467,11 +467,11 @@ server {
    - 文本/思考过程流式展示
    - 工具调用以 chip 展示
    - 权限请求出现审批横幅（允许一次/始终/拒绝）
-   - 「中断」发送 `command=abort`，立即中止当前 Agent 会话
-   - 「取消」会中止本地 opencode 或通知远端取消
+   - 「中断」发送 `command=abort`，只中止当前 turn；远端绑定保留，后续可继续复用
+   - 「取消」会中止当前执行、清空队列并关闭远端绑定；历史保留，下一条消息会用新的 openId 重开远端会话
 6. 左侧能力面板展示本机与远端 Agent 的健康状态、标签与来源。
-7. 左侧「本机会话 / 远端接入」分开列表：远端接入会话只能人工回复，target 固定为来源 Peer；回复通过 `peer.manual_reply` 写回 A 原会话，不会新建 A 会话。
-8. 管理端 `http://<host>:8789` 登录页：输入 `authToken`；若配置了 `adminTotpSecret`，再输入认证器 6 位验证码。验证成功后才展示管理内容。
+7. 左侧「本机会话 / 远端接入」分开列表：远端接入会话只能人工回复，target 固定为来源 Peer；回复通过 `peer.manual_reply` 写回 A 原会话，不会新建 A 会话。远端 X 删除后会置为 `frozen`，本侧禁止回复/取消/继续执行，仅允许删除本地副本。
+8. 管理端 `http://<host>:8789` 登录页：输入 `authToken`；若配置了 `adminTotpSecret`，再输入认证器 6 位验证码。验证成功后才展示管理内容。未开启时可在管理端「安全设置」中生成密钥、复制 URI/密钥并输入验证码开启；由环境变量 `X_ADMIN_TOTP_SECRET` 管理时，管理端只读。
 9. 管理端「连接管理」：
    - 查看本机 `nodeId`、公钥与指纹（可一键复制）
    - 查看所有 peer 的 URL、方向、连接状态、重试次数
@@ -500,7 +500,7 @@ server {
 | `POST /api/sessions/:id/messages` | 发送消息 `{text, target?, tags?}`；入站 peer 会话拒绝，需用 `/reply` |
 | `POST /api/sessions/:id/reply` | 入站 peer 会话人工回复，写入原远端会话 |
 | `DELETE /api/sessions/:id` | 删除会话及其消息；运行中会先中止并通知远端 |
-| `POST /api/sessions/:id/cancel` | 取消 |
+| `POST /api/sessions/:id/cancel` | 取消会话并清理远端绑定；历史保留，后续消息重新 open |
 | `GET /api/interactions` | 查询待处理/失败/提交中的 interactions |
 | `POST /api/sessions/:id/interactions/:interactionId/respond` | 统一回复权限或问题 `{kind, response?, text?, answers?}` |
 | `POST /api/sessions/:id/approve` | 兼容旧审批接口 `{permissionId, response: once\|always\|reject}` |
@@ -513,7 +513,9 @@ server {
 | `DELETE /api/admin/peers/:id` | 删除连接（同时断开） |
 | `POST /api/admin/peers/:id/connect` | 主动连接/重连 |
 | `POST /api/admin/peers/:id/disconnect` | 断开并停止自动重连 |
-| `GET /api/admin/auth/config` | 查询是否启用管理端 TOTP |
+| `GET /api/admin/auth/config` | 查询是否启用管理端 TOTP，以及是否由环境变量管理 |
+| `POST /api/admin/auth/totp/begin` | 管理端生成待确认 TOTP 密钥和 otpauth URI |
+| `POST /api/admin/auth/totp/confirm` | `{setupId, code}` 验证并写入 `x.json`，返回新的 adminToken |
 | `POST /api/admin/auth` | `{token, code}` 验证并返回短时 admin session Token |
 | `GET /api/admin/identity` | 本机 nodeId、公钥、指纹 |
 | `GET /api/admin/topology` | X-Route 拓扑数据：本机、Agent、Peer、远端能力 |

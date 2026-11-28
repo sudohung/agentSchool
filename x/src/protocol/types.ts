@@ -158,10 +158,12 @@ export interface SessionAcceptPayload {
   profileId?: string;
   features?: string[];
   epoch?: string;
+  openId?: string;
 }
 
 export interface SessionRejectPayload {
   reason: string;
+  openId?: string;
 }
 
 export interface PromptPayload {
@@ -279,16 +281,20 @@ export interface ErrorPayload {
 export interface CancelPayload {
   sessionId: string;
   cancelId?: string;
+  turnId?: string;
+  mode?: 'turn' | 'session';
 }
 
 export interface SessionClosePayload {
   sessionId: string;
   reason?: string;
+  openId?: string;
 }
 
 export interface SessionClosedPayload {
   sessionId: string;
   reason?: string;
+  openId?: string;
 }
 
 export interface PromptAckPayload {
@@ -300,6 +306,8 @@ export interface PromptAckPayload {
 export interface CancelAckPayload {
   sessionId: string;
   cancelId?: string;
+  turnId?: string;
+  mode?: 'turn' | 'session';
   state: 'cancelled' | 'already-done' | 'unknown';
 }
 

@@ -110,6 +110,7 @@ interface PendingRemoteOpen {
 
 interface RemoteOutbound {
   peerId: string;
+  openId: string;
   remoteSessionId: string;
   text: string;
   turnId: string;
@@ -150,6 +151,7 @@ export class SessionManager {
   private readonly executions = new Map<string, Execution>();
   private readonly executionsByXSession = new Map<string, Execution>();
   private readonly pendingOpens = new Map<string, PendingRemoteOpen>();
+  private readonly pendingOpenIds = new Map<string, string>();
   private readonly remoteOutbound = new Map<string, RemoteOutbound>();
   private readonly completions = new Map<string, Completion>();
   private readonly localSessions = new Map<string, { profileId: string; ocSessionId: string }>();
@@ -380,14 +382,18 @@ export class SessionManager {
     return decision;
   }
 
-  async cancel(sessionId: string): Promise<void> {
+  async abortTurn(sessionId: string): Promise<void> {
+    const session = this.options.store.sessions.get(sessionId);
+    if (!session || session.status === 'frozen') {
+      return;
+    }
     const acquire = this.acquireAborts.get(sessionId);
     if (acquire) {
       acquire.abort();
       this.acquireAborts.delete(sessionId);
     }
     const execution = this.executionsByXSession.get(sessionId);
-    if (execution) {
+    if (execution && execution.kind === 'local') {
       try {
         await execution.client.abort(execution.ocSessionId);
       } catch (error) {
@@ -398,27 +404,27 @@ export class SessionManager {
     this.clearPendingPrompt(sessionId);
     const remote = this.remoteOutbound.get(sessionId);
     if (remote) {
+      this.failPendingOutbox(sessionId, remote.peerId);
       if (this.options.peers.isActive(remote.peerId)) {
         this.options.peers.sendTo(
           remote.peerId,
           'cancel',
-          { sessionId, cancelId: randomUUID() },
+          { sessionId, cancelId: randomUUID(), turnId: remote.turnId, mode: 'turn' },
           { corrId: sessionId },
         );
       }
-      this.remoteOutbound.delete(sessionId);
-    }
-    const queue = this.queues.get(sessionId);
-    if (queue) {
-      queue.items = [];
-      if (queue.current) {
+      this.finishTurn(sessionId, 'cancelled', { turnId: remote.turnId });
+    } else if (!execution) {
+      const queue = this.queues.get(sessionId);
+      if (queue?.current) {
         this.finishTurn(sessionId, 'cancelled', { turnId: queue.current.turnId });
       }
-    } else if (!execution && !remote) {
-      this.options.store.sessions.update(sessionId, { status: 'cancelled', queueState: 'idle' });
-      this.emit({ type: 'status', sessionId, at: Date.now(), data: { status: 'cancelled' } });
     }
     this.interactions.resolveSession(sessionId);
+  }
+
+  async cancel(sessionId: string): Promise<void> {
+    await this.closeSession(sessionId, 'cancelled');
   }
 
   async deleteSession(sessionId: string): Promise<boolean> {
@@ -431,6 +437,7 @@ export class SessionManager {
       if (!key.endsWith(`:${sessionId}`)) continue;
       clearTimeout(pending.timer);
       this.pendingOpens.delete(key);
+      this.pendingOpenIds.delete(key);
       pending.reject(new Error('session deleted'));
     }
     this.queues.delete(sessionId);
@@ -452,9 +459,40 @@ export class SessionManager {
     if (!session) {
       return;
     }
+    const acquire = this.acquireAborts.get(sessionId);
+    if (acquire) {
+      acquire.abort();
+      this.acquireAborts.delete(sessionId);
+    }
+    for (const [key, pending] of [...this.pendingOpens.entries()]) {
+      if (!key.endsWith(`:${sessionId}`)) continue;
+      clearTimeout(pending.timer);
+      this.pendingOpens.delete(key);
+      this.pendingOpenIds.delete(key);
+      pending.reject(new Error('session closed'));
+    }
     const execution = this.executionsByXSession.get(sessionId);
-    if (execution) {
-      await this.cancel(sessionId);
+    if (execution && execution.kind === 'local') {
+      try {
+        await execution.client.abort(execution.ocSessionId);
+      } catch (error) {
+        this.log.warn('abort failed', { error: (error as Error).message });
+      }
+      this.finishExecution(execution, new Error(reason), 'cancelled');
+    }
+    const remote = this.remoteOutbound.get(sessionId);
+    const remotePeer = remote?.peerId ?? (session.channel !== 'peer' ? session.peerId : undefined);
+    if (remotePeer) {
+      this.failPendingOutbox(sessionId, remotePeer);
+      if (session.remoteSessionId && this.options.peers.isActive(remotePeer)) {
+        this.options.peers.sendTo(
+          remotePeer,
+          'session.close',
+          { sessionId, reason, openId: remote?.openId },
+          { corrId: sessionId },
+        );
+      }
+      this.remoteOutbound.delete(sessionId);
     }
     if (session.channel === 'peer' && session.peerId) {
       const upstream = session.externalRef?.split(':').slice(1).join(':') ?? session.remoteSessionId;
@@ -467,18 +505,29 @@ export class SessionManager {
         );
       }
     }
-    const remote = this.remoteOutbound.get(sessionId);
-    if (remote && this.options.peers.isActive(remote.peerId)) {
-      this.options.peers.sendTo(
-        remote.peerId,
-        'session.close',
-        { sessionId, reason },
-        { corrId: sessionId },
-      );
-      this.remoteOutbound.delete(sessionId);
+    this.failPendingOutbox(sessionId, session.peerId);
+    this.clearPendingPrompt(sessionId);
+    const queue = this.queues.get(sessionId);
+    if (queue) {
+      queue.items = [];
+      if (queue.current) {
+        this.finishTurn(sessionId, 'cancelled', { turnId: queue.current.turnId });
+      }
     }
-    this.options.store.sessions.update(sessionId, { status: 'cancelled', queueState: 'idle' });
+    this.options.store.sessions.update(sessionId, { status: 'cancelled', queueState: 'idle', remoteSessionId: undefined });
+    this.interactions.resolveSession(sessionId);
     this.emit({ type: 'status', sessionId, at: Date.now(), data: { status: 'cancelled' } });
+  }
+
+  private failPendingOutbox(sessionId: string, peerId?: string): void {
+    for (const row of this.persistence.listPending(peerId)) {
+      if (row.sessionId !== sessionId) continue;
+      if (this.persistence.fail) {
+        this.persistence.fail(row.peerId, row.sessionId, row.turnId, row.seq);
+      } else {
+        this.persistence.ack(row.peerId, row.sessionId, row.turnId, row.seq);
+      }
+    }
   }
 
   async approve(sessionId: string, permissionId: string, response: 'once' | 'always' | 'reject'): Promise<void> {
@@ -640,6 +689,9 @@ export class SessionManager {
     if (session.channel !== 'peer' || !session.peerId || !session.remoteSessionId) {
       throw new Error('REMOTE_SESSION_NOT_INBOUND: only inbound peer sessions can use manual reply');
     }
+    if (session.status === 'frozen') {
+      throw new Error('REMOTE_SESSION_FROZEN: remote session was deleted; only local deletion is allowed');
+    }
     const peerId = session.peerId;
     if (!this.options.peers.isActive(peerId)) {
       throw new Error(`peer ${peerId} is not connected`);
@@ -753,6 +805,11 @@ export class SessionManager {
       case 'session.accept': {
         const payload = envelope.payload as PayloadByType['session.accept'];
         const localSessionId = envelope.corrId;
+        const key = `${peerId}:${localSessionId ?? ''}`;
+        if (payload.openId && this.pendingOpenIds.get(key) && this.pendingOpenIds.get(key) !== payload.openId) {
+          this.failOutboxRow(peerId, localSessionId ?? '', payload.openId, 1);
+          return;
+        }
         if (localSessionId) {
           this.options.store.sessions.update(localSessionId, {
             peerId,
@@ -760,9 +817,9 @@ export class SessionManager {
             profileId: payload.profileId,
             status: 'running',
           });
-          this.persistence.ack(peerId, localSessionId, localSessionId, 1);
+          this.persistence.ack(peerId, localSessionId, payload.openId ?? localSessionId, 1);
         }
-        const key = `${peerId}:${envelope.corrId ?? ''}`;
+        this.pendingOpenIds.delete(key);
         const pending = this.pendingOpens.get(key);
         if (pending) {
           clearTimeout(pending.timer);
@@ -773,14 +830,21 @@ export class SessionManager {
       }
       case 'session.reject': {
         const key = `${peerId}:${envelope.corrId ?? ''}`;
+        const localSessionId = envelope.corrId;
+        const rejectPayload = envelope.payload as PayloadByType['session.reject'];
+        const pendingOpenId = this.pendingOpenIds.get(key);
+        if (rejectPayload.openId && pendingOpenId && pendingOpenId !== rejectPayload.openId) {
+          this.failOutboxRow(peerId, localSessionId ?? '', rejectPayload.openId, 1);
+          return;
+        }
+        this.pendingOpenIds.delete(key);
         const pending = this.pendingOpens.get(key);
         if (pending) {
           clearTimeout(pending.timer);
           this.pendingOpens.delete(key);
         }
-        const localSessionId = envelope.corrId;
-        if (localSessionId) this.persistence.ack(peerId, localSessionId, localSessionId, 1);
-        pending?.reject(new Error((envelope.payload as { reason: string }).reason));
+        if (localSessionId) this.persistence.ack(peerId, localSessionId, rejectPayload.openId ?? localSessionId, 1);
+        pending?.reject(new Error(rejectPayload.reason));
         return;
       }
       case 'prompt': {
@@ -904,11 +968,12 @@ export class SessionManager {
       }
       case 'cancel': {
         const payload = envelope.payload as PayloadByType['cancel'];
+        const mode = payload.mode ?? 'session';
         if (!this.isSessionOfPeer(peerId, payload.sessionId)) {
           this.options.peers.sendTo(
             peerId,
             'cancel_ack',
-            { sessionId: payload.sessionId, cancelId: payload.cancelId, state: 'unknown' },
+            { sessionId: payload.sessionId, cancelId: payload.cancelId, turnId: payload.turnId, mode, state: 'unknown' },
             { corrId: payload.sessionId },
           );
           return;
@@ -916,14 +981,18 @@ export class SessionManager {
         const localId = `${peerId}~${payload.sessionId}`;
         const inbound = this.executionsByXSession.get(localId);
         if (inbound) {
-          await this.cancelInbound(localId, inbound, payload.cancelId);
-        } else {
+          if (mode === 'turn') {
+            await this.abortInboundTurn(localId, inbound);
+          } else {
+            await this.cancelInbound(localId, inbound, payload.cancelId);
+          }
+        } else if (mode === 'session') {
           await this.cancel(payload.sessionId);
         }
         this.options.peers.sendTo(
           peerId,
           'cancel_ack',
-          { sessionId: payload.sessionId, cancelId: payload.cancelId, state: 'cancelled' },
+          { sessionId: payload.sessionId, cancelId: payload.cancelId, turnId: payload.turnId, mode, state: 'cancelled' },
           { corrId: payload.sessionId },
         );
         return;
@@ -931,8 +1000,22 @@ export class SessionManager {
       case 'cancel_ack': {
         const payload = envelope.payload as PayloadByType['cancel_ack'];
         if (!this.isSessionOfPeer(peerId, payload.sessionId)) return;
-        this.options.store.sessions.update(payload.sessionId, { status: 'cancelled', queueState: 'idle' });
+        const mode = payload.mode ?? 'session';
+        if (mode === 'turn') {
+          const remote = this.remoteOutbound.get(payload.sessionId);
+          if (payload.turnId && remote?.turnId && remote.turnId !== payload.turnId) {
+            return;
+          }
+          this.finishTurn(payload.sessionId, 'cancelled', { turnId: payload.turnId });
+          return;
+        }
         this.remoteOutbound.delete(payload.sessionId);
+        this.failPendingOutbox(payload.sessionId, peerId);
+        this.options.store.sessions.update(payload.sessionId, {
+          status: 'cancelled',
+          queueState: 'idle',
+          remoteSessionId: undefined,
+        });
         this.finishTurn(payload.sessionId, 'cancelled');
         return;
       }
@@ -942,7 +1025,16 @@ export class SessionManager {
         const localId = `${peerId}~${payload.sessionId}`;
         const inbound = this.executionsByXSession.get(localId);
         if (inbound) {
-          await this.cancelInbound(localId, inbound, undefined, 'closed');
+          await this.cancelInbound(localId, inbound, undefined, payload.reason ?? 'closed');
+        }
+        if (payload.openId) {
+          this.options.store.inbox.remove(peerId, 'session.open', payload.openId);
+        }
+        const closeStatus: SessionStatus = payload.reason === 'deleted' ? 'frozen' : 'cancelled';
+        if (this.options.store.sessions.get(localId)) {
+          this.options.store.sessions.update(localId, { status: closeStatus, queueState: 'idle' });
+          this.interactions.resolveSession(localId);
+          this.emit({ type: 'status', sessionId: localId, at: Date.now(), data: { status: closeStatus } });
         }
         const remote = this.remoteOutbound.get(payload.sessionId);
         if (remote) {
@@ -952,7 +1044,7 @@ export class SessionManager {
         this.options.peers.sendTo(
           peerId,
           'session.closed',
-          { sessionId: payload.sessionId, reason: payload.reason ?? 'closed' },
+          { sessionId: payload.sessionId, reason: payload.reason ?? 'closed', openId: payload.openId },
           { corrId: payload.sessionId },
         );
         return;
@@ -960,8 +1052,19 @@ export class SessionManager {
       case 'session.closed': {
         const payload = envelope.payload as PayloadByType['session.closed'];
         if (!this.isSessionOfPeer(peerId, payload.sessionId)) return;
+        const remote = this.remoteOutbound.get(payload.sessionId);
+        const pendingOpenId = this.pendingOpenIds.get(`${peerId}:${payload.sessionId}`);
+        if (payload.openId && ((remote && remote.openId !== payload.openId) || (pendingOpenId && pendingOpenId !== payload.openId))) {
+          // A late close for an older open attempt must not cancel the new one.
+          return;
+        }
         this.remoteOutbound.delete(payload.sessionId);
-        this.options.store.sessions.update(payload.sessionId, { status: 'cancelled', queueState: 'idle' });
+        this.failPendingOutbox(payload.sessionId, peerId);
+        this.options.store.sessions.update(payload.sessionId, {
+          status: 'cancelled',
+          queueState: 'idle',
+          remoteSessionId: undefined,
+        });
         this.finishTurn(payload.sessionId, 'cancelled');
         return;
       }
@@ -1203,7 +1306,17 @@ export class SessionManager {
   }
 
   private replayOutbox(peerId: string, increment = false): void {
+    const maxAttempts = 5;
     for (const row of this.persistence.listPending(peerId)) {
+      const session = this.options.store.sessions.get(row.sessionId);
+      if (!session || session.status === 'cancelled' || session.status === 'frozen') {
+        this.failOutboxRow(row.peerId, row.sessionId, row.turnId, row.seq);
+        continue;
+      }
+      if (row.attempts >= maxAttempts) {
+        this.failOutboxRow(row.peerId, row.sessionId, row.turnId, row.seq);
+        continue;
+      }
       try {
         this.options.peers.sendTo(peerId, row.type as MessageType, JSON.parse(row.payload) as never, {
           corrId: row.sessionId,
@@ -1215,6 +1328,14 @@ export class SessionManager {
         this.log.warn('outbox replay failed', { peerId, error: (error as Error).message });
         return;
       }
+    }
+  }
+
+  private failOutboxRow(peerId: string, sessionId: string, turnId: string, seq: number): void {
+    if (this.persistence.fail) {
+      this.persistence.fail(peerId, sessionId, turnId, seq);
+    } else {
+      this.persistence.ack(peerId, sessionId, turnId, seq);
     }
   }
 
@@ -1593,14 +1714,21 @@ export class SessionManager {
       }
       const budgeted = applyContextBudget(history, this.options.contextBudgetTokens);
       let remoteSessionId: string;
+      const openId = randomUUID();
+      this.options.store.sessions.update(sessionId, { remoteSessionId: undefined });
       try {
-        remoteSessionId = await this.openRemoteSession(sessionId, peerId, budgeted.messages, item);
+        remoteSessionId = await this.openRemoteSession(sessionId, peerId, budgeted.messages, item, openId);
       } catch (error) {
+        const current = this.options.store.sessions.get(sessionId);
+        if (!current || current.status === 'cancelled' || current.status === 'frozen') {
+          return;
+        }
         this.fail(sessionId, (error as Error).message);
         return;
       }
       remote = {
         peerId,
+        openId,
         remoteSessionId,
         text: item.text,
         turnId: item.turnId,
@@ -1611,6 +1739,7 @@ export class SessionManager {
     } else {
       remote.turnId = item.turnId;
       remote.promptId = item.promptId;
+      remote.startedAt = Date.now();
     }
     const session = this.options.store.sessions.get(sessionId);
     const promptPayload: PayloadByType['prompt'] = {
@@ -1644,19 +1773,23 @@ export class SessionManager {
     peerId: string,
     context: ChatMessage[],
     item: QueueItem,
+    openId: string,
   ): Promise<string> {
     const key = `${peerId}:${sessionId}`;
     return new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingOpens.delete(key);
+        if (this.pendingOpenIds.get(key) === openId) this.pendingOpenIds.delete(key);
+        this.failOutboxRow(peerId, sessionId, openId, 1);
         reject(new Error(`peer ${peerId} did not accept the session in time`));
       }, this.openTimeoutMs);
       timer.unref?.();
       this.pendingOpens.set(key, { resolve, reject, timer });
+      this.pendingOpenIds.set(key, openId);
       const session = this.options.store.sessions.get(sessionId);
       const payload: PayloadByType['session.open'] = {
         sessionId,
-        openId: sessionId,
+        openId,
         title: session?.title ?? sessionId,
         context,
         budgetTokens: this.options.contextBudgetTokens,
@@ -1668,7 +1801,7 @@ export class SessionManager {
       this.persistence.append({
         peerId,
         sessionId,
-        turnId: sessionId,
+        turnId: openId,
         seq: 1,
         type: 'session.open',
         payload,
@@ -1684,6 +1817,8 @@ export class SessionManager {
       } catch (error) {
         clearTimeout(timer);
         this.pendingOpens.delete(key);
+        if (this.pendingOpenIds.get(key) === openId) this.pendingOpenIds.delete(key);
+        this.failOutboxRow(peerId, sessionId, openId, 1);
         reject(error as Error);
       }
     });
@@ -1774,7 +1909,8 @@ export class SessionManager {
   private onRemoteError(sessionId: string, message: string, code?: string): void {
     this.clearPendingPrompt(sessionId);
     const remote = this.remoteOutbound.get(sessionId);
-    this.options.store.sessions.update(sessionId, { status: 'error' });
+    this.failPendingOutbox(sessionId, remote?.peerId);
+    this.options.store.sessions.update(sessionId, { status: 'error', remoteSessionId: undefined });
     this.remoteOutbound.delete(sessionId);
     this.emit({ type: 'error', sessionId, turnId: remote?.turnId, at: Date.now(), data: { message, code } });
     this.finishTurn(sessionId, 'error', { error: message, turnId: remote?.turnId });
@@ -1787,7 +1923,7 @@ export class SessionManager {
       this.options.peers.sendTo(
         peerId,
         'session.reject',
-        { reason: 'PEER_NOT_READY: peer descriptor exchange is not complete' },
+        { reason: 'PEER_NOT_READY: peer descriptor exchange is not complete', openId: (envelope.payload as { openId?: string }).openId },
         { corrId: (envelope.payload as { sessionId?: string }).sessionId },
       );
       return;
@@ -1797,35 +1933,50 @@ export class SessionManager {
       this.options.peers.sendTo(
         peerId,
         'session.reject',
-        { reason: 'LOOP_DEPTH: call depth exceeded' },
+        { reason: 'LOOP_DEPTH: call depth exceeded', openId: payload.openId },
         { corrId: payload.sessionId, traceId: envelope.traceId },
       );
       return;
     }
     const openId = payload.openId ?? payload.sessionId;
+    const frozen = this.options.store.sessions.get(`${peerId}~${payload.sessionId}`);
+    if (frozen?.status === 'frozen') {
+      this.options.peers.sendTo(peerId, 'session.reject', {
+        reason: 'SESSION_FROZEN: remote session was deleted',
+        openId,
+      }, { corrId: payload.sessionId, traceId: envelope.traceId });
+      return;
+    }
     const cached = this.options.store.inbox.get(peerId, 'session.open', openId);
     if (cached) {
       const accept = JSON.parse(cached) as PayloadByType['session.accept'];
-      this.options.peers.sendTo(peerId, 'session.accept', accept, {
-        corrId: payload.sessionId,
-        traceId: envelope.traceId,
-      });
-      return;
+      const execution = this.executionsByXSession.get(`${peerId}~${payload.sessionId}`);
+      if (execution && !execution.finished && execution.ocSessionId === accept.remoteSessionId) {
+        this.options.peers.sendTo(peerId, 'session.accept', accept, {
+          corrId: payload.sessionId,
+          traceId: envelope.traceId,
+        });
+        return;
+      }
+      // A cached accept is only an idempotency hint for one live open. Never
+      // return a remoteSessionId whose execution has already been cancelled,
+      // expired, frozen or otherwise removed.
+      this.options.store.inbox.remove(peerId, 'session.open', openId);
     }
 
     const policy = this.options.peers.getPolicy?.(peerId);
     if (policy?.canServe === false) {
-      this.options.peers.sendTo(peerId, 'session.reject', { reason: 'POLICY: peer cannot be served' }, { corrId: payload.sessionId });
+      this.options.peers.sendTo(peerId, 'session.reject', { reason: 'POLICY: peer cannot be served', openId: payload.openId }, { corrId: payload.sessionId });
       return;
     }
     if (payload.agentId && policy?.allowedAgentIds && !policy.allowedAgentIds.includes(payload.agentId)) {
-      this.options.peers.sendTo(peerId, 'session.reject', { reason: 'POLICY: agent not allowed' }, { corrId: payload.sessionId });
+      this.options.peers.sendTo(peerId, 'session.reject', { reason: 'POLICY: agent not allowed', openId: payload.openId }, { corrId: payload.sessionId });
       return;
     }
     if (payload.tags && policy?.allowedTags && policy.allowedTags.length > 0) {
       const allowed = payload.tags.some((tag) => policy.allowedTags!.includes(tag));
       if (!allowed) {
-        this.options.peers.sendTo(peerId, 'session.reject', { reason: 'POLICY: tags not allowed' }, { corrId: payload.sessionId });
+        this.options.peers.sendTo(peerId, 'session.reject', { reason: 'POLICY: tags not allowed', openId: payload.openId }, { corrId: payload.sessionId });
         return;
       }
     }
@@ -1834,12 +1985,12 @@ export class SessionManager {
         .list(1000)
         .filter((session) => session.channel === 'peer' && session.peerId === peerId && !isTerminal(session.status));
       if (policy.maxSessions && active.length >= policy.maxSessions) {
-        this.options.peers.sendTo(peerId, 'session.reject', { reason: 'RATE_LIMITED: too many sessions' }, { corrId: payload.sessionId });
+        this.options.peers.sendTo(peerId, 'session.reject', { reason: 'RATE_LIMITED: too many sessions', openId: payload.openId }, { corrId: payload.sessionId });
         return;
       }
       const running = active.filter((session) => session.status === 'running' || session.status === 'queued').length;
       if (policy.maxConcurrency && running >= policy.maxConcurrency) {
-        this.options.peers.sendTo(peerId, 'session.reject', { reason: 'RATE_LIMITED: concurrency exceeded' }, { corrId: payload.sessionId });
+        this.options.peers.sendTo(peerId, 'session.reject', { reason: 'RATE_LIMITED: concurrency exceeded', openId: payload.openId }, { corrId: payload.sessionId });
         return;
       }
     }
@@ -1853,6 +2004,7 @@ export class SessionManager {
         profileId: liveExecution.profileId,
         epoch: envelope.epoch,
         features: this.options.peers.supports?.(peerId, 'ack') ? ['ack'] : [],
+        openId,
       };
       this.options.store.inbox.put(peerId, 'session.open', openId, accept);
       this.options.peers.sendTo(peerId, 'session.accept', accept, {
@@ -1868,7 +2020,7 @@ export class SessionManager {
       this.options.peers.sendTo(
         peerId,
         'session.reject',
-        { reason: 'NO_AGENT: no local agent available' },
+        { reason: 'NO_AGENT: no local agent available', openId: payload.openId },
         { corrId: remoteId, traceId: envelope.traceId },
       );
       return;
@@ -1881,7 +2033,7 @@ export class SessionManager {
       this.options.peers.sendTo(
         peerId,
         'session.reject',
-        { reason: (error as Error).message },
+        { reason: (error as Error).message, openId: payload.openId },
         { corrId: remoteId, traceId: envelope.traceId },
       );
       return;
@@ -1897,7 +2049,7 @@ export class SessionManager {
       this.options.peers.sendTo(
         peerId,
         'session.reject',
-        { reason: (error as Error).message },
+        { reason: (error as Error).message, openId: payload.openId },
         { corrId: remoteId, traceId: envelope.traceId },
       );
       return;
@@ -1954,6 +2106,7 @@ export class SessionManager {
       profileId: lease.profileId,
       epoch: envelope.epoch,
       features: this.options.peers.supports?.(peerId, 'ack') ? ['ack'] : [],
+      openId,
     };
     this.options.store.inbox.put(peerId, 'session.open', openId, accept);
     this.options.peers.sendTo(peerId, 'session.accept', accept, {
@@ -2031,6 +2184,7 @@ export class SessionManager {
     execution.turnId = item.turnId;
     execution.promptId = item.promptId;
     execution.lastCompletedTurnId = undefined;
+    execution.startedAt = Date.now();
     execution.finalText = '';
     execution.partTexts.clear();
     execution.seq = 0;
@@ -2223,6 +2377,30 @@ export class SessionManager {
       return false;
     }
     return true;
+  }
+
+  private async abortInboundTurn(localId: string, execution: Execution): Promise<void> {
+    try {
+      await execution.client.abort(execution.ocSessionId);
+    } catch (error) {
+      this.log.warn('inbound abort failed', { error: (error as Error).message });
+    }
+    execution.finalText = '';
+    execution.partTexts.clear();
+    execution.pendingContext = undefined;
+    execution.seq = 0;
+    execution.startedAt = Date.now();
+    const queue = this.queues.get(localId);
+    const turnId = queue?.current?.turnId ?? execution.turnId;
+    if (queue) {
+      queue.items = [];
+      if (queue.current) this.finishTurn(localId, 'cancelled', { turnId: queue.current.turnId });
+    } else {
+      this.finishTurn(localId, 'cancelled', { turnId });
+    }
+    this.options.store.sessions.update(localId, { status: 'cancelled', queueState: 'idle' });
+    this.interactions.resolveSession(localId);
+    this.emit({ type: 'status', sessionId: localId, at: Date.now(), data: { status: 'cancelled' } });
   }
 
   private async cancelInbound(
@@ -2519,7 +2697,7 @@ export class SessionManager {
 }
 
 function isTerminal(status: SessionStatus): boolean {
-  return status === 'done' || status === 'error' || status === 'cancelled';
+  return status === 'done' || status === 'error' || status === 'cancelled' || status === 'frozen';
 }
 
 function sockChannel(session: SessionRecord | undefined): SessionChannel {

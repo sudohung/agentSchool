@@ -11,9 +11,9 @@ import type { SessionManager, SessionEvent } from '../session/sessionManager';
 import type { PeerManager } from '../connection/peerManager';
 import type { PeerConfigStore } from '../config/peerConfigStore';
 import type { ProfileConfigStore } from '../config/profileConfigStore';
-import { BUILTIN_DECISION_INSTANCE_ID, isBuiltinDecisionProfile, type AgentProfileConfig } from '../config/config';
+import { BUILTIN_DECISION_INSTANCE_ID, isBuiltinDecisionProfile, saveAdminTotpSecret, type AgentProfileConfig } from '../config/config';
 import { fingerprintOfPublicKey } from '../connection/crypto';
-import { verifyTotp } from './totp';
+import { generateTotpSecret, totpUri, verifyTotp } from './totp';
 import type { Store } from '../store/dao';
 
 export interface AccessServerOptions {
@@ -46,6 +46,7 @@ export class AccessServer {
   private peerWsServer?: WebSocketServer;
   private readonly clients = new Set<WebSocket>();
   private readonly adminSessions = new Map<string, number>();
+  private readonly totpSetups = new Map<string, { secret: string; expiresAt: number }>();
   private unsubscribe?: () => void;
 
   constructor(private readonly options: AccessServerOptions) {
@@ -217,7 +218,7 @@ export class AccessServer {
           return;
         }
         if (command === 'abort') {
-          await this.options.sessions.cancel(sessionId);
+          await this.options.sessions.abortTurn(sessionId);
           return;
         }
         this.send(ws, { type: 'error', sessionId, error: `unknown command ${command}` });
@@ -274,7 +275,10 @@ export class AccessServer {
     }
 
     if (scope === 'admin' && path === '/api/admin/auth/config' && req.method === 'GET') {
-      return this.json(res, 200, { totpRequired: Boolean(this.options.config.adminTotpSecret) });
+      return this.json(res, 200, {
+        totpRequired: Boolean(this.options.config.adminTotpSecret),
+        totpManagedByEnv: Boolean(process.env.X_ADMIN_TOTP_SECRET),
+      });
     }
     if (scope === 'admin' && path === '/api/admin/auth' && req.method === 'POST') {
       return this.handleAdminAuth(req, res);
@@ -303,6 +307,53 @@ export class AccessServer {
     const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
 
     try {
+      if (method === 'POST' && url.pathname === '/api/admin/auth/totp/begin') {
+        if (this.options.config.adminTotpSecret || process.env.X_ADMIN_TOTP_SECRET) {
+          return this.json(res, 409, {
+            error: process.env.X_ADMIN_TOTP_SECRET
+              ? 'TOTP is managed by X_ADMIN_TOTP_SECRET; update the environment and restart'
+              : 'TOTP is already enabled',
+          });
+        }
+        this.cleanupTotpSetups();
+        const setupId = randomBytes(18).toString('base64url');
+        const secret = generateTotpSecret();
+        const expiresAt = Date.now() + 5 * 60 * 1000;
+        this.totpSetups.set(setupId, { secret, expiresAt });
+        return this.json(res, 200, {
+          setupId,
+          secret,
+          uri: totpUri(secret, this.options.config.nodeId),
+          expiresAt,
+        });
+      }
+      if (method === 'POST' && url.pathname === '/api/admin/auth/totp/confirm') {
+        const body = await this.readJson(req);
+        const setupId = typeof body.setupId === 'string' ? body.setupId : '';
+        const code = typeof body.code === 'string' ? body.code : '';
+        this.cleanupTotpSetups();
+        const setup = this.totpSetups.get(setupId);
+        if (!setup) return this.json(res, 404, { error: 'TOTP setup expired or not found' });
+        if (setup.expiresAt <= Date.now()) {
+          this.totpSetups.delete(setupId);
+          return this.json(res, 410, { error: 'TOTP setup expired' });
+        }
+        if (!verifyTotp(setup.secret, code)) {
+          return this.json(res, 401, { error: 'invalid TOTP code' });
+        }
+        try {
+          saveAdminTotpSecret(this.options.config.configDir, setup.secret);
+        } catch (error) {
+          return this.json(res, 500, { error: (error as Error).message });
+        }
+        this.options.config.adminTotpSecret = setup.secret;
+        this.totpSetups.delete(setupId);
+        this.adminSessions.clear();
+        const adminToken = randomBytes(32).toString('base64url');
+        const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
+        this.adminSessions.set(adminToken, expiresAt);
+        return this.json(res, 200, { ok: true, adminToken, expiresAt });
+      }
       if (method === 'GET' && url.pathname === '/api/interactions') {
         const status = url.searchParams.get('status');
         const active = this.options.sessions.getPendingInteractions();
@@ -842,6 +893,13 @@ export class AccessServer {
       return false;
     }
     return true;
+  }
+
+  private cleanupTotpSetups(): void {
+    const now = Date.now();
+    for (const [id, setup] of this.totpSetups) {
+      if (setup.expiresAt <= now) this.totpSetups.delete(id);
+    }
   }
 
   private cleanupAdminSessions(): void {

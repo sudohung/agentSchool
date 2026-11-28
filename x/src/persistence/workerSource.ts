@@ -15,6 +15,7 @@ const upsertAck = db.prepare("INSERT INTO peer_ack_watermark (peer_id,session_id
 const updateAcked = db.prepare("UPDATE peer_outbox SET status='acked', acked_at=? WHERE peer_id=? AND session_id=? AND turn_id=? AND seq<=? AND status='pending'");
 const upsertInbound = db.prepare("INSERT INTO peer_inbound_seq (peer_id,session_id,turn_id,last_seq) VALUES (?,?,?,?) ON CONFLICT(peer_id,session_id,turn_id) DO UPDATE SET last_seq=MAX(peer_inbound_seq.last_seq, excluded.last_seq)");
 const bumpAttempt = db.prepare("UPDATE peer_outbox SET attempts=attempts+1 WHERE peer_id=? AND session_id=? AND turn_id=? AND seq=?");
+const markFailed = db.prepare("UPDATE peer_outbox SET status='failed' WHERE peer_id=? AND session_id=? AND turn_id=? AND seq=? AND status='pending'");
 // Reconcile rows that were acked in-memory before a crash but not marked on disk.
 db.exec("UPDATE peer_outbox SET status='acked', acked_at=" + Date.now() + " WHERE status='pending' AND EXISTS (SELECT 1 FROM peer_ack_watermark w WHERE w.peer_id=peer_outbox.peer_id AND w.session_id=peer_outbox.session_id AND w.turn_id=peer_outbox.turn_id AND peer_outbox.seq<=w.last_acked_seq)");
 const cleanup = db.prepare("DELETE FROM peer_outbox WHERE id IN (SELECT id FROM peer_outbox WHERE status='acked' AND acked_at IS NOT NULL AND acked_at < ? LIMIT ?)");
@@ -22,6 +23,7 @@ let appends = [];
 let acks = [];
 let inbounds = [];
 let attempts = [];
+let failures = [];
 let waiters = [];
 let ticks = 0;
 let dirty = false;
@@ -67,11 +69,15 @@ function flush(requestId) {
     for (const entry of attempts) {
       bumpAttempt.run(entry.peerId, entry.sessionId, entry.turnId, entry.seq);
     }
+    for (const entry of failures) {
+      markFailed.run(entry.peerId, entry.sessionId, entry.turnId, entry.seq);
+    }
     db.exec('COMMIT');
     appends = [];
     acks = [];
     inbounds = [];
     attempts = [];
+    failures = [];
     dirty = false;
     if (requestId !== undefined) parentPort.postMessage({ type: 'flushed', requestId });
   } catch (error) {
@@ -96,6 +102,10 @@ parentPort.on('message', (message) => {
       break;
     case 'attempt':
       attempts.push(message);
+      dirty = true;
+      break;
+    case 'fail':
+      failures.push(message);
       dirty = true;
       break;
     case 'flush':

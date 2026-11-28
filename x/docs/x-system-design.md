@@ -143,6 +143,7 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 > 图谱：连接状态机 → https://blog.aiden-ng.top/x/system-design.html#link-state
 
 - 状态：`CONNECTING → CHALLENGE_SENT → AUTH_PENDING → ACTIVE → DRAINING → CLOSED`。
+- 取消/中断：`abort` 只中止当前 turn 并保留远端绑定；`cancel` 关闭会话、清理绑定和 outbox，后续使用新 openId 重开。
 - 心跳 15s；连续 3 次无 pong 断开；重连指数退避 1s→30s（带抖动）。
 - 同一 Peer 只允许一条活跃链路；重复链路被拒绝。
 - 能力协商通过 `hello/challenge` 的 `features` 交集完成；核心特性：`streaming/question/permission/close/ack/resume/describe/interaction-ack/batch/compact/msgpack/deflate/secure-frame`。
@@ -182,7 +183,7 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 
 - `SessionRecord`：id、ownerNode、peerId、remoteSessionId、title、tags、status、channel、externalRef、profileId、agentSessionId、queueState、turnId、origin、depth。
 - `TurnRecord`：turnId、promptId、状态、开始/结束时间、错误码。
-- 会话状态：`opening/routing/queued/running/waiting/cancelling/done/error/cancelled/interrupted`。
+- 会话状态：`opening/routing/queued/running/waiting/cancelling/done/error/cancelled/frozen/interrupted`。
 - 队列：每会话串行；默认最多 16 个待执行项；队列满返回 `QUEUE_TIMEOUT`，不打断当前 turn。
 - 并发：全局信号量 + profile 信号量；同一 opencode 会话串行执行。
 
@@ -200,7 +201,7 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 - 本地复用 `agentSessionId`；远端会话默认空闲 TTL 10min。
 - 进程启动会把未完成会话标记为 `interrupted`；SQLite 保留会话/消息/outbox。
 - `remoteOutbound`、opencode execution 属于运行时状态；进程重启后不会恢复正在执行的 opencode 会话，新消息会重新打开远端会话。
-- 心跳断开后，入站会话清理队列并置 `interrupted`；出站结果依赖 outbox 在重连后补推。
+- 心跳断开后，入站会话清理队列并置 `interrupted`；出站结果依赖 outbox 在重连后补推。远端 X 删除会话后，本侧入站镜像会话置 `frozen`，禁止回复/取消/继续执行，仅允许删除本地副本。
 
 > 图谱：本地执行时序 → https://blog.aiden-ng.top/x/system-design.html#local-seq
 
@@ -312,7 +313,7 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 - `done/error` 为关键事件，默认直接在主连接写库后发送，避免 Worker 延迟丢失最终结果。
 - 重连后发送 `resume`；对端返回 `resume.state(lastSeq)`，发送端 `ackUpTo` 后补推未确认行。
 - resume 超时 3s 则直接 replay；接收端 seq 去重保证重复安全。
-- `prompt` 有 pending 表：5s 重试、最多 3 次；`prompt_ack` 幂等清理。
+- `prompt` 有 pending 表：5s 重试、最多 3 次；`prompt_ack` 幂等清理；outbox 重放最多 5 次后标记 failed，不再无限重试。
 - 兼容性：不支持 ack 的旧 Peer 走旧路径，断线期间的流事件不做 outbox 保证。
 
 ### 9.4 持久化 Worker
@@ -363,7 +364,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 | `GET /api/sessions/:id` | 会话详情、消息、交互 |
 | `POST /api/sessions/:id/messages` | 发送消息，返回路由决策；入站 peer 会话需用 `/reply` |
 | `POST /api/sessions/:id/reply` | 入站 peer 会话人工回复，写回远端原会话 |
-| `POST /api/sessions/:id/cancel` | 取消会话 |
+| `POST /api/sessions/:id/cancel` | 取消会话并清理远端绑定；历史保留，后续消息重新 open |
 | `POST /api/sessions/:id/approve` | 审批权限 |
 | `POST /api/sessions/:id/answer` | 回答 Agent 提问 |
 
@@ -416,7 +417,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 
 ### 14.1 验证
 
-- 当前测试：30 个测试文件 / 143 个用例通过。
+- 当前测试：30 个测试文件 / 146 个用例通过。
 - 业务帧加密已验证：secure frame 编解码、篡改拒绝、跨节点 chunk 传输。
 - 覆盖：协议/信封/帧、握手与证书、连接状态机、Agent 池、路由、上下文预算、队列、SQLite、outbox/ack/resume、Federation、管理 API、插件 1.x/2.x。
 - 构建：`npm run build`、`npm run typecheck`、`npm run plugin:typecheck` 通过。

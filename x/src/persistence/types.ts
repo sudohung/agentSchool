@@ -23,6 +23,7 @@ export interface OutboxPersistence {
   ackUpTo(peerId: string, sessionId: string, turnId: string, seq: number): void;
   listPending(peerId?: string): OutboxRecord[];
   incrementAttempt(peerId: string, sessionId: string, turnId: string, seq: number): void;
+  fail?(peerId: string, sessionId: string, turnId: string, seq: number): void;
   acceptInbound(peerId: string, sessionId: string, turnId: string, seq: number): boolean;
   lastInbound(peerId: string, sessionId: string, turnId: string): number;
   listInbound(peerId: string): InboundSeqEntry[];

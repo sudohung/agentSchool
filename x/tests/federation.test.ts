@@ -255,12 +255,85 @@ describe('federation', () => {
     expect(fakeB.prompts[1].sessionId).toBe(fakeB.prompts[0].sessionId);
     expect(fakeA.prompts).toHaveLength(0);
 
-    await nodeA.sessions.closeSession(session.id);
+    await nodeA.sessions.deleteSession(session.id);
     await waitFor(
-      () => nodeB.sessions.getSession(`x-a~${session.id}`)?.status === 'cancelled',
+      () => nodeB.sessions.getSession(`x-a~${session.id}`)?.status === 'frozen',
       5000,
-      'remote session cancelled',
+      'remote session frozen',
     );
+    await expect(nodeB.sessions.replyRemoteSession(inbound!.id, 'should be blocked')).rejects.toThrow(/FROZEN/);
+    expect(await nodeB.sessions.deleteSession(inbound!.id)).toBe(true);
+    expect(nodeB.sessions.getSession(inbound!.id)).toBeUndefined();
+  }, 30000);
+
+  it('reopens a remote session after cancel without using a stale accept', async () => {
+    const fakeA = await startFakeOpencode({ chunks: ['a'] });
+    const fakeB = await startFakeOpencode({ chunks: ['b'] });
+    cleanups.push(() => fakeA.close(), () => fakeB.close());
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+    const nodeB = await createTestNode({
+      nodeId: 'x-cancel-b',
+      identity: identityB,
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['remote-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-cancel-a', url: 'ws://127.0.0.1:1/peer', publicKey: identityA.publicKey, direction: 'inbound', enabled: true }],
+    });
+    cleanups.push(() => nodeB.close());
+    const nodeA = await createTestNode({
+      nodeId: 'x-cancel-a',
+      identity: identityA,
+      agents: [],
+      peers: [{ id: 'x-cancel-b', url: `ws://127.0.0.1:${nodeB.port}/peer`, publicKey: identityB.publicKey, direction: 'outbound', enabled: true }],
+    });
+    cleanups.push(() => nodeA.close());
+    await waitFor(() => nodeA.registry.snapshot().some((entry) => entry.tags.includes('remote-only')), 8000, 'remote capability');
+    await waitFor(() => fakeB.eventClientCount() > 0, 5000, 'B event stream');
+    const session = nodeA.sessions.createSession({ title: 'cancel reopen', tags: ['remote-only'] });
+    await nodeA.sessions.sendMessage(session.id, 'first');
+    expect(await nodeA.sessions.waitForCompletion(session.id, 10000)).toBe('b');
+    const firstRemote = nodeA.sessions.getSession(session.id)?.remoteSessionId;
+    await nodeA.sessions.cancel(session.id);
+    await waitFor(() => nodeA.sessions.getSession(session.id)?.status === 'cancelled', 3000, 'local cancelled');
+    expect(nodeA.store.outbox.listPending('x-cancel-b')).toEqual([]);
+    await nodeA.sessions.sendMessage(session.id, 'second');
+    expect(await nodeA.sessions.waitForCompletion(session.id, 10000)).toBe('b');
+    await fakeB.waitForPrompts(2);
+    expect(fakeB.prompts).toHaveLength(2);
+    expect(nodeA.sessions.getSession(session.id)?.remoteSessionId).not.toBe(firstRemote);
+  }, 30000);
+
+  it('aborts a remote turn while keeping the remote binding', async () => {
+    const fakeA = await startFakeOpencode({ chunks: ['a'] });
+    const fakeB = await startFakeOpencode({ chunks: ['b'], autoIdle: false });
+    cleanups.push(() => fakeA.close(), () => fakeB.close());
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+    const nodeB = await createTestNode({
+      nodeId: 'x-abort-b',
+      identity: identityB,
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['remote-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-abort-a', url: 'ws://127.0.0.1:1/peer', publicKey: identityA.publicKey, direction: 'inbound', enabled: true }],
+    });
+    cleanups.push(() => nodeB.close());
+    const nodeA = await createTestNode({
+      nodeId: 'x-abort-a',
+      identity: identityA,
+      agents: [],
+      peers: [{ id: 'x-abort-b', url: `ws://127.0.0.1:${nodeB.port}/peer`, publicKey: identityB.publicKey, direction: 'outbound', enabled: true }],
+    });
+    cleanups.push(() => nodeA.close());
+    await waitFor(() => nodeA.registry.snapshot().some((entry) => entry.tags.includes('remote-only')), 8000, 'remote capability');
+    await waitFor(() => fakeB.eventClientCount() > 0, 5000, 'B event stream');
+    const session = nodeA.sessions.createSession({ title: 'abort turn', tags: ['remote-only'] });
+    await nodeA.sessions.sendMessage(session.id, 'first');
+    await fakeB.waitForPrompts(1);
+    const firstRemote = nodeA.sessions.getSession(session.id)?.remoteSessionId;
+    await nodeA.sessions.abortTurn(session.id);
+    await waitFor(() => fakeB.aborted.length === 1, 5000, 'remote turn aborted');
+    await nodeA.sessions.sendMessage(session.id, 'second');
+    await fakeB.waitForPrompts(2);
+    expect(nodeA.sessions.getSession(session.id)?.remoteSessionId).toBe(firstRemote);
+    expect(fakeB.prompts).toHaveLength(2);
   }, 30000);
 
   it('rejects an inbound session that exceeds call depth', async () => {

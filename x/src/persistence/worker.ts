@@ -103,6 +103,11 @@ export class WorkerPersistence implements OutboxPersistence {
     this.post({ type: 'attempt', peerId, sessionId, turnId, seq });
   }
 
+  fail(peerId: string, sessionId: string, turnId: string, seq: number): void {
+    this.pending.delete(key(peerId, sessionId, turnId, seq));
+    this.post({ type: 'fail', peerId, sessionId, turnId, seq });
+  }
+
   acceptInbound(peerId: string, sessionId: string, turnId: string, seq: number): boolean {
     const keyName = key(peerId, sessionId, turnId);
     const current = this.inbound.get(keyName) ?? 0;
@@ -284,6 +289,13 @@ export class WorkerPersistence implements OutboxPersistence {
         );
       } else if (message.type === 'attempt') {
         this.options.store.outbox.incrementAttempt(
+          String(message.peerId),
+          String(message.sessionId),
+          String(message.turnId),
+          Number(message.seq),
+        );
+      } else if (message.type === 'fail') {
+        this.options.store.outbox.markFailedExact(
           String(message.peerId),
           String(message.sessionId),
           String(message.turnId),

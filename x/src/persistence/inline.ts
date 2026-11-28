@@ -26,6 +26,10 @@ export class InlinePersistence implements OutboxPersistence {
     this.store.outbox.incrementAttempt(peerId, sessionId, turnId, seq);
   }
 
+  fail(peerId: string, sessionId: string, turnId: string, seq: number): void {
+    this.store.outbox.markFailedExact(peerId, sessionId, turnId, seq);
+  }
+
   acceptInbound(peerId: string, sessionId: string, turnId: string, seq: number): boolean {
     return this.store.inboundSeq.accept(peerId, sessionId, turnId, seq);
   }

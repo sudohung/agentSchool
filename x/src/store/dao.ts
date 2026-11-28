@@ -13,6 +13,7 @@ export type SessionStatus =
   | 'done'
   | 'error'
   | 'cancelled'
+  | 'frozen'
   | 'interrupted';
 
 export interface PeerRecord {
@@ -81,7 +82,7 @@ export interface OutboxRecord {
   seq: number;
   type: string;
   payload: string;
-  status: 'pending' | 'acked';
+  status: 'pending' | 'acked' | 'failed';
   attempts: number;
   createdAt: number;
 }
@@ -557,6 +558,26 @@ export class PeerOutboxStore {
       .run(peerId, sessionId, turnId, seq);
   }
 
+  markFailedExact(peerId: string, sessionId: string, turnId: string, seq: number): void {
+    this.db
+      .prepare(
+        "UPDATE peer_outbox SET status='failed' WHERE peer_id=? AND session_id=? AND turn_id=? AND seq=? AND status='pending'",
+      )
+      .run(peerId, sessionId, turnId, seq);
+  }
+
+  markFailedBySession(peerId: string | undefined, sessionId: string): void {
+    if (peerId) {
+      this.db
+        .prepare("UPDATE peer_outbox SET status='failed' WHERE peer_id=? AND session_id=? AND status='pending'")
+        .run(peerId, sessionId);
+      return;
+    }
+    this.db
+      .prepare("UPDATE peer_outbox SET status='failed' WHERE session_id=? AND status='pending'")
+      .run(sessionId);
+  }
+
   pruneAcked(olderThanMs = 24 * 60 * 60 * 1000): number {
     const result = this.db
       .prepare("DELETE FROM peer_outbox WHERE status='acked' AND acked_at IS NOT NULL AND acked_at < ?")
@@ -605,6 +626,10 @@ export class PeerInboxStore {
          VALUES (?, ?, ?, ?, ?)`,
       )
       .run(peerId, kind, key, JSON.stringify(result ?? null), Date.now());
+  }
+
+  remove(peerId: string, kind: string, key: string): void {
+    this.db.prepare('DELETE FROM peer_inbox WHERE peer_id=? AND kind=? AND key=?').run(peerId, kind, key);
   }
 }
 

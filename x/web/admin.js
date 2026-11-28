@@ -32,7 +32,72 @@ async function api(path, options = {}) {
 }
 
 async function loadAll() {
-  await Promise.all([loadAdmin(), loadAgents(), loadTopology()]);
+  await Promise.all([loadAdmin(), loadAgents(), loadTopology(), loadSecurity()]);
+}
+
+let totpSetupId = '';
+
+async function loadSecurity() {
+  const data = await api('/api/admin/auth/config');
+  const required = data.totpRequired === true;
+  const managed = data.totpManagedByEnv === true;
+  $('totpStatus').textContent = required
+    ? (managed ? '双因素已开启，当前由 X_ADMIN_TOTP_SECRET 环境变量管理。' : '双因素已开启。')
+    : '双因素未开启。';
+  $('enableTotp').classList.toggle('hidden', required || managed);
+  if (required || managed) $('totpSetup').classList.add('hidden');
+}
+
+async function startTotpSetup() {
+  $('enableTotp').disabled = true;
+  try {
+    const data = await api('/api/admin/auth/totp/begin', { method: 'POST' });
+    totpSetupId = data.setupId;
+    $('totpSecret').textContent = data.secret;
+    $('totpUri').value = data.uri;
+    $('totpExpires').textContent = new Date(data.expiresAt).toLocaleString();
+    $('totpCode').value = '';
+    $('totpSetup').classList.remove('hidden');
+    $('enableTotp').classList.add('hidden');
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    $('enableTotp').disabled = false;
+  }
+}
+
+async function confirmTotp() {
+  const code = $('totpCode').value.replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(code)) return toast('请输入 6 位验证码');
+  $('confirmTotp').disabled = true;
+  try {
+    const data = await api('/api/admin/auth/totp/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ setupId: totpSetupId, code }),
+    });
+    if (data.adminToken) {
+      state.token = data.adminToken;
+      localStorage.setItem('x-admin-token', data.adminToken);
+    }
+    totpSetupId = '';
+    $('totpSetup').classList.add('hidden');
+    $('totpCode').value = '';
+    toast('双因素认证已开启');
+    await loadSecurity();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    $('confirmTotp').disabled = false;
+  }
+}
+
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(`${label}已复制`);
+  } catch {
+    toast('复制失败，请手动选择文本');
+  }
 }
 
 let mermaidPromise;
@@ -463,6 +528,11 @@ $('agentForm').onsubmit = async (event) => {
 $('agentCancelEdit').onclick = resetAgentForm;
 $('refreshAgents').onclick = () => loadAgents().catch((error) => toast(error.message));
 $('refreshTopology').onclick = () => loadTopology().catch((error) => toast(error.message));
+$('refreshSecurity').onclick = () => loadSecurity().catch((error) => toast(error.message));
+$('enableTotp').onclick = () => startTotpSetup();
+$('confirmTotp').onclick = () => confirmTotp();
+$('copyTotpSecret').onclick = () => copyText($('totpSecret').textContent.trim(), '密钥');
+$('copyTotpUri').onclick = () => copyText($('totpUri').value.trim(), 'URI');
 
 $('logoutBtn').onclick = () => {
   localStorage.removeItem('x-admin-token');
