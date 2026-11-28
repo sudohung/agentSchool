@@ -2077,11 +2077,11 @@ export class SessionManager {
 
   private async reconcileExecution(execution: Execution): Promise<void> {
     if (execution.finished || execution.reconciling) return;
-    const snapshot = execution.client.getSessionSnapshot;
-    if (!snapshot) return;
+    const client = execution.client;
+    if (!client.getSessionSnapshot) return;
     execution.reconciling = true;
     try {
-      const state = await snapshot(execution.ocSessionId, execution.startedAt);
+      const state = await client.getSessionSnapshot(execution.ocSessionId, execution.startedAt);
       if (state.state === 'idle') {
         if (state.text && !execution.finalText) {
           execution.finalText = state.text;
