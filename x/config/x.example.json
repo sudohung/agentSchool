@@ -48,8 +48,8 @@
       "provider": "agent-pool",
       "decisionProfile": "x-router",
       "decisionBaseUrl": "http://127.0.0.1:4097",
-      "minConfidence": 0.6,
-      "timeoutMs": 20000,
+      "minConfidence": 0.4,
+      "timeoutMs": 60000,
       "maxCandidates": 8,
       "allowTagFallback": true
     }
