@@ -127,6 +127,22 @@ export class WorkerPersistence implements OutboxPersistence {
     return out;
   }
 
+  removeSession(sessionId: string, peerId?: string, remoteSessionId?: string): void {
+    const remove = (name: string) => {
+      const [p, s] = name.split('|');
+      return s === sessionId || (peerId === p && (s === remoteSessionId || s === sessionId));
+    };
+    for (const name of [...this.pending.keys()]) {
+      if (remove(name)) this.pending.delete(name);
+    }
+    for (const name of [...this.watermarks.keys()]) {
+      if (remove(name)) this.watermarks.delete(name);
+    }
+    for (const name of [...this.inbound.keys()]) {
+      if (remove(name)) this.inbound.delete(name);
+    }
+  }
+
   async flushCritical(): Promise<void> {
     if (!this.ready) {
       return;

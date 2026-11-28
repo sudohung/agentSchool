@@ -467,6 +467,10 @@ export class AgentPool {
     this.sticky.set(sessionId, profileId);
   }
 
+  unbindSession(sessionId: string): void {
+    this.sticky.delete(sessionId);
+  }
+
   getStickyProfile(sessionId: string): string | undefined {
     return this.sticky.get(sessionId);
   }

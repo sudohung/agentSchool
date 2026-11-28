@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -12,6 +13,7 @@ import type { PeerConfigStore } from '../config/peerConfigStore';
 import type { ProfileConfigStore } from '../config/profileConfigStore';
 import { BUILTIN_DECISION_INSTANCE_ID, isBuiltinDecisionProfile, type AgentProfileConfig } from '../config/config';
 import { fingerprintOfPublicKey } from '../connection/crypto';
+import { verifyTotp } from './totp';
 import type { Store } from '../store/dao';
 
 export interface AccessServerOptions {
@@ -43,6 +45,7 @@ export class AccessServer {
   private wsServer?: WebSocketServer;
   private peerWsServer?: WebSocketServer;
   private readonly clients = new Set<WebSocket>();
+  private readonly adminSessions = new Map<string, number>();
   private unsubscribe?: () => void;
 
   constructor(private readonly options: AccessServerOptions) {
@@ -266,8 +269,16 @@ export class AccessServer {
       });
     }
 
+    if (scope === 'admin' && path === '/api/admin/auth/config' && req.method === 'GET') {
+      return this.json(res, 200, { totpRequired: Boolean(this.options.config.adminTotpSecret) });
+    }
+    if (scope === 'admin' && path === '/api/admin/auth' && req.method === 'POST') {
+      return this.handleAdminAuth(req, res);
+    }
+
     if (path.startsWith('/api/')) {
-      if (!this.authorized(req, url)) {
+      const allowed = scope === 'admin' ? this.authorizedAdmin(req) : this.authorized(req, url);
+      if (!allowed) {
         return this.json(res, 401, { error: 'unauthorized' });
       }
       return this.handleApi(req, res, url, scope);
@@ -542,6 +553,12 @@ export class AccessServer {
           peers: this.options.peers.getActivePeerIds(),
         });
       }
+      if (method === 'DELETE' && parts.length === 3 && parts[1] === 'sessions') {
+        const sessionId = decodeURIComponent(parts[2]);
+        const deleted = await this.options.sessions.deleteSession(sessionId);
+        if (!deleted) return this.json(res, 404, { error: 'session not found' });
+        return this.json(res, 200, { deleted: true, id: sessionId });
+      }
       if (parts.length >= 4 && parts[1] === 'sessions') {
         const sessionId = decodeURIComponent(parts[2]);
         const action = parts[3];
@@ -614,8 +631,8 @@ export class AccessServer {
   }
 
   private async serveStatic(path: string, res: ServerResponse, scope: 'web' | 'admin'): Promise<void> {
-    const relative = path === '/' ? (scope === 'admin' ? 'admin.html' : 'index.html') : path.replace(/^\/+/, '');
-    if (scope === 'web' && (relative === 'admin.html' || relative === 'admin.js')) {
+    const relative = path === '/' ? (scope === 'admin' ? 'admin-login.html' : 'index.html') : path.replace(/^\/+/, '');
+    if (scope === 'web' && ['admin.html', 'admin.js', 'admin-login.html', 'admin-login.js'].includes(relative)) {
       return this.json(res, 404, { error: 'not found' });
     }
     const safe = normalize(relative).replace(/^(\.\.(\/|\\|$))+/, '');
@@ -741,6 +758,55 @@ export class AccessServer {
       }
     }
     return { peer: { id, url, publicKey, direction, enabled, policy } };
+  }
+
+  private async handleAdminAuth(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = await this.readJson(req);
+    const token = typeof body.token === 'string' ? body.token : '';
+    const expected = this.options.config.authToken ?? '';
+    if (token !== expected) {
+      return this.json(res, 401, { error: 'invalid auth token' });
+    }
+    const secret = this.options.config.adminTotpSecret;
+    if (secret) {
+      const code = typeof body.code === 'string' ? body.code : '';
+      if (!verifyTotp(secret, code)) {
+        return this.json(res, 401, { error: 'invalid TOTP code' });
+      }
+    }
+    const adminToken = randomBytes(32).toString('base64url');
+    const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
+    this.cleanupAdminSessions();
+    this.adminSessions.set(adminToken, expiresAt);
+    return this.json(res, 200, { adminToken, expiresAt });
+  }
+
+  private authorizedAdmin(req: IncomingMessage): boolean {
+    if (!this.options.config.adminTotpSecret) {
+      // Backward compatibility before 2FA is enabled: existing admin token works.
+      return this.authorized(req, new URL('http://localhost/'));
+    }
+    const header = req.headers.authorization;
+    const token = header?.startsWith('Bearer ')
+      ? header.slice(7)
+      : typeof req.headers['x-x-token'] === 'string'
+        ? req.headers['x-x-token']
+        : '';
+    if (!token) return false;
+    this.cleanupAdminSessions();
+    const expiresAt = this.adminSessions.get(token);
+    if (!expiresAt || expiresAt <= Date.now()) {
+      this.adminSessions.delete(token);
+      return false;
+    }
+    return true;
+  }
+
+  private cleanupAdminSessions(): void {
+    const now = Date.now();
+    for (const [token, expiresAt] of this.adminSessions) {
+      if (expiresAt <= now) this.adminSessions.delete(token);
+    }
   }
 
   private authorized(req: IncomingMessage, url: URL): boolean {

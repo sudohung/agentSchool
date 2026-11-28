@@ -1,5 +1,5 @@
 const state = {
-  token: localStorage.getItem('x-token') || '',
+  token: localStorage.getItem('x-admin-token') || '',
   editingAgentId: null,
 };
 
@@ -464,21 +464,29 @@ $('agentCancelEdit').onclick = resetAgentForm;
 $('refreshAgents').onclick = () => loadAgents().catch((error) => toast(error.message));
 $('refreshTopology').onclick = () => loadTopology().catch((error) => toast(error.message));
 
-$('saveToken').onclick = async () => {
-  state.token = $('token').value.trim();
-  localStorage.setItem('x-token', state.token);
-  try {
-    await loadAll();
-    toast('管理端已连接');
-  } catch (error) {
-    toast(error.message);
-  }
+$('logoutBtn').onclick = () => {
+  localStorage.removeItem('x-admin-token');
+  state.token = '';
+  location.replace('/');
 };
 
-$('token').value = state.token;
-if (state.token) {
-  loadAll().catch((error) => toast(error.message));
+async function boot() {
+  if (!state.token) {
+    location.replace('/');
+    return;
+  }
+  try {
+    await api('/api/admin/identity');
+    $('adminContent').classList.remove('hidden');
+    await loadAll();
+  } catch (error) {
+    localStorage.removeItem('x-admin-token');
+    state.token = '';
+    location.replace('/');
+  }
 }
+
+void boot();
 
 setInterval(() => {
   loadAdmin().catch(() => {});

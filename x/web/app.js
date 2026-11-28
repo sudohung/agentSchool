@@ -110,8 +110,13 @@ function renderSessions() {
     const source = session.channel === 'peer' ? 'peer:' + escapeHtml(session.peerId || '') : 'local';
     el.innerHTML = `
       <div class="s-title">${escapeHtml(session.title || session.id)}</div>
-      <div class="s-meta"><span>${escapeHtml(session.status)}</span><span>${source}</span></div>`;
+      <div class="s-meta"><span>${escapeHtml(session.status)}</span><span>${source}</span></div>
+      <button type="button" class="session-delete" title="删除会话">×</button>`;
     el.onclick = () => selectSession(session.id);
+    el.querySelector('.session-delete').onclick = (event) => {
+      event.stopPropagation();
+      deleteSession(session.id);
+    };
     sessionListEl.appendChild(el);
   }
 }
@@ -153,6 +158,32 @@ async function selectSession(sessionId) {
     if (!data.messages || data.messages.length === 0) {
       messagesEl.innerHTML = '<div class="empty">发第一条消息开始</div>';
     }
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function clearChat() {
+  state.currentSessionId = null;
+  state.currentSession = null;
+  state.assistantEl = null;
+  state.assistantText = '';
+  $('chatTitle').textContent = '未选择会话';
+  setChatSub('');
+  messagesEl.innerHTML = '<div class="empty">连接后新建会话开始</div>';
+  $('approval').classList.add('hidden');
+  $('routeCard').classList.add('hidden');
+  applySessionMode();
+  renderSessions();
+}
+
+async function deleteSession(sessionId) {
+  if (!confirm('删除该会话及其本地消息？')) return;
+  try {
+    await api(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+    if (state.currentSessionId === sessionId) clearChat();
+    await refreshSessions();
+    toast('会话已删除');
   } catch (error) {
     toast(error.message);
   }
@@ -297,6 +328,12 @@ function handleMessage(message) {
       setChatSub(message.data.status);
       if (message.data.status === 'done' || message.data.status === 'error') refreshSessions();
       break;
+    case 'session':
+      if (message.data?.deleted) {
+        if (state.currentSessionId === message.sessionId) clearChat();
+        refreshSessions();
+      }
+      break;
     case 'route':
       showRoute(message.data);
       break;
@@ -337,7 +374,27 @@ function handleMessage(message) {
   }
 }
 
+function renderTargetOptions(entries) {
+  const select = $('target');
+  const current = select.value;
+  select.innerHTML = '<option value="">自动路由</option>';
+  const seen = new Set();
+  for (const entry of entries) {
+    const value = entry.source === 'local' ? `local:${entry.agentId}` : entry.peerId ? `peer:${entry.peerId}` : '';
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = entry.source === 'local'
+      ? `${entry.agentId} · ${(entry.tags || []).join(', ') || 'local'}`
+      : `${entry.peerId} · ${(entry.tags || []).join(', ') || 'remote'}`;
+    select.appendChild(option);
+  }
+  if (current && seen.has(current)) select.value = current;
+}
+
 function renderCapabilities(entries) {
+  renderTargetOptions(entries);
   const box = $('capabilities');
   box.innerHTML = '';
   if (!entries.length) {

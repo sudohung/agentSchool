@@ -7,6 +7,7 @@ import { PeerConfigStore } from './config/peerConfigStore';
 import { ProfileConfigStore } from './config/profileConfigStore';
 import { createLogger } from './logger';
 import { generateIdentity, fingerprintOfPublicKey } from './connection/crypto';
+import { generateTotpSecret, totpUri } from './access/totp';
 import { AccessServer } from './access/server';
 import { createXNode } from './core/node';
 import { WorkerPersistence } from './persistence/worker';
@@ -130,14 +131,17 @@ function cmdInit(args: string[]): void {
   const port = Number(flags.port ?? 8788);
   const adminPort = Number(flags['admin-port'] ?? 8789);
   const decisionBaseUrl = flags['decision-base-url'];
+  const adminTotpSecret = flags['admin-totp'] ? generateTotpSecret() : undefined;
   const xPath = join(dir, 'x.json');
-  if (!existsSync(xPath)) {
+  const createdConfig = !existsSync(xPath);
+  if (createdConfig) {
     writeJson(xPath, {
       nodeId,
       host: '0.0.0.0',
       port,
       adminPort,
       authToken: 'change-me',
+      ...(adminTotpSecret ? { adminTotpSecret } : {}),
       dataDir: 'data',
       maxGlobalConcurrency: 4,
       contextBudgetTokens: 32000,
@@ -152,7 +156,7 @@ function cmdInit(args: string[]): void {
           decisionProfile: 'x-router',
           ...(decisionBaseUrl ? { decisionBaseUrl } : {}),
           minConfidence: 0.6,
-          timeoutMs: 4000,
+          timeoutMs: 20000,
           maxCandidates: 8,
           allowTagFallback: true,
         },
@@ -188,6 +192,10 @@ function cmdInit(args: string[]): void {
     const identity = generateIdentity();
     writeJson(join(dir, 'keys', 'identity.json'), identity, 0o600);
     console.log(`generated identity fingerprint: ${identity.fingerprint}`);
+  }
+  if (createdConfig && adminTotpSecret) {
+    console.log(`admin TOTP secret: ${adminTotpSecret}`);
+    console.log(`admin TOTP URI: ${totpUri(adminTotpSecret, nodeId)}`);
   }
   console.log(`initialized X config at ${dir}`);
 }
@@ -275,7 +283,7 @@ function printHelp(): void {
   console.log(`X — cross-network agent collaboration node
 
 Usage:
-  x init [--dir config] [--node-id random] [--port 8788] [--admin-port 8789] [--decision-base-url http://host:4097]
+  x init [--dir config] [--node-id random] [--port 8788] [--admin-port 8789] [--admin-totp] [--decision-base-url http://host:4097]
   x keygen [--dir config] [--force]
   x identity [--dir config]
   x peer-add --id <peerId> --url <ws://host:8788/peer> --public-key-file <config/keys/identity.json>

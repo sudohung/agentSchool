@@ -825,6 +825,34 @@ export class Store {
   readonly descriptors: PeerDescriptorStore;
   readonly interactions: PendingInteractionStore;
 
+  deleteSession(id: string, peerId?: string, remoteSessionId?: string): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const outbox = peerId && remoteSessionId
+        ? this.db.prepare('DELETE FROM peer_outbox WHERE session_id=? OR (peer_id=? AND session_id=?)').run(id, peerId, remoteSessionId)
+        : this.db.prepare('DELETE FROM peer_outbox WHERE session_id=?').run(id);
+      const ack = peerId && remoteSessionId
+        ? this.db.prepare('DELETE FROM peer_ack_watermark WHERE session_id=? OR (peer_id=? AND session_id=?)').run(id, peerId, remoteSessionId)
+        : this.db.prepare('DELETE FROM peer_ack_watermark WHERE session_id=?').run(id);
+      const inbound = peerId && remoteSessionId
+        ? this.db.prepare('DELETE FROM peer_inbound_seq WHERE session_id=? OR (peer_id=? AND session_id=?)').run(id, peerId, remoteSessionId)
+        : this.db.prepare('DELETE FROM peer_inbound_seq WHERE session_id=?').run(id);
+      this.db.prepare('DELETE FROM messages WHERE session_id=?').run(id);
+      this.db.prepare('DELETE FROM turns WHERE session_id=?').run(id);
+      this.db.prepare('DELETE FROM pending_events WHERE session_id=?').run(id);
+      this.db.prepare('DELETE FROM pending_interactions WHERE session_id=?').run(id);
+      const result = this.db.prepare('DELETE FROM sessions WHERE id=?').run(id);
+      this.db.exec('COMMIT');
+      void outbox;
+      void ack;
+      void inbound;
+      return Number(result.changes ?? 0) > 0;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw error;
+    }
+  }
+
   constructor(readonly db: Database) {
     this.peers = new PeerStore(db);
     this.capabilities = new CapabilityStore(db);
