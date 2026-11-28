@@ -312,7 +312,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 
 | 表组 | 表 | 用途 |
 |---|---|---|
-| 节点/能力 | `peers`、`capabilities` | Peer 状态、能力快照 |
+| 节点/能力 | `peers`、`capabilities` | Peer 状态、能力快照；能力主键 `(source, peer_id, agent_id)` |
 | 会话 | `sessions`、`turns`、`messages` | 会话、turn、对话历史 |
 | 可靠投递 | `peer_outbox`、`peer_inbox`、`peer_ack_watermark`、`peer_inbound_seq` | 出站补推、入站幂等、ack 水位 |
 | 描述 | `peer_descriptors` | SuperAgent 描述缓存 |
@@ -394,7 +394,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 
 ### 14.1 验证
 
-- 当前测试：25 个测试文件 / 114 个用例通过。
+- 当前测试：26 个测试文件 / 116 个用例通过。
 - 覆盖：协议/信封/帧、握手与证书、连接状态机、Agent 池、路由、上下文预算、队列、SQLite、outbox/ack/resume、Federation、管理 API、插件 1.x/2.x。
 - 构建：`npm run build`、`npm run typecheck`、`npm run plugin:typecheck` 通过。
 

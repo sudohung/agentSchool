@@ -90,7 +90,8 @@ docker compose config -q
 
 ```bash
 npm install
-npm run init -- --node-id x-a --port 8788 --admin-port 8789 --decision-base-url http://opencode-1:4097
+npm run init -- --port 8788 --admin-port 8789 --decision-base-url http://opencode-1:4097
+# 省略 --node-id 会自动生成随机 nodeId；不要复制其他实例的 x.json
 ```
 
 如果宿主机没有 Node，可先用 Docker 构建 X 镜像再执行 init：
@@ -98,7 +99,7 @@ npm run init -- --node-id x-a --port 8788 --admin-port 8789 --decision-base-url 
 ```bash
 docker compose build x
 docker compose run --rm --no-deps --entrypoint node \
-  x dist/src/main.js init --dir /app/config --node-id x-a --port 8788 --admin-port 8789 \
+  x dist/src/main.js init --dir /app/config --port 8788 --admin-port 8789 \
   --decision-base-url http://opencode-1:4097
 ```
 
@@ -116,7 +117,7 @@ ls -l config/keys/identity.json
 
 | 字段 | 要求 |
 |---|---|
-| `nodeId` | 联邦内唯一，例如 `x-a` |
+| `nodeId` | 联邦内唯一；`init` 默认自动生成随机值，不要复制其他实例的配置 |
 | `host` | 容器内监听用 `0.0.0.0` |
 | `port` | Web 接入端口，默认 `8788`；若修改，必须同步修改 Compose 端口映射 |
 | `adminPort` | 管理端端口，默认 `8789`；Peer/Agent/指标只在该端口提供 |

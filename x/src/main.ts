@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { loadConfig, ensureRuntimeDirs, type PeerConfig } from './config/config';
 import { PeerConfigStore } from './config/peerConfigStore';
@@ -124,7 +125,8 @@ function cmdPeerAdd(args: string[]): void {
 function cmdInit(args: string[]): void {
   const flags = parseFlags(args);
   const dir = configDirFrom(flags);
-  const nodeId = flags['node-id'] ?? process.env.X_NODE_ID ?? `x-${Math.random().toString(36).slice(2, 8)}`;
+  const nodeId =
+    flags['node-id'] ?? process.env.X_NODE_ID ?? `x-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const port = Number(flags.port ?? 8788);
   const adminPort = Number(flags['admin-port'] ?? 8789);
   const decisionBaseUrl = flags['decision-base-url'];
@@ -273,7 +275,7 @@ function printHelp(): void {
   console.log(`X — cross-network agent collaboration node
 
 Usage:
-  x init [--dir config] [--node-id x-a] [--port 8788] [--admin-port 8789] [--decision-base-url http://host:4097]
+  x init [--dir config] [--node-id random] [--port 8788] [--admin-port 8789] [--decision-base-url http://host:4097]
   x keygen [--dir config] [--force]
   x identity [--dir config]
   x peer-add --id <peerId> --url <ws://host:8788/peer> --public-key-file <config/keys/identity.json>

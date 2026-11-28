@@ -140,27 +140,34 @@ export class CapabilityStore {
   constructor(private readonly db: Database) {}
 
   replaceSource(source: 'local' | 'peer', entries: CapabilityEntry[], peerId?: string): void {
-    if (source === 'local') {
-      this.db.prepare('DELETE FROM capabilities WHERE source = ?').run('local');
-    } else {
-      this.db.prepare('DELETE FROM capabilities WHERE source = ? AND peer_id = ?').run('peer', peerId ?? '');
-    }
-    const insert = this.db.prepare(
-      `INSERT INTO capabilities (agent_id, instance_id, tags, model, max_concurrency, status, source, peer_id, version)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const entry of entries) {
-      insert.run(
-        entry.agentId,
-        entry.instanceId,
-        JSON.stringify(entry.tags),
-        entry.model ?? null,
-        entry.maxConcurrency,
-        entry.status,
-        entry.source,
-        entry.peerId ?? null,
-        entry.version,
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (source === 'local') {
+        this.db.prepare('DELETE FROM capabilities WHERE source = ?').run('local');
+      } else {
+        this.db.prepare('DELETE FROM capabilities WHERE source = ? AND peer_id = ?').run('peer', peerId ?? '');
+      }
+      const insert = this.db.prepare(
+        `INSERT INTO capabilities (source, peer_id, agent_id, instance_id, tags, model, max_concurrency, status, version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
+      for (const entry of entries) {
+        insert.run(
+          entry.source,
+          entry.peerId ?? '',
+          entry.agentId,
+          entry.instanceId,
+          JSON.stringify(entry.tags),
+          entry.model ?? null,
+          entry.maxConcurrency,
+          entry.status,
+          entry.version,
+        );
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw error;
     }
   }
 

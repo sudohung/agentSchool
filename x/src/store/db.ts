@@ -14,15 +14,16 @@ CREATE TABLE IF NOT EXISTS peers (
   last_seen INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS capabilities (
-  agent_id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  peer_id TEXT NOT NULL DEFAULT '',
+  agent_id TEXT NOT NULL,
   instance_id TEXT NOT NULL,
   tags TEXT NOT NULL,
   model TEXT,
   max_concurrency INTEGER NOT NULL DEFAULT 1,
   status TEXT NOT NULL,
-  source TEXT NOT NULL,
-  peer_id TEXT,
-  version INTEGER NOT NULL
+  version INTEGER NOT NULL,
+  PRIMARY KEY (source, peer_id, agent_id)
 );
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -153,8 +154,44 @@ export function openDatabase(path: string): Database {
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
+  ensureCapabilitiesSchema(db);
   ensureColumns(db);
   return db;
+}
+
+function ensureCapabilitiesSchema(db: Database): void {
+  const columns = db.prepare('PRAGMA table_info(capabilities)').all() as Record<string, unknown>[];
+  const primary = columns.filter((column) => Number(column.pk) > 0).map((column) => String(column.name));
+  if (primary.length === 3 && primary.includes('source') && primary.includes('peer_id') && primary.includes('agent_id')) {
+    return;
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+CREATE TABLE capabilities_migrate (
+  source TEXT NOT NULL,
+  peer_id TEXT NOT NULL DEFAULT '',
+  agent_id TEXT NOT NULL,
+  instance_id TEXT NOT NULL,
+  tags TEXT NOT NULL,
+  model TEXT,
+  max_concurrency INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  PRIMARY KEY (source, peer_id, agent_id)
+);`);
+    db.exec(`
+INSERT OR REPLACE INTO capabilities_migrate
+  (source, peer_id, agent_id, instance_id, tags, model, max_concurrency, status, version)
+SELECT source, COALESCE(peer_id, ''), agent_id, instance_id, tags, model, max_concurrency, status, version
+FROM capabilities;`);
+    db.exec('DROP TABLE capabilities');
+    db.exec('ALTER TABLE capabilities_migrate RENAME TO capabilities');
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw error;
+  }
 }
 
 function ensureColumns(db: Database): void {

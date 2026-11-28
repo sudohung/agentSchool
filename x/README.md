@@ -46,8 +46,10 @@ npm install
 # npm install-scripts approve esbuild
 
 # 生成配置与身份密钥（默认目录 ./config）
-npm run init -- --node-id x-a --port 8788 --admin-port 8789 \
+# 省略 --node-id 会自动生成随机 nodeId，推荐每个实例独立生成，不要复制
+npm run init -- --port 8788 --admin-port 8789 \
   --decision-base-url http://127.0.0.1:4097
+# 如需固定节点名，可显式传 --node-id x-a
 ```
 
 `init` 会创建：
@@ -109,7 +111,7 @@ npx tsx src/main.ts identity --private
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `nodeId` | - | 节点唯一 ID，联邦内不能重复 |
+| `nodeId` | - | 节点唯一 ID，联邦内不能重复；`init` 省略时自动生成随机值 |
 | `host` / `port` | `0.0.0.0` / `8788` | Web 接入监听地址与端口 |
 | `adminPort` | `8789` | 管理端监听端口（Peer/Agent/指标） |
 | `authToken` | `change-me` | Web/HTTP 访问 Token，**必须修改** |
@@ -404,7 +406,7 @@ curl -s -H "Authorization: Bearer <A_TOKEN>" -H 'content-type: application/json'
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
-| `id` | 是 | 对端节点 ID，必须与对端 `x.json` 的 `nodeId` 一致，且不能等于本机 `nodeId` |
+| `id` | 是 | 对端节点 ID，必须与对端 `x.json` 的随机 `nodeId` 一致，且不能等于本机 `nodeId` |
 | `url` | 是 | 对端 `/peer` 地址，`ws://` 或 `wss://` |
 | `publicKey` | 是 | 对端 RSA 公钥 PEM，用于握手校验与指纹固定 |
 | `direction` | 否 | `outbound` / `inbound` / `both`（默认 `both`） |
