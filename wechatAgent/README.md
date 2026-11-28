@@ -11,13 +11,15 @@ wechatAgent/
 │   ├── config.js              ★ 后端地址配置
 │   ├── utils/
 │   │   ├── request.js         普通 HTTP 请求（带 token、统一错误）
-│   │   ├── stream.js          ★ 流式对话客户端（enableChunked + onChunkReceived）
+│   │   ├── stream.js          ★ 流式对话客户端（enableChunked + onChunkReceived，支持图片附件）
+│   │   ├── rich.js            ★ 图文解析（Markdown 图片 / 裸图片链接 → 文本+图片片段）
 │   │   ├── auth.js            登录态管理
 │   │   └── storage.js         本地存储
 │   └── pages/
-│       ├── index/             会话列表
-│       ├── chat/              对话页（打字机效果）
-│       └── settings/          连接状态 / 引擎健康 / 开发说明
+│       ├── index/             会话列表（⏰ 入口进定时任务）
+│       ├── chat/              对话页（打字机 + 模型切换 + 发图 + 图文混排）
+│       ├── tasks/             ★ 定时任务管理（新建/执行/暂停/恢复/删除/详情）
+│       └── settings/          连接状态 / 引擎健康 / ★ 模型管理 / 开发说明
 ├── preview/                   H5 预览页（浏览器里看真实交互与流式，非小程序本体）
 └── server/                    独立后端（Node.js ≥ 20，零第三方依赖）
     ├── config.example.json    ★ 配置模板
@@ -28,9 +30,10 @@ wechatAgent/
     │   ├── constants.js       枚举与常量
     │   ├── http/              路由、响应、HTTP 服务
     │   ├── auth/              token 签名、微信登录
-    │   ├── store/             JSON 持久化（原子写入）
-    │   ├── opencode/          OpenCode 客户端、事件总线、事件归一化
-    │   ├── chat/              一轮问答的执行器（流式转发）
+    │   ├── store/             JSON 持久化（原子写入）+ ★ 自定义模型条目
+    │   ├── opencode/          OpenCode 客户端、事件总线、事件归一化、模型目录
+    │   ├── chat/              一轮问答执行器 + ★ 图片附件 / 模型解析 / 引擎消息回灌
+    │   ├── scheduler/         ★ 定时任务调度器客户端（MCP streamable-HTTP）
     │   └── routes/api.js      API 路由定义
     └── test/                  单元测试、端到端测试、流式模拟器
 ```
@@ -91,9 +94,12 @@ const ENV = {
 | `chat.systemPrompt` | 系统提示词 |
 | `chat.turnTimeoutMs` | 单轮生成超时，默认 5 分钟 |
 | `chat.heartbeatMs` | 流式心跳间隔，默认 15 秒 |
+| `scheduler.url` | 定时任务调度器 MCP 地址，默认 `http://oc-scheduler:8080/mcp` |
+| `scheduler.enabled` | 是否启用定时任务功能，默认 true |
 
 环境变量优先级高于配置文件：`PORT`、`HOST`、`WECHAT_APP_ID`、`WECHAT_APP_SECRET`、
-`OPENCODE_BASE_URL`、`OPENCODE_PASSWORD`、`OPENCODE_VERSION`、`AUTH_SECRET`、`AGENT_DATA_DIR`。
+`OPENCODE_BASE_URL`、`OPENCODE_PASSWORD`、`OPENCODE_VERSION`、`AUTH_SECRET`、`AGENT_DATA_DIR`、
+`SCHEDULER_MCP_URL`、`SCHEDULER_ENABLED`。
 
 ### 登录模式
 
@@ -163,6 +169,37 @@ task.onChunkReceived((res) => {
 | `{"t":"ping","ts"}` | 心跳 |
 | `{"t":"done","status":"done\|aborted\|error\|timeout","error?"}` | 终态 |
 
+## 三·补、智能体功能：模型管理 / 定时任务 / 图文对话
+
+### 模型切换与管理
+
+- 对话页顶部模型条 → 选择器列出「内置 + 自定义条目」和引擎目录里的视觉模型；切换走 `PATCH /api/sessions/:id`。
+- 设置页「模型管理」可增删自定义模型条目（`POST/DELETE /api/models`），内置条目不可删。
+- `GET /api/models` 同时返回引擎模型目录（`catalog`，带 `vision` 标记，60 秒缓存）。
+- **发图自动切视觉模型**：当前模型不支持图片输入时，自动切到同 provider 的第一个视觉模型，
+  `start` 帧带 `model.switched=true`，前端提示用户。
+
+### 定时任务管理
+
+- 后端 `scheduler/client.js` 以 MCP streamable-HTTP 调 `opencode-scheduler`
+  （`job_list/add/get/delete/pause/resume/run`），工具返回文本里的 JSON 统一剥壳解析。
+- 小程序 `pages/tasks` 与 H5 预览页提供：列表、新建（bash/ai × cron/once）、立即执行、暂停/恢复、详情、删除。
+- ai 任务勾选「结果回传当前对话」时绑定该会话的引擎会话 ID；任务在引擎会话里产生的新消息，
+  由 `chat/engine-sync.js` 在读取历史时回灌进业务库（按 角色+正文 去重，避免把自己的问答重复入库）。
+- 配置 `scheduler.url` / `scheduler.enabled`（或环境变量 `SCHEDULER_MCP_URL` / `SCHEDULER_ENABLED`）。
+
+### 图文对话
+
+- 发图：小程序 `wx.chooseMedia` / 预览页文件选择 → base64 → `POST /api/sessions/:id/messages` 的 `images`
+  （单轮 ≤ 4 张、单张 ≤ 5MB，仅 png/jpeg/gif/webp）。后端落盘到 `data/uploads/`，
+  同时以 `data:` URI 走 v2 prompt 的 `files` 字段交给视觉模型。
+- 回显：用户图片与回答里的图片都渲染成可点按放大的 `<image>`；
+  `utils/rich.js` 解析 `![说明](url)` 与裸图片链接（含 `/files/xxx.png`），文本片段顺手去掉 Markdown 强调标记。
+- 图片资源：`GET /files/:name` 从 `data/uploads/` 提供（文件名白名单校验，防穿越）。
+- 系统提示词告知引擎 `/files/<name>` ↔ `data/uploads/<name>` 的磁盘映射：
+  引擎既能读用户上传的图，也能把生成的图存进该目录并用 `![说明](/files/文件名)` 输出。
+  v2 prompt 没有 `system` 字段，提示词以固定前缀拼进 `text`，回灌时按同一前缀剥离。
+
 ## 四、API
 
 除 `GET /api/health`、`POST /api/auth/login` 外，全部要求 `Authorization: Bearer <token>`。
@@ -171,17 +208,29 @@ task.onChunkReceived((res) => {
 |---|---|---|
 | GET | `/api/health` | 服务与引擎健康 |
 | POST | `/api/auth/login` | 登录（`code` + `deviceId`） |
-| GET | `/api/bootstrap` | 用户、引擎列表、模型列表 |
+| GET | `/api/bootstrap` | 用户、引擎列表、模型列表、调度器开关 |
+| GET | `/api/models` | 模型条目（内置+自定义）+ 引擎模型目录（含 vision） |
+| POST | `/api/models` | 新增自定义模型条目 |
+| DELETE | `/api/models/:key` | 删除自定义模型条目 |
 | GET | `/api/sessions` | 会话列表 |
-| POST | `/api/sessions` | 新建会话（`engine` / `title`） |
+| POST | `/api/sessions` | 新建会话（`engine` / `title` / `modelKey` / `model`） |
 | GET | `/api/sessions/:id` | 会话详情 |
-| PATCH | `/api/sessions/:id` | 重命名 |
+| PATCH | `/api/sessions/:id` | 重命名 / 切换模型（`modelKey` 或 `model`） |
 | DELETE | `/api/sessions/:id` | 删除（同时中断生成） |
-| GET | `/api/sessions/:id/messages` | 历史消息 |
-| POST | `/api/sessions/:id/messages` | **流式提问（NDJSON）** |
+| GET | `/api/sessions/:id/messages` | 历史消息（含引擎回灌的定时任务结果） |
+| POST | `/api/sessions/:id/messages` | **流式提问（NDJSON）**，可带 `images` 图片附件 |
 | POST | `/api/sessions/:id/stop` | 停止生成 |
 | POST | `/api/sessions/:id/form` | 回复引擎表单提问 |
 | POST | `/api/sessions/:id/permission` | 回复权限申请（`once`/`always`/`reject`） |
+| GET | `/files/:name` | 对话图片资源（无需 token） |
+| GET | `/preview` | H5 预览页（后端同源提供，免 nginx；真机/浏览器直接开 `/preview`） |
+| GET | `/api/jobs` | 定时任务列表 |
+| POST | `/api/jobs` | 新建任务（`bindSessionId` 可绑定对话做结果回传） |
+| GET | `/api/jobs/:id` | 任务详情 |
+| DELETE | `/api/jobs/:id` | 删除任务 |
+| POST | `/api/jobs/:id/pause` | 暂停任务 |
+| POST | `/api/jobs/:id/resume` | 恢复任务 |
+| POST | `/api/jobs/:id/run` | 立即执行一次（返回输出） |
 
 所有 `/api/sessions/:id` 接口都会校验会话归属，越权返回 403。
 
@@ -190,10 +239,10 @@ task.onChunkReceived((res) => {
 ```bash
 cd server
 
-# 单元测试（16 个用例：token、路由、存储、事件归一化）
+# 单元测试（23 个用例：token、路由、存储、事件归一化、图文解析、模型管理、调度器剥壳、图片校验）
 node --test test/unit.test.js
 
-# 端到端测试（需要后端已启动 + OpenCode 可访问，16 个用例）
+# 端到端测试（需要后端已启动 + OpenCode 可访问，21 个用例，含模型切换/定时任务/图文/回灌）
 node --test test/e2e.test.js
 
 # 流式联调模拟器（用 fetch 模拟 enableChunked，含随机 1-8 字节切块）

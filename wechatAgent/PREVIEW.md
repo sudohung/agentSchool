@@ -79,6 +79,7 @@ DISPLAY=:99 import -window root /tmp/opencode/wx/shot.png
 
 | 场景 | 地址 |
 |---|---|
+| **后端同源直接提供（推荐，免 nginx）** | `http://<后端地址>:8090/preview` |
 | 同一局域网 / 本机浏览器 | `http://172.22.221.176:8091/` |
 | 本机 | `http://127.0.0.1:8091/` |
 

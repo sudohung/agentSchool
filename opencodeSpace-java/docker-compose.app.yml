@@ -1,0 +1,45 @@
+name: opencode-app
+
+services:
+  opencode-app:
+    image: opencodespace-opencode:2.3.2-data
+    container_name: opencode-app
+    working_dir: /workspace
+    restart: unless-stopped
+    ports:
+      - "4096:4096"
+      - "19988:4096"
+      - "8100-8110:8100-8110"
+    environment:
+      TZ: Asia/Shanghai
+      # opencode serve 的 HTTP Basic 口令（用户名固定 opencode）
+      # 通过 compose 同目录 .env 或宿主机环境注入，禁止明文提交
+      OPENCODE_SERVER_PASSWORD: ${OPENCODE_SERVER_PASSWORD:?OPENCODE_SERVER_PASSWORD is required}
+      # 旧变量名，兼容仍读取 OPENCODE_PASSWORD 的脚本
+      OPENCODE_PASSWORD: ${OPENCODE_SERVER_PASSWORD:?OPENCODE_SERVER_PASSWORD is required}
+    volumes:
+      - /mnt/c/Users/hung/.config/opencode/opencode.json:/root/.config/opencode/opencode.json:ro
+      - /mnt/c/Users/hung/.config/opencode/service.json:/root/.config/opencode/service.json:ro
+      - /mnt/c/Users/hung/.config/opencode/agents:/root/.config/opencode/agents:ro
+      - /mnt/c/Users/hung/.config/opencode/skills:/root/.config/opencode/skills:ro
+      - /mnt/d/workspace/agentSchool:/workspace
+      # 会话/数据库持久化，重建容器不丢历史
+      - opencode-app-data:/root/.local/share/opencode
+    mem_limit: 768m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    networks:
+      - agent-net
+
+networks:
+  agent-net:
+    external: true
+    name: agent-net
+
+volumes:
+  opencode-app-data:
+    external: true

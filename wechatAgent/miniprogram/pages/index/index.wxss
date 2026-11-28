@@ -128,3 +128,7 @@
     font-size: 24rpx;
     color: var(--text-faint);
 }
+.header-actions {
+    display: flex;
+    gap: 16rpx;
+}

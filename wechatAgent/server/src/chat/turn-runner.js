@@ -10,6 +10,7 @@
  */
 
 import { FrameType, MessageRole, MessageStatus, TurnStatus, LogPrefix, ErrorCode } from '../constants.js';
+import { markEngineSynced } from './engine-sync.js';
 
 /** 心跳间隔下限：太短浪费带宽，太长会被中间层判定僵死 */
 const MIN_PING_MS = 8000;
@@ -55,9 +56,11 @@ export class TurnRunner {
      * @param {Object} input.session       业务会话
      * @param {string} input.text          用户提问
      * @param {{providerID:string,modelID:string}|null} input.model
+     * @param {Array<{name:string,url:string,uri:string,mime:string}>} [input.media] 图片附件
+     * @param {Object} [input.modelInfo] 下发给前端的模型信息（含是否自动切换）
      * @param {import('http').ServerResponse} input.res
      */
-    async run({ session, text, model, res }) {
+    async run({ session, text, model, res, media = [], modelInfo = null }) {
         const sessionId = session.id;
         if (this.#active.has(sessionId)) {
             throw Object.assign(new Error('该会话正在生成中，请先停止'), {
@@ -70,7 +73,11 @@ export class TurnRunner {
         const opencodeSessionId = await this.#ensureOpencodeSession(session, runtime, model);
 
         // 先落库，保证即使流式中途失败，历史里也有完整上下文
-        this.#store.appendMessage(sessionId, { role: MessageRole.USER, content: text });
+        this.#store.appendMessage(sessionId, {
+            role: MessageRole.USER,
+            content: text,
+            images: media.map((item) => ({ url: item.url, name: item.name })),
+        });
         const assistant = this.#store.appendMessage(sessionId, {
             role: MessageRole.ASSISTANT,
             content: '',
@@ -86,6 +93,7 @@ export class TurnRunner {
             runtime,
             writer,
             assistantId: assistant.id,
+            files: media.map((item) => ({ uri: item.uri, name: item.name })),
         });
 
         this.#active.set(sessionId, { abort: turn.abort });
@@ -100,6 +108,7 @@ export class TurnRunner {
             sessionId,
             messageId: assistant.id,
             engine: session.engine,
+            ...(modelInfo ? { model: modelInfo } : {}),
         });
         writer.startPing(Math.min(this.#config.chat.heartbeatMs, MIN_PING_MS));
 
@@ -110,13 +119,15 @@ export class TurnRunner {
             this.#active.delete(sessionId);
             writer.close();
             this.#store.flush();
+            // 刷新引擎消息基线：自己的问答不算「外部回灌」
+            await markEngineSynced({ session, runtime, store: this.#store });
         }
     }
 
     /**
      * 构造一轮的执行上下文
      */
-    #createTurn({ sessionId, opencodeSessionId, runtime, writer, assistantId }) {
+    #createTurn({ sessionId, opencodeSessionId, runtime, writer, assistantId, files = [] }) {
         const store = this.#store;
         const config = this.#config;
         let content = '';
@@ -211,6 +222,7 @@ export class TurnRunner {
             try {
                 await runtime.client.promptAsync(opencodeSessionId, text, {
                     system: config.chat.systemPrompt,
+                    files,
                 });
                 promptAccepted = true;
                 // 本轮由事件流驱动结束，这里阻塞到 settle

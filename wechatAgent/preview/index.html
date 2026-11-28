@@ -410,6 +410,63 @@ html, body {
     font-size: 10.5px;
     letter-spacing: 0.4px;
 }
+/* ===== 模型切换 / 图文 / 定时任务 ===== */
+.model-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 14px; font-size: 12px; color: var(--text-dim);
+    background: var(--bg-elevated); border-bottom: 1px solid var(--border);
+    cursor: pointer; flex-shrink: 0;
+}
+.model-switch { color: var(--accent); }
+.msg-image { display: block; width: 100%; max-width: 240px; border-radius: 8px; margin: 6px 0; background: var(--bg-input); cursor: zoom-in; }
+.attach-row { display: flex; gap: 8px; padding: 8px 12px 0; flex-shrink: 0; }
+.attach-item { position: relative; width: 54px; height: 54px; }
+.attach-item img { width: 54px; height: 54px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); }
+.attach-x {
+    position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%;
+    background: var(--error); color: #fff; font-size: 12px; line-height: 20px; text-align: center; cursor: pointer;
+}
+.attach-btn { font-size: 16px; }
+.mini-input {
+    display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px;
+    background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px;
+    color: var(--text); font-size: 12px; padding: 8px 10px; font-family: inherit;
+}
+.bind-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-dim); margin: 4px 0 10px; }
+.job-card { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+.job-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.job-name { font-size: 14px; font-weight: 600; }
+.job-tag { font-size: 11px; padding: 2px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.job-tag.paused { background: rgba(154,163,181,.15); color: var(--text-dim); }
+.job-tag.completed { background: rgba(53,201,138,.15); color: var(--success); }
+.job-tag.failed { background: rgba(255,107,107,.15); color: var(--error); }
+.job-line { font-size: 12px; color: var(--text-dim); margin-bottom: 3px; word-break: break-all; }
+.job-actions { display: flex; gap: 8px; margin-top: 8px; }
+.job-actions button {
+    flex: 1; background: var(--bg-input); border: 1px solid var(--border); color: var(--text-dim);
+    border-radius: 8px; font-size: 12px; padding: 6px 0; cursor: pointer; font-family: inherit;
+}
+.job-actions button.danger { color: var(--error); border-color: rgba(255,107,107,.35); }
+.picker-mask {
+    position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 60;
+    display: flex; align-items: flex-end; justify-content: center;
+}
+.picker-sheet { width: 100%; max-width: 420px; background: var(--bg-elevated); border-radius: 16px 16px 0 0; padding: 14px; max-height: 70vh; overflow: auto; }
+.picker-title { font-size: 13px; color: var(--text-dim); margin-bottom: 10px; text-align: center; }
+.picker-sheet button {
+    display: block; width: 100%; text-align: left; background: var(--bg-input); border: 1px solid var(--border);
+    color: var(--text); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font-size: 13px; cursor: pointer; font-family: inherit;
+}
+.toast {
+    position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 70;
+    background: rgba(23,26,35,.95); border: 1px solid var(--border); color: var(--text);
+    border-radius: 10px; padding: 8px 16px; font-size: 12px; max-width: 80vw;
+}
+.model-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.model-row:last-child { border-bottom: none; }
+.model-row .m-name { font-size: 13px; }
+.model-row .m-id { font-size: 11px; color: var(--text-faint); word-break: break-all; }
+.model-row button { background: none; border: 1px solid rgba(255,107,107,.35); color: var(--error); border-radius: 8px; font-size: 11px; padding: 3px 10px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -419,7 +476,10 @@ html, body {
     <div id="page-index" class="page active">
         <div class="navbar" style="border-bottom-color: transparent;">
             <div class="navbar-title" style="font-size:17px;">AI 助手</div>
-            <div class="navbar-action" data-act="settings">⚙</div>
+            <div style="display:flex;gap:6px;">
+                <div class="navbar-action" data-act="tasks">⏰</div>
+                <div class="navbar-action" data-act="settings">⚙</div>
+            </div>
         </div>
         <div class="scroll">
             <div class="header">
@@ -452,14 +512,51 @@ html, body {
             <div class="navbar-title" id="chat-title">AI 助手</div>
             <div class="navbar-action" style="visibility:hidden;">·</div>
         </div>
+        <div class="model-bar" data-act="model">
+            <span id="chat-model-label">模型：引擎默认</span>
+            <span class="model-switch">切换 ›</span>
+        </div>
         <div class="scroll" id="chat-scroll">
             <div id="chat-messages"></div>
             <div class="bottom-anchor"></div>
         </div>
         <div id="chat-error" class="error-bar" style="display:none;"></div>
+        <div id="chat-attach" class="attach-row" style="display:none;"></div>
         <div class="composer">
+            <div class="send-btn attach-btn" data-act="attach">🖼</div>
+            <input type="file" id="chat-file" accept="image/png,image/jpeg,image/gif,image/webp" multiple style="display:none;" />
             <textarea id="chat-input" rows="1" placeholder="输入你的问题…" maxlength="4000"></textarea>
             <div class="send-btn" id="chat-send" data-act="send">↑</div>
+        </div>
+    </div>
+
+    <!-- ==================== 定时任务 ==================== -->
+    <div id="page-tasks" class="page">
+        <div class="navbar">
+            <div class="navbar-back" data-act="back">‹</div>
+            <div class="navbar-title">定时任务</div>
+            <div class="navbar-action" data-act="job-toggle">＋</div>
+        </div>
+        <div class="scroll">
+            <div id="job-form" class="settings-card" style="display:none;margin:12px 16px;">
+                <input class="mini-input" id="job-name" placeholder="任务名称" />
+                <div style="display:flex;gap:8px;">
+                    <select class="mini-input" id="job-type" style="flex:1;">
+                        <option value="bash">bash（命令）</option>
+                        <option value="ai">ai（智能体）</option>
+                    </select>
+                    <select class="mini-input" id="job-sched" style="flex:1;">
+                        <option value="once">一次性</option>
+                        <option value="cron">循环 cron</option>
+                    </select>
+                </div>
+                <input class="mini-input" id="job-when" placeholder="时间 2026-11-21T09:00:00+08:00 或 cron 0 9 * * 1-5" />
+                <textarea class="mini-input" id="job-body" rows="3" placeholder="命令 或 提示词"></textarea>
+                <label class="bind-row"><input type="checkbox" id="job-bind" /> 结果回传当前对话</label>
+                <button class="btn btn-primary" data-act="job-submit" style="width:100%;">创建任务</button>
+            </div>
+            <div id="job-error" class="error-bar" style="display:none;margin:0 16px;"></div>
+            <div id="job-list" style="padding:0 16px 24px;"></div>
         </div>
     </div>
 
@@ -515,6 +612,18 @@ html, body {
             </div>
 
             <div class="section">
+                <div class="section-title">模型管理</div>
+                <div class="settings-card" id="set-models"></div>
+                <div class="settings-card" style="margin-top:10px;">
+                    <input class="mini-input" id="model-label" placeholder="显示名（可选）" />
+                    <input class="mini-input" id="model-provider" placeholder="providerID，如 qwenplatform" />
+                    <input class="mini-input" id="model-id" placeholder="modelID，如 qwen4-max-preview" />
+                    <button class="btn btn-ghost" data-act="model-add" style="width:100%;">添加模型</button>
+                </div>
+                <div class="help" style="padding:8px 4px;">· 对话页顶部可切换模型；发图时不支持视觉的模型会自动切换</div>
+            </div>
+
+            <div class="section">
                 <div class="section-title">开发说明</div>
                 <div class="settings-card">
                     <div class="help">· 这是 H5 预览版，用于在浏览器里查看交互与流式效果</div>
@@ -541,6 +650,8 @@ html, body {
         var custom = new URLSearchParams(location.search).get('api');
         if (custom) return custom.replace(/\/$/, '');
         if (location.port === '8090') return location.origin;
+        // 由后端 /preview 直接提供时同源，无需反代
+        if (location.pathname.indexOf('/preview') === 0) return location.origin;
         return location.origin + '/wechat-api';
     })();
 
@@ -1276,6 +1387,466 @@ html, body {
         }
         loadSessions();
     })();
+
+    // ==================== 扩展功能：模型切换 / 图文对话 / 定时任务 ====================
+
+    state.attach = [];
+    state.modelLabel = '';
+    state.jobs = [];
+
+    /** 轻提示 */
+    function toast(message) {
+        var el = document.createElement('div');
+        el.className = 'toast';
+        el.textContent = message;
+        document.body.appendChild(el);
+        setTimeout(function () { el.remove(); }, 2400);
+    }
+
+    /** 底部选择器 */
+    function showPicker(title, options, onPick) {
+        var mask = document.createElement('div');
+        mask.className = 'picker-mask';
+        var sheet = document.createElement('div');
+        sheet.className = 'picker-sheet';
+        sheet.innerHTML = '<div class="picker-title">' + escapeHtml(title) + '</div>';
+        options.forEach(function (option, i) {
+            var btn = document.createElement('button');
+            btn.textContent = option.label;
+            btn.addEventListener('click', function () { mask.remove(); onPick(option, i); });
+            sheet.appendChild(btn);
+        });
+        mask.appendChild(sheet);
+        mask.addEventListener('click', function (e) { if (e.target === mask) mask.remove(); });
+        document.body.appendChild(mask);
+    }
+
+    /** 图片灯箱 */
+    function lightbox(src) {
+        var mask = document.createElement('div');
+        mask.className = 'picker-mask';
+        mask.style.alignItems = 'center';
+        mask.innerHTML = '<img src="' + escapeHtml(src) + '" style="max-width:92vw;max-height:86vh;border-radius:10px;" />';
+        mask.addEventListener('click', function () { mask.remove(); });
+        document.body.appendChild(mask);
+    }
+
+    // ---- 图文解析（与小程序 utils/rich.js 同规则） ----
+    var IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)|((?:https?:\/\/|\/files\/)[^\s)"']+\.(?:png|jpe?g|gif|webp)(?:\?[^\s)"']*)?)/gi;
+    function resolveSrc(src) {
+        if (/^(https?|data|blob|wxfile):/i.test(src)) return src;
+        return API + (src.charAt(0) === '/' ? src : '/' + src);
+    }
+    function plainText(text) {
+        return String(text || '')
+            .replace(/\*\*([^*]+)\*\*/g, '$1')
+            .replace(/__([^_]+)__/g, '$1')
+            .replace(/`([^`]+)`/g, '$1')
+            .replace(/^#{1,6}\s+/gm, '');
+    }
+    function richHtml(content) {
+        var text = String(content || '');
+        if (!text) return '';
+        var html = '';
+        var last = 0;
+        IMAGE_RE.lastIndex = 0;
+        var match;
+        while ((match = IMAGE_RE.exec(text)) !== null) {
+            var before = text.slice(last, match.index);
+            if (before.trim()) html += escapeHtml(plainText(before));
+            var src = resolveSrc(match[2] || match[3]);
+            html += '<img class="msg-image" src="' + escapeHtml(src) + '" data-act="preview-img" data-src="' + escapeHtml(src) + '" />';
+            last = match.index + match[0].length;
+        }
+        var tail = text.slice(last);
+        if (tail.trim()) html += escapeHtml(plainText(tail));
+        return html;
+    }
+
+    // ---- 气泡渲染：支持图文混排 ----
+    buildBubble = function (item, index) {
+        var isUser = item.role === 'user';
+        var row = document.createElement('div');
+        row.className = 'row ' + (isUser ? 'row-user' : 'row-assistant');
+        row.id = 'msg-' + index;
+        var bubble = document.createElement('div');
+        bubble.className = 'bubble ' + (isUser ? 'bubble-user' : 'bubble-assistant');
+
+        var html = '';
+        if (item.reasoning) html += '<div class="reasoning">' + escapeHtml(item.reasoning) + '</div>';
+        if (item.toolText) html += '<div class="tool">' + escapeHtml(item.toolText) + '</div>';
+        (item.images || []).forEach(function (img) {
+            var src = resolveSrc(img.url || img.src);
+            html += '<img class="msg-image" src="' + escapeHtml(src) + '" data-act="preview-img" data-src="' + escapeHtml(src) + '" />';
+        });
+        if (item.content) html += '<div class="content">' + richHtml(item.content) + '</div>';
+        if (item.status === 'streaming' && !item.content && !(item.images || []).length) {
+            html += '<div class="thinking"><div class="dot"></div><div class="dot"></div><div class="dot"></div></div>';
+        }
+        if (item.errorText) html += '<div class="bubble-error">' + escapeHtml(item.errorText) + '</div>';
+        html += '<div class="meta">' +
+            '<span>' + (isUser ? '我' : 'AI') + '</span>' +
+            '<span>' + timeText(item.createdAt) + '</span>' +
+            (item.status === 'aborted' ? '<span class="meta-aborted">已停止</span>' : '') +
+            (item.status === 'error' ? '<span class="meta-error">出错</span>' : '') +
+            '</div>';
+        bubble.innerHTML = html;
+        row.appendChild(bubble);
+        if (!isUser && index === state.messages.length - 1 && state.panels.length) {
+            bubble.appendChild(buildPanel());
+        }
+        return row;
+    };
+
+    // ---- 待发送图片 ----
+    function renderAttach() {
+        var box = $('#chat-attach');
+        box.style.display = state.attach.length ? '' : 'none';
+        box.innerHTML = state.attach.map(function (item, i) {
+            return '<div class="attach-item"><img src="' + escapeHtml(item.preview) + '" />' +
+                '<div class="attach-x" data-act="attach-x" data-index="' + i + '">×</div></div>';
+        }).join('');
+        setSendButton();
+    }
+
+    $('#chat-file').addEventListener('change', function (e) {
+        var files = Array.prototype.slice.call(e.target.files || []);
+        e.target.value = '';
+        files.forEach(function (file) {
+            if (state.attach.length >= 4) { toast('单轮最多 4 张图片'); return; }
+            if (file.size > 5 * 1024 * 1024) { toast('有图片超过 5MB 被跳过'); return; }
+            var reader = new FileReader();
+            reader.onload = function () {
+                var dataUrl = String(reader.result);
+                state.attach.push({
+                    name: file.name || 'photo.png',
+                    mime: file.type || 'image/png',
+                    data: dataUrl.slice(dataUrl.indexOf(',') + 1),
+                    preview: dataUrl,
+                });
+                renderAttach();
+            };
+            reader.readAsDataURL(file);
+        });
+    });
+
+    // ---- 发送：带图片 ----
+    send = async function () {
+        var input = $('#chat-input');
+        var text = (input.value || '').trim();
+        var attach = state.attach.slice();
+        if ((!text && !attach.length) || state.sending) return;
+
+        await ensureLogin(false);
+        hideChatError();
+
+        var now = Date.now();
+        state.messages.push({
+            id: 'local_' + now, role: 'user', content: text, reasoning: '',
+            images: attach.map(function (a) { return { url: a.preview, name: a.name }; }),
+            toolText: '', status: 'done', errorText: '', createdAt: now,
+        });
+        var assistant = {
+            id: 'pending_' + now, role: 'assistant', content: '', reasoning: '',
+            toolText: '', status: 'streaming', errorText: '', createdAt: now,
+        };
+        state.messages.push(assistant);
+        state.current = assistant;
+        state.panels = [];
+        state.sending = true;
+        state.attach = [];
+        renderAttach();
+
+        input.value = '';
+        renderMessages();
+        setSendButton();
+        scrollToBottom();
+
+        var controller = new AbortController();
+        state.controller = controller;
+
+        try {
+            var payload = { text: text };
+            if (attach.length) payload.images = attach.map(function (a) { return { name: a.name, mime: a.mime, data: a.data }; });
+            var res = await fetch(API + '/api/sessions/' + state.sessionId + '/messages', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() },
+                body: JSON.stringify(payload),
+                signal: controller.signal,
+            });
+            if (!res.ok) {
+                var raw = await res.text();
+                var message = '生成失败（HTTP ' + res.status + '）';
+                try {
+                    var parsed = JSON.parse(raw);
+                    if (parsed.error && parsed.error.message) message = parsed.error.message;
+                } catch (err) { /* 保持默认 */ }
+                throw new Error(message);
+            }
+            var reader = res.body.getReader();
+            var decoder = new TextDecoder('utf-8');
+            var buffer = '';
+            while (true) {
+                var chunk = await reader.read();
+                if (chunk.done) break;
+                buffer += decoder.decode(chunk.value, { stream: true });
+                var index;
+                while ((index = buffer.indexOf('\n')) >= 0) {
+                    var line = buffer.slice(0, index);
+                    buffer = buffer.slice(index + 1);
+                    handleFrame(line);
+                }
+            }
+            if (buffer.trim()) handleFrame(buffer);
+        } catch (error) {
+            if (error.name !== 'AbortError' && !state.stopping) {
+                assistant.status = 'error';
+                assistant.errorText = error.message || '生成失败';
+            }
+        } finally {
+            state.sending = false;
+            state.controller = null;
+            if (assistant.status === 'streaming' && !state.stopping) {
+                assistant.status = 'error';
+                assistant.errorText = assistant.errorText || '连接意外结束';
+            }
+            state.stopping = false;
+            state.current = null;
+            renderMessages();
+            setSendButton();
+            scrollToBottom();
+            loadSessionsQuiet();
+        }
+    };
+
+    // ---- start 帧里的模型信息 ----
+    var baseHandleFrame = handleFrame;
+    handleFrame = function (line) {
+        try {
+            var frame = JSON.parse(line);
+            if (frame && frame.t === 'start' && frame.model) {
+                state.modelLabel = frame.model.label || '引擎默认';
+                $('#chat-model-label').textContent = '模型：' + state.modelLabel;
+                if (frame.model.switched) toast('发图已自动切换：' + frame.model.label);
+            }
+        } catch (e) { /* 非 JSON 行交给原逻辑 */ }
+        baseHandleFrame(line);
+    };
+
+    // ---- 模型切换 ----
+    async function refreshModelLabel() {
+        try {
+            var sessionRes = await api('/api/sessions/' + state.sessionId);
+            var modelsRes = await api('/api/models');
+            var session = sessionRes.session || {};
+            var pool = (modelsRes.models || []).concat(modelsRes.catalog || []);
+            var ref = session.modelRef;
+            var hit = ref
+                ? pool.find(function (m) { return m.providerID === ref.providerID && m.modelID === ref.modelID; })
+                : (modelsRes.models || []).find(function (m) { return m.key === (session.model || 'default'); });
+            state.modelLabel = (hit && hit.label) || (ref ? ref.providerID + '/' + ref.modelID : '引擎默认');
+            $('#chat-model-label').textContent = '模型：' + state.modelLabel;
+        } catch (e) { /* 不阻塞对话 */ }
+    }
+
+    async function pickModel() {
+        try {
+            var res = await api('/api/models');
+            var options = (res.models || []).map(function (m) {
+                return { label: m.label || m.key, payload: { modelKey: m.key } };
+            });
+            var known = {};
+            (res.models || []).forEach(function (m) { known[m.providerID + '/' + m.modelID] = true; });
+            (res.catalog || []).filter(function (m) { return m.vision && !known[m.providerID + '/' + m.modelID]; })
+                .forEach(function (m) {
+                    options.push({ label: m.label + '（视觉）', payload: { model: { providerID: m.providerID, modelID: m.modelID } } });
+                });
+            showPicker('切换模型', options.slice(0, 12), async function (option) {
+                try {
+                    await api('/api/sessions/' + state.sessionId, { method: 'PATCH', body: option.payload });
+                    state.modelLabel = option.label;
+                    $('#chat-model-label').textContent = '模型：' + option.label;
+                    toast('已切换：' + option.label);
+                } catch (error) { toast(error.message); }
+            });
+        } catch (error) { toast(error.message); }
+    }
+
+    var baseOpenChat = openChat;
+    openChat = async function (sessionId) {
+        await baseOpenChat(sessionId);
+        refreshModelLabel();
+    };
+
+    var baseSetSendButton = setSendButton;
+    setSendButton = function () {
+        baseSetSendButton();
+        if (!state.sending && state.attach.length) $('#chat-send').classList.add('active');
+    };
+
+    // ---- 页面切换：加入 tasks ----
+    var baseShowPage = showPage;
+    showPage = function (name) {
+        if (name === 'tasks') {
+            state.page = 'tasks';
+            ['index', 'chat', 'settings', 'tasks'].forEach(function (p) {
+                $('#page-' + p).classList.toggle('active', p === 'tasks');
+            });
+            loadJobs();
+            return;
+        }
+        $('#page-tasks').classList.remove('active');
+        baseShowPage(name);
+    };
+
+    // ---- 定时任务 ----
+    var JOB_STATUS = { active: '待执行', paused: '已暂停', completed: '已完成', failed: '失败', running: '执行中' };
+
+    async function loadJobs() {
+        var box = $('#job-list');
+        box.innerHTML = '<div class="empty"><div class="empty-desc">加载中…</div></div>';
+        try {
+            var res = await api('/api/jobs');
+            state.jobs = res.jobs || [];
+            renderJobs();
+        } catch (error) {
+            $('#job-error').style.display = '';
+            $('#job-error').textContent = error.message;
+            box.innerHTML = '';
+        }
+    }
+
+    function renderJobs() {
+        var box = $('#job-list');
+        if (!state.jobs.length) {
+            box.innerHTML = '<div class="empty"><div class="empty-title">还没有定时任务</div><div class="empty-desc">点右上角 ＋ 新建</div></div>';
+            return;
+        }
+        box.innerHTML = state.jobs.map(function (job) {
+            var schedule = job.scheduleType === 'cron' ? 'cron ' + job.cronExpr : (job.runAtLocal || job.runAt || '');
+            return '<div class="job-card">' +
+                '<div class="job-top"><span class="job-name">' + escapeHtml(job.name) + '</span>' +
+                '<span class="job-tag ' + escapeHtml(job.status) + '">' + (JOB_STATUS[job.status] || job.status) + '</span></div>' +
+                '<div class="job-line">' + (job.type === 'ai' ? '智能体' : '命令') + ' · ' + escapeHtml(schedule) + '</div>' +
+                '<div class="job-line">下次：' + escapeHtml(job.nextRunAtLocal || job.nextRunAt || '-') + '</div>' +
+                '<div class="job-actions">' +
+                '<button data-act="job-run" data-id="' + job.id + '">执行</button>' +
+                '<button data-act="job-pause" data-id="' + job.id + '">' + (job.status === 'paused' ? '恢复' : '暂停') + '</button>' +
+                '<button data-act="job-detail" data-id="' + job.id + '">详情</button>' +
+                '<button class="danger" data-act="job-del" data-id="' + job.id + '">删除</button>' +
+                '</div></div>';
+        }).join('');
+    }
+
+    async function submitJob() {
+        var type = $('#job-type').value;
+        var sched = $('#job-sched').value;
+        var when = $('#job-when').value.trim();
+        var body = $('#job-body').value.trim();
+        var name = $('#job-name').value.trim();
+        if (!name) { toast('请填写任务名称'); return; }
+        var payload = { name: name, type: type, scheduleType: sched };
+        if (sched === 'cron') payload.cronExpr = when; else payload.runAt = when;
+        if (type === 'bash') payload.command = body; else payload.prompt = body;
+        if ($('#job-bind').checked && state.sessionId) payload.bindSessionId = state.sessionId;
+        try {
+            await api('/api/jobs', { method: 'POST', body: payload });
+            $('#job-form').style.display = 'none';
+            $('#job-name').value = ''; $('#job-when').value = ''; $('#job-body').value = '';
+            toast('已创建');
+            loadJobs();
+        } catch (error) { toast(error.message); }
+    }
+
+    // ---- 设置页模型管理 ----
+    async function loadModelsCard() {
+        var box = $('#set-models');
+        try {
+            var res = await api('/api/models');
+            var rows = (res.models || []).map(function (m) {
+                return '<div class="model-row"><div><div class="m-name">' + escapeHtml(m.label || m.key) + '</div>' +
+                    '<div class="m-id">' + escapeHtml(m.providerID ? m.providerID + '/' + m.modelID : '引擎默认') + '</div></div>' +
+                    (m.custom ? '<button data-act="model-del" data-key="' + m.key + '">删除</button>' : '<span class="m-id">内置</span>') +
+                    '</div>';
+            }).join('');
+            var vision = (res.catalog || []).filter(function (m) { return m.vision; }).length;
+            box.innerHTML = rows + '<div class="model-row"><span class="m-id">引擎目录 ' + (res.catalog || []).length + ' 个模型 · ' + vision + ' 个支持图片</span></div>';
+        } catch (error) {
+            box.innerHTML = '<div class="m-id">' + escapeHtml(error.message) + '</div>';
+        }
+    }
+
+    var baseLoadSettings = loadSettings;
+    loadSettings = async function () {
+        await baseLoadSettings();
+        loadModelsCard();
+    };
+
+    // ---- 扩展事件 ----
+    document.addEventListener('click', function (e) {
+        var target = e.target.closest('[data-act]');
+        if (!target) return;
+        var act = target.dataset.act;
+        var id = target.dataset.id;
+
+        if (act === 'tasks') showPage('tasks');
+        else if (act === 'model') pickModel();
+        else if (act === 'attach') $('#chat-file').click();
+        else if (act === 'attach-x') { state.attach.splice(Number(target.dataset.index), 1); renderAttach(); }
+        else if (act === 'preview-img') lightbox(target.dataset.src);
+        else if (act === 'job-toggle') {
+            var form = $('#job-form');
+            form.style.display = form.style.display === 'none' ? '' : 'none';
+        }
+        else if (act === 'job-submit') submitJob();
+        else if (act === 'job-run') {
+            toast('执行中…');
+            api('/api/jobs/' + id + '/run', { method: 'POST' }).then(function (res) {
+                var r = res.result || {};
+                alert('执行' + (r.status === 'success' ? '成功' : '失败') + '（' + (r.durationMs || 0) + 'ms）\n' + String(r.output || r.error || '无输出').slice(0, 500));
+                loadJobs();
+            }).catch(function (error) { toast(error.message); });
+        }
+        else if (act === 'job-pause') {
+            var job = state.jobs.find(function (j) { return j.id === id; });
+            var action = job && job.status === 'paused' ? 'resume' : 'pause';
+            api('/api/jobs/' + id + '/' + action, { method: 'POST' }).then(loadJobs).catch(function (error) { toast(error.message); });
+        }
+        else if (act === 'job-detail') {
+            api('/api/jobs/' + id).then(function (res) {
+                var d = res.job || {};
+                alert([
+                    d.name, '类型：' + d.type,
+                    '调度：' + (d.scheduleType === 'cron' ? d.cronExpr : (d.runAtLocal || d.runAt)),
+                    '状态：' + (JOB_STATUS[d.status] || d.status),
+                    '下次：' + (d.nextRunAtLocal || d.nextRunAt || '-'),
+                    '上次：' + (d.lastRunAtLocal || d.lastRunAt || '-'),
+                    d.type === 'bash' ? '命令：' + d.command : '提示词：' + d.prompt,
+                    d.sessionId ? '回传会话：' + d.sessionId : '',
+                ].filter(Boolean).join('\n'));
+            }).catch(function (error) { toast(error.message); });
+        }
+        else if (act === 'job-del') {
+            if (!confirm('确定删除该任务？')) return;
+            api('/api/jobs/' + id, { method: 'DELETE' }).then(loadJobs).catch(function (error) { toast(error.message); });
+        }
+        else if (act === 'model-add') {
+            var providerID = $('#model-provider').value.trim();
+            var modelID = $('#model-id').value.trim();
+            if (!providerID || !modelID) { toast('providerID 与 modelID 必填'); return; }
+            api('/api/models', { method: 'POST', body: { label: $('#model-label').value.trim(), providerID: providerID, modelID: modelID } })
+                .then(function () {
+                    $('#model-label').value = ''; $('#model-provider').value = ''; $('#model-id').value = '';
+                    toast('已添加');
+                    loadModelsCard();
+                })
+                .catch(function (error) { toast(error.message); });
+        }
+        else if (act === 'model-del') {
+            if (!confirm('删除该自定义模型？')) return;
+            api('/api/models/' + target.dataset.key, { method: 'DELETE' }).then(loadModelsCard).catch(function (error) { toast(error.message); });
+        }
+    });
 })();
 </script>
 </body>

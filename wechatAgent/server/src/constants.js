@@ -72,4 +72,5 @@ export const LogPrefix = Object.freeze({
     BUS: '[Bus]',
     CHAT: '[Chat]',
     STORE: '[Store]',
+    SYNC: '[Sync]',
 });

@@ -243,3 +243,91 @@ test('normalizer: part 类型缓存不会无限增长', () => {
         [{ kind: 'text', sessionId: 'ses_1', delta: 'x' }]
     );
 });
+// ==================== 图文解析 / 模型管理 / 调度器剥壳 ====================
+
+import { createRequire } from 'module';
+import { parseToolText } from '../src/scheduler/client.js';
+import { ModelStore } from '../src/store/model-store.js';
+import { resolveSessionModel, resolveTurnModel } from '../src/chat/model-resolve.js';
+import { saveImages, readUpload } from '../src/chat/media.js';
+
+const require = createRequire(import.meta.url);
+const { parseRich } = require('../../miniprogram/utils/rich.js');
+
+test('rich: Markdown 图片与裸链接拆成图文片段', () => {
+    const segments = parseRich('看这张 ![红图](/files/a.png) 还有 https://x.com/b.jpg 结束', 'http://h:8100');
+    assert.deepEqual(segments.map((s) => s.type), ['text', 'image', 'text', 'image', 'text']);
+    assert.equal(segments[1].src, 'http://h:8100/files/a.png');
+    assert.equal(segments[3].src, 'https://x.com/b.jpg');
+});
+
+test('rich: 纯文本去掉强调标记且不误伤', () => {
+    const segments = parseRich('**重点** 和 `code` 与 # 标题', '');
+    assert.equal(segments.length, 1);
+    assert.equal(segments[0].text, '重点 和 code 与 # 标题');
+    assert.deepEqual(parseRich('', ''), []);
+});
+
+test('scheduler: 工具文本剥壳（列表带计数前缀 / 纯对象 / 非 JSON）', () => {
+    assert.deepEqual(parseToolText('2 个任务:\n[{"id":"a"}]'), [{ id: 'a' }]);
+    assert.deepEqual(parseToolText('{\n "deleted": true\n}'), { deleted: true });
+    assert.deepEqual(parseToolText('没有 JSON'), { raw: '没有 JSON' });
+});
+
+test('models: 自定义模型增删与重复校验', withTempDir((dir) => {
+    const store = new ModelStore(dir);
+    const added = store.add({ label: 'X', providerID: 'p', modelID: 'm' });
+    assert.ok(added.key.startsWith('custom_'));
+    assert.throws(() => store.add({ providerID: 'p', modelID: 'm' }), /已存在/);
+    assert.throws(() => store.add({ providerID: '', modelID: '' }), /必填/);
+    assert.equal(store.list().length, 1);
+    store.remove(added.key);
+    assert.equal(store.list().length, 0);
+    assert.throws(() => store.remove('nope'), /不存在/);
+}));
+
+test('models: 会话模型解析优先级 modelRef > 条目 key', () => {
+    const config = { models: [{ key: 'default', label: 'D', providerID: 'p', modelID: 'm1' }] };
+    const modelStore = { list: () => [{ key: 'c1', label: 'C', providerID: 'p', modelID: 'm2', custom: true }] };
+    assert.deepEqual(resolveSessionModel(config, modelStore, { model: 'default' }), { providerID: 'p', modelID: 'm1' });
+    assert.deepEqual(resolveSessionModel(config, modelStore, { model: 'c1' }), { providerID: 'p', modelID: 'm2' });
+    assert.deepEqual(
+        resolveSessionModel(config, modelStore, { model: 'c1', modelRef: { providerID: 'q', modelID: 'm3' } }),
+        { providerID: 'q', modelID: 'm3' }
+    );
+    assert.equal(resolveSessionModel(config, modelStore, { model: 'unknown' }), null);
+});
+
+test('models: 发图时自动切到视觉模型', async () => {
+    const config = { models: [{ key: 'default', providerID: 'p', modelID: 'text-only' }] };
+    const modelStore = { list: () => [] };
+    const engines = {
+        catalog: async () => [
+            { providerID: 'p', modelID: 'text-only', vision: false },
+            { providerID: 'p', modelID: 'vision', vision: true },
+            { providerID: 'q', modelID: 'other-vision', vision: true },
+        ],
+    };
+    const session = { id: 's', engine: 'default', model: 'default' };
+    const noImage = await resolveTurnModel({ config, modelStore, engines, session, hasImages: false });
+    assert.equal(noImage.switched, false);
+    assert.equal(noImage.model.modelID, 'text-only');
+    const withImage = await resolveTurnModel({ config, modelStore, engines, session, hasImages: true });
+    assert.equal(withImage.switched, true);
+    assert.equal(withImage.model.modelID, 'vision'); // 优先同 provider
+});
+
+test('media: 图片落盘/回读/类型与大小校验', withTempDir((dir) => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const saved = saveImages(dir, [{ name: 'a.png', mime: 'image/png', data: png }]);
+    assert.equal(saved.length, 1);
+    assert.ok(saved[0].url.startsWith('/files/'));
+    assert.ok(saved[0].uri.startsWith('data:image/png;base64,'));
+    const read = readUpload(dir, saved[0].name);
+    assert.equal(read.mime, 'image/png');
+    assert.ok(read.buffer.length > 0);
+    assert.throws(() => saveImages(dir, [{ mime: 'text/plain', data: 'x' }]), /不支持的图片类型/);
+    assert.throws(() => saveImages(dir, [{ mime: 'image/png', data: '' }]), /为空/);
+    assert.throws(() => readUpload(dir, '../evil.png'), /非法文件名/);
+    assert.throws(() => readUpload(dir, 'missing.png'), /不存在/);
+}));

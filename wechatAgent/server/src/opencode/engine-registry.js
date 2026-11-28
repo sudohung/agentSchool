@@ -36,6 +36,8 @@ export class EngineRegistry {
     #runtimes = new Map();
     /** @type {string} */
     #defaultKey;
+    /** @type {Map<string, {at:number, items:Array}>} 模型目录缓存 */
+    #catalogCache = new Map();
 
     /** @param {Object} config */
     constructor(config) {
@@ -82,6 +84,20 @@ export class EngineRegistry {
             version: runtime.client.baseUrl ? 'auto' : 'auto',
             directory: runtime.client.directory,
         }));
+    }
+
+    /**
+     * 引擎模型目录（60 秒缓存，供模型选择器与视觉能力判断）
+     * @param {string} [key]
+     * @returns {Promise<Array<{providerID:string,modelID:string,label:string,vision:boolean}>>}
+     */
+    async catalog(key) {
+        const resolved = key || this.#defaultKey;
+        const cached = this.#catalogCache.get(resolved);
+        if (cached && Date.now() - cached.at < 60000) return cached.items;
+        const items = await this.get(resolved).client.listModels();
+        this.#catalogCache.set(resolved, { at: Date.now(), items });
+        return items;
     }
 
     /**

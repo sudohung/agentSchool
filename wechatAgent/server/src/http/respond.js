@@ -4,21 +4,22 @@
 
 import { ErrorCode } from '../constants.js';
 
-/** 单次请求体上限 1MB，防止异常大包 */
+/** 单次请求体上限 1MB，防止异常大包（带图提问单独放宽） */
 const MAX_BODY_BYTES = 1024 * 1024;
 
 /**
  * 读取并解析 JSON 请求体
  * @param {import('http').IncomingMessage} req
+ * @param {number} [maxBytes]
  * @returns {Promise<Object>}
  */
-export function readJsonBody(req) {
+export function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
     return new Promise((resolve, reject) => {
         const chunks = [];
         let size = 0;
         req.on('data', (chunk) => {
             size += chunk.length;
-            if (size > MAX_BODY_BYTES) {
+            if (size > maxBytes) {
                 reject(Object.assign(new Error('请求体过大'), { code: ErrorCode.BAD_REQUEST, status: 413 }));
                 req.destroy();
                 return;
@@ -62,6 +63,23 @@ export function sendJson(res, status, payload) {
         'Cache-Control': 'no-store',
     });
     res.end(body);
+}
+
+/**
+ * 输出二进制响应（图片等静态资源）
+ * @param {import('http').ServerResponse} res
+ * @param {number} status
+ * @param {Buffer} buffer
+ * @param {string} mime
+ */
+export function sendBuffer(res, status, buffer, mime) {
+    if (res.writableEnded) return;
+    res.writeHead(status, {
+        'Content-Type': mime,
+        'Content-Length': buffer.length,
+        'Cache-Control': 'public, max-age=86400',
+    });
+    res.end(buffer);
 }
 
 /**

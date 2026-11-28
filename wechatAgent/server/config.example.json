@@ -22,6 +22,10 @@
     { "key": "default", "label": "引擎默认模型" },
     { "key": "coding", "label": "Fuyao Coding (high)", "providerID": "fuyao", "modelID": "fuyao-coding-high" }
   ],
+  "scheduler": {
+    "url": "http://oc-scheduler:8080/mcp",
+    "enabled": true
+  },
   "wechat": {
     "appId": "",
     "appSecret": "",

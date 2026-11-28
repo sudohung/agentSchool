@@ -58,6 +58,32 @@
         </view>
     </view>
 
+    <!-- 模型管理 -->
+    <view class="section">
+        <view class="section-title">模型管理</view>
+        <view class="card">
+            <view wx:for="{{models}}" wx:key="key" class="row">
+                <view class="engine-info">
+                    <text class="value">{{item.label}}</text>
+                    <text class="engine-url mono">{{item.providerID || '引擎默认'}}{{item.modelID ? '/' + item.modelID : ''}}</text>
+                </view>
+                <view wx:if="{{item.custom}}" class="mini-btn danger" bindtap="onRemoveModel" data-key="{{item.key}}">删除</view>
+                <text wx:else class="value dim">内置</text>
+            </view>
+            <view class="row">
+                <text class="label">引擎目录</text>
+                <text class="value dim">{{catalogCount}} 个模型 · {{visionCount}} 个支持图片</text>
+            </view>
+        </view>
+        <view class="card form-card">
+            <input class="mini-input" placeholder="显示名（可选）" value="{{modelForm.label}}" data-field="label" bindinput="onModelField" />
+            <input class="mini-input" placeholder="providerID，如 qwenplatform" value="{{modelForm.providerID}}" data-field="providerID" bindinput="onModelField" />
+            <input class="mini-input" placeholder="modelID，如 qwen4-max-preview" value="{{modelForm.modelID}}" data-field="modelID" bindinput="onModelField" />
+            <view class="btn btn-ghost action" bindtap="onAddModel">添加模型</view>
+        </view>
+        <view class="help">· 对话页顶部可切换模型；发送图片时若当前模型不支持视觉会自动切换</view>
+    </view>
+
     <!-- 帮助 -->
     <view class="section">
         <view class="section-title">开发说明</view>

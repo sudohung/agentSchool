@@ -1,0 +1,11 @@
+{
+    "$schema": "https://opencode.ai/config.json",
+    "mcp": {
+        "browse": {
+            "type": "local",
+            "command": ["/root/.local/bin/browse", "mcp"],
+            "environment": { "OPENCODE_BROWSER_PORT": "8101" },
+            "enabled": true
+        }
+    }
+}

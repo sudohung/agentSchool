@@ -8,8 +8,10 @@
  */
 
 const auth = require('../../utils/auth');
+const config = require('../../config');
 const { request } = require('../../utils/request');
 const { streamChat, Frame } = require('../../utils/stream');
+const { parseRich, resolveSrc } = require('../../utils/rich');
 
 /** 流式内容刷新节流（毫秒） */
 const FLUSH_INTERVAL = 60;
@@ -24,6 +26,8 @@ Page({
         scrollIntoView: '',
         error: '',
         keyboardHeight: 0,
+        modelLabel: '',
+        attachImages: [],
     },
 
     /** 流式控制句柄 */
@@ -34,6 +38,8 @@ Page({
     flushTimer: null,
     /** 当前流式消息在 messages 中的下标 */
     streamIndex: -1,
+    /** 模型条目缓存（选择器用） */
+    modelOptions: null,
 
     onLoad(query) {
         const sessionId = query.id;
@@ -72,6 +78,7 @@ Page({
                 sending: Boolean(messageRes.busy),
             });
             wx.setNavigationBarTitle({ title: sessionRes.session.title || 'AI 助手' });
+            this.refreshModelLabel(sessionRes.session);
             this.scrollToBottom();
 
             // 若上次异常退出导致有 streaming 状态的消息，提示用户重新提问
@@ -105,7 +112,8 @@ Page({
      */
     onSend() {
         const text = (this.data.input || '').trim();
-        if (!text) return;
+        const attach = this.data.attachImages || [];
+        if (!text && !attach.length) return;
         if (this.data.sending) {
             wx.showToast({ title: '正在生成中，请先停止', icon: 'none' });
             return;
@@ -115,6 +123,7 @@ Page({
             id: `local_${Date.now()}`,
             role: 'user',
             content: text,
+            images: attach.map((item) => ({ url: item.preview, name: item.name })),
             status: 'done',
             createdAt: Date.now(),
         });
@@ -134,6 +143,7 @@ Page({
         this.setData({
             messages,
             input: '',
+            attachImages: [],
             sending: true,
             error: '',
         });
@@ -142,6 +152,7 @@ Page({
         this.streamTask = streamChat({
             sessionId: this.data.sessionId,
             text,
+            images: attach.map((item) => ({ name: item.name, mime: item.mime, data: item.data })),
             onFrame: (frame) => this.handleFrame(frame),
             onError: (error) => this.handleStreamError(error),
             onComplete: (frame) => this.handleStreamDone(frame),
@@ -171,6 +182,12 @@ Page({
             case Frame.START:
                 // 用服务端消息 ID 替换本地占位 ID，便于与历史对齐
                 if (frame.messageId) this.updateStreamField({ id: frame.messageId });
+                if (frame.model) {
+                    this.setData({ modelLabel: frame.model.label || '引擎默认' });
+                    if (frame.model.switched) {
+                        wx.showToast({ title: `发图已自动切换：${frame.model.label}`, icon: 'none' });
+                    }
+                }
                 break;
             case Frame.DELTA:
                 this.pending.content += frame.text || '';
@@ -210,7 +227,7 @@ Page({
         this.flushTimer = setTimeout(() => {
             this.flushTimer = null;
             const { content, reasoning } = this.pending;
-            this.updateStreamField({ content, reasoning });
+            this.updateStreamField({ content, reasoning, segments: parseRich(content, config.BASE_URL) });
             this.scrollToBottom();
         }, FLUSH_INTERVAL);
     },
@@ -327,6 +344,7 @@ Page({
         const patch = {
             content: this.pending.content,
             reasoning: this.pending.reasoning,
+            segments: parseRich(this.pending.content, config.BASE_URL),
             status,
         };
         if (errorText && status !== 'aborted') patch.errorText = errorText;
@@ -371,6 +389,130 @@ Page({
         if (!content) return;
         wx.setClipboardData({ data: content });
     },
+
+    /**
+     * 刷新当前模型展示名
+     * @param {Object} [session]
+     */
+    async refreshModelLabel(session) {
+        try {
+            const res = await request({ path: '/api/models' });
+            this.modelOptions = res;
+            const ref = session?.modelRef;
+            const pool = [...(res.models || []), ...(res.catalog || [])];
+            const hit = ref
+                ? pool.find((item) => item.providerID === ref.providerID && item.modelID === ref.modelID)
+                : (res.models || []).find((item) => item.key === (session?.model || 'default'));
+            this.setData({
+                modelLabel: hit?.label || (ref ? `${ref.providerID}/${ref.modelID}` : '引擎默认'),
+            });
+        } catch (error) {
+            // 模型名拿不到不影响对话
+        }
+    },
+
+    /**
+     * 模型切换：内置/自定义条目 + 引擎视觉模型
+     */
+    async onTapModel() {
+        try {
+            const res = this.modelOptions || (await request({ path: '/api/models' }));
+            this.modelOptions = res;
+            const entries = (res.models || []).map((item) => ({
+                label: item.label || item.key,
+                payload: { modelKey: item.key },
+            }));
+            const known = new Set((res.models || []).map((item) => `${item.providerID}/${item.modelID}`));
+            const vision = (res.catalog || [])
+                .filter((item) => item.vision && !known.has(`${item.providerID}/${item.modelID}`))
+                .map((item) => ({
+                    label: `${item.label}（视觉）`,
+                    payload: { model: { providerID: item.providerID, modelID: item.modelID } },
+                }));
+            const options = [...entries, ...vision].slice(0, 6);
+            if (!options.length) return;
+            wx.showActionSheet({
+                itemList: options.map((item) => item.label),
+                success: async (pick) => {
+                    const chosen = options[pick.tapIndex];
+                    try {
+                        await request({
+                            path: `/api/sessions/${this.data.sessionId}`,
+                            method: 'PATCH',
+                            data: chosen.payload,
+                        });
+                        this.setData({ modelLabel: chosen.label });
+                        wx.showToast({ title: `已切换：${chosen.label}`, icon: 'none' });
+                    } catch (error) {
+                        wx.showToast({ title: error.message || '切换失败', icon: 'none' });
+                    }
+                },
+            });
+        } catch (error) {
+            wx.showToast({ title: error.message || '模型列表获取失败', icon: 'none' });
+        }
+    },
+
+    /**
+     * 选图（最多 4 张，读成 base64 随提问上传）
+     */
+    onChooseImage() {
+        if (this.data.sending) {
+            wx.showToast({ title: '生成中不能加图', icon: 'none' });
+            return;
+        }
+        const remain = 4 - this.data.attachImages.length;
+        if (remain <= 0) {
+            wx.showToast({ title: '单轮最多 4 张图片', icon: 'none' });
+            return;
+        }
+        wx.chooseMedia({
+            count: remain,
+            mediaType: ['image'],
+            sizeType: ['compressed'],
+            sourceType: ['album', 'camera'],
+            success: (res) => {
+                const fs = wx.getFileSystemManager();
+                const added = [];
+                for (const file of res.tempFiles || []) {
+                    if (file.size > 5 * 1024 * 1024) {
+                        wx.showToast({ title: '有图片超过 5MB 被跳过', icon: 'none' });
+                        continue;
+                    }
+                    const ext = (file.tempFilePath.split('.').pop() || 'jpg').toLowerCase();
+                    const mime = { png: 'image/png', gif: 'image/gif', webp: 'image/webp' }[ext] || 'image/jpeg';
+                    added.push({
+                        name: `photo_${Date.now()}_${added.length}.${ext === 'jpeg' ? 'jpg' : ext}`,
+                        mime,
+                        data: fs.readFileSync(file.tempFilePath, 'base64'),
+                        preview: file.tempFilePath,
+                    });
+                }
+                if (added.length) this.setData({ attachImages: [...this.data.attachImages, ...added] });
+            },
+        });
+    },
+
+    /**
+     * 移除待发送图片
+     * @param {Object} e
+     */
+    onRemoveAttach(e) {
+        const index = Number(e.currentTarget.dataset.index);
+        const list = [...this.data.attachImages];
+        list.splice(index, 1);
+        this.setData({ attachImages: list });
+    },
+
+    /**
+     * 预览消息里的图片
+     * @param {Object} e
+     */
+    onPreviewImage(e) {
+        const src = e.currentTarget.dataset.src;
+        if (!src) return;
+        wx.previewImage({ urls: [src], current: src });
+    },
 });
 
 /**
@@ -378,11 +520,18 @@ Page({
  * @param {Object} message
  */
 function toViewMessage(message) {
+    const content = message.content || '';
     return {
         id: message.id,
         role: message.role,
-        content: message.content || '',
+        content,
         reasoning: message.reasoning || '',
+        segments: parseRich(content, config.BASE_URL),
+        images: (message.images || []).map((item) => ({
+            name: item.name,
+            // 本地临时文件（wxfile:// / http://tmp/）原样保留，只有服务端相对地址才补基址
+            src: String(item.url || '').startsWith('/') ? resolveSrc(item.url, config.BASE_URL) : item.url,
+        })),
         status: message.status || 'done',
         errorText: '',
         toolText: '',

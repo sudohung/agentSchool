@@ -5,7 +5,10 @@
             <view class="title">AI 助手</view>
             <view class="subtitle">接入 OpenCode 引擎 · 流式回答</view>
         </view>
-        <view class="settings-btn" bindtap="onSettings">⚙</view>
+        <view class="header-actions">
+            <view class="settings-btn" bindtap="onTasks">⏰</view>
+            <view class="settings-btn" bindtap="onSettings">⚙</view>
+        </view>
     </view>
 
     <!-- 新建 -->

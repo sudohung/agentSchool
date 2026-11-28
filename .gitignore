@@ -36,3 +36,6 @@ agentBot/config/callback-tasks.db-wal
 # agent-team-system generated document storage
 agents/agent-team-system/team_storage/
 agents/agent-team-system/test_storage/
+
+# opencode docker local password
+/opencodeSpace-java/.opencode-password

@@ -103,6 +103,11 @@ Page({
     onSettings() {
         wx.navigateTo({ url: '/pages/settings/settings' });
     },
+
+    /** 定时任务管理 */
+    onTasks() {
+        wx.navigateTo({ url: '/pages/tasks/tasks' });
+    },
 });
 
 /**

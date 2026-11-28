@@ -101,3 +101,31 @@
     line-height: 1.7;
     color: var(--text-dim);
 }
+/* 模型管理 */
+.form-card {
+    margin-top: 16rpx;
+}
+
+.mini-input {
+    background: var(--bg-input);
+    border: 1rpx solid var(--border);
+    border-radius: 12rpx;
+    padding: 14rpx 18rpx;
+    font-size: 24rpx;
+    color: var(--text);
+    margin-bottom: 12rpx;
+}
+
+.mini-btn {
+    padding: 8rpx 20rpx;
+    border-radius: 12rpx;
+    font-size: 22rpx;
+    background: var(--bg-input);
+    border: 1rpx solid var(--border);
+    color: var(--text-dim);
+}
+
+.mini-btn.danger {
+    color: var(--error);
+    border-color: rgba(255, 107, 107, 0.35);
+}

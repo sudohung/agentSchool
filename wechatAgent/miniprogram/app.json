@@ -2,6 +2,7 @@
   "pages": [
     "pages/index/index",
     "pages/chat/chat",
+    "pages/tasks/tasks",
     "pages/settings/settings"
   ],
   "window": {

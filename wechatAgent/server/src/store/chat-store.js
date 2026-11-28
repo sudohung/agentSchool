@@ -146,7 +146,7 @@ export class ChatStore {
     /**
      * 追加消息
      * @param {string} sessionId
-     * @param {{role:string, content:string, reasoning?:string, status?:string, id?:string}} input
+     * @param {{role:string, content:string, reasoning?:string, status?:string, id?:string, images?:Array}} input
      */
     appendMessage(sessionId, input) {
         const data = this.#store.get();
@@ -156,6 +156,7 @@ export class ChatStore {
             role: input.role,
             content: input.content || '',
             reasoning: input.reasoning || '',
+            images: input.images || [],
             status: input.status || MessageStatus.DONE,
             createdAt: Date.now(),
         };

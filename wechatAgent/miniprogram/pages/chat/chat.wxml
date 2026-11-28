@@ -1,4 +1,10 @@
 <view class="page" style="padding-bottom: {{keyboardHeight ? keyboardHeight + 110 : 140}}rpx;">
+    <!-- 模型切换条 -->
+    <view class="model-bar" bindtap="onTapModel">
+        <text class="model-label">模型：{{modelLabel || '引擎默认'}}</text>
+        <text class="model-switch">切换 ›</text>
+    </view>
+
     <!-- 消息区 -->
     <scroll-view
         class="messages"
@@ -11,7 +17,7 @@
         <!-- 空状态 -->
         <view wx:if="{{messages.length === 0}}" class="empty">
             <view class="empty-title">开始对话</view>
-            <view class="empty-desc">输入问题，AI 会实时流式作答</view>
+            <view class="empty-desc">输入问题或加一张图片，AI 会实时流式作答</view>
         </view>
 
         <view
@@ -27,11 +33,41 @@
                 <!-- 工具状态 -->
                 <view wx:if="{{item.toolText}}" class="tool">{{item.toolText}}</view>
 
-                <!-- 正文 -->
-                <text wx:if="{{item.content}}" class="content" user-select="{{true}}" bindlongpress="onCopy" data-content="{{item.content}}">{{item.content}}</text>
+                <!-- 用户发送的图片 -->
+                <view wx:if="{{item.images.length}}" class="msg-images">
+                    <image
+                        wx:for="{{item.images}}"
+                        wx:for-item="img"
+                        wx:key="src"
+                        class="msg-image"
+                        src="{{img.src}}"
+                        mode="widthFix"
+                        bindtap="onPreviewImage"
+                        data-src="{{img.src}}"
+                    />
+                </view>
+
+                <!-- 正文（图文混排） -->
+                <block wx:for="{{item.segments}}" wx:for-item="seg" wx:key="index">
+                    <image
+                        wx:if="{{seg.type === 'image'}}"
+                        class="msg-image"
+                        src="{{seg.src}}"
+                        mode="widthFix"
+                        bindtap="onPreviewImage"
+                        data-src="{{seg.src}}"
+                    />
+                    <text
+                        wx:else
+                        class="content"
+                        user-select="{{true}}"
+                        bindlongpress="onCopy"
+                        data-content="{{item.content}}"
+                    >{{seg.text}}</text>
+                </block>
 
                 <!-- 等待首字 -->
-                <view wx:if="{{item.status === 'streaming' && !item.content}}" class="thinking">
+                <view wx:if="{{item.status === 'streaming' && !item.content && !item.images.length}}" class="thinking">
                     <view class="dot"></view>
                     <view class="dot"></view>
                     <view class="dot"></view>
@@ -57,8 +93,17 @@
     <!-- 错误条 -->
     <view wx:if="{{error}}" class="error-bar">{{error}}</view>
 
+    <!-- 待发送图片 -->
+    <view wx:if="{{attachImages.length}}" class="attach-row">
+        <view wx:for="{{attachImages}}" wx:key="preview" class="attach-item">
+            <image class="attach-thumb" src="{{item.preview}}" mode="aspectFill" />
+            <view class="attach-remove" bindtap="onRemoveAttach" data-index="{{index}}">×</view>
+        </view>
+    </view>
+
     <!-- 输入区 -->
     <view class="composer">
+        <view class="attach-btn" bindtap="onChooseImage">🖼</view>
         <textarea
             class="input"
             value="{{input}}"
@@ -73,6 +118,6 @@
             disable-default-padding
         />
         <view wx:if="{{sending}}" class="send-btn stop-btn" bindtap="onStop">■</view>
-        <view wx:else class="send-btn {{input ? 'active' : ''}}" bindtap="onSend">↑</view>
+        <view wx:else class="send-btn {{input || attachImages.length ? 'active' : ''}}" bindtap="onSend">↑</view>
     </view>
 </view>

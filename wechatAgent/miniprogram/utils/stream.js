@@ -128,12 +128,13 @@ function extractWholeBody(data) {
  * @param {Object} options
  * @param {string} options.sessionId
  * @param {string} options.text
+ * @param {Array<{name:string,mime:string,data:string}>} [options.images] 图片附件（base64）
  * @param {(frame:Object)=>void} options.onFrame
  * @param {(error:Error)=>void} [options.onError]
  * @param {()=>void} [options.onComplete]
  * @returns {{abort:Function}} 控制句柄
  */
-function streamChat({ sessionId, text, onFrame, onError, onComplete }) {
+function streamChat({ sessionId, text, images, onFrame, onError, onComplete }) {
     const token = storage.get(storage.KEYS.TOKEN);
     const decoder = createDecoder();
     let task = null;
@@ -191,7 +192,7 @@ function streamChat({ sessionId, text, onFrame, onError, onComplete }) {
             'Content-Type': 'application/json',
             Authorization: token ? `Bearer ${token}` : '',
         },
-        data: { text },
+        data: images && images.length ? { text, images } : { text },
         timeout: config.REQUEST_TIMEOUT,
         enableChunked: true,
         responseType: 'arraybuffer',

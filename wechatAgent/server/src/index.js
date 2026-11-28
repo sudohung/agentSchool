@@ -6,10 +6,13 @@ import { loadConfig } from './config.js';
 import { createApp } from './http/server.js';
 import { buildRouter } from './routes/api.js';
 import { ChatStore } from './store/chat-store.js';
+import { ModelStore } from './store/model-store.js';
 import { TokenService } from './auth/token.js';
 import { AuthService } from './auth/auth-service.js';
 import { EngineRegistry } from './opencode/engine-registry.js';
 import { TurnRunner } from './chat/turn-runner.js';
+import { SchedulerClient } from './scheduler/client.js';
+import { uploadsDir } from './chat/media.js';
 import { AuthMode, LogPrefix } from './constants.js';
 
 /**
@@ -18,11 +21,15 @@ import { AuthMode, LogPrefix } from './constants.js';
 async function main() {
     const config = loadConfig();
     const store = new ChatStore(config.dataDir);
+    const modelStore = new ModelStore(config.dataDir);
     const tokens = new TokenService(config.dataDir);
     const auth = new AuthService({ config, tokens, store });
     const engines = new EngineRegistry(config);
     const runner = new TurnRunner({ store, engines, config });
-    const router = buildRouter({ config, auth, store, engines, runner });
+    const scheduler = new SchedulerClient(config.scheduler);
+    // 让引擎知道图片的 URL 与磁盘路径对应关系：能读用户上传的图，也能把生成的图放进来供小程序渲染
+    config.chat.systemPrompt = `${config.chat.systemPrompt}\n\n图片约定：URL /files/<文件名> 对应磁盘文件 ${uploadsDir(config.dataDir)}/<文件名>（可直接读取）。需要展示图片时，把图片保存到该目录，并在回答中用 Markdown 引用 ![说明](/files/文件名)。`.trim();
+    const router = buildRouter({ config, auth, store, engines, runner, modelStore, scheduler });
     const server = createApp({ router });
 
     engines.start();
@@ -36,6 +43,7 @@ async function main() {
             console.warn(`${LogPrefix.BOOT} 已开启开发登录（allowDevLogin）：无 code 时按设备标识登录，生产环境请关闭`);
         }
         console.log(`${LogPrefix.BOOT} 默认引擎: ${engines.defaultKey}`);
+        console.log(`${LogPrefix.BOOT} 定时任务调度器: ${scheduler.enabled ? config.scheduler.url : '未启用'}`);
         for (const [key, engine] of Object.entries(config.engines)) {
             console.log(`${LogPrefix.BOOT}   引擎 ${key}: ${engine.baseUrl} (${engine.version}) ${engine.directory ? `dir=${engine.directory}` : ''}`);
         }

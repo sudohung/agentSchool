@@ -1,0 +1,44 @@
+<view class="page">
+    <view class="head">
+        <view class="head-title">定时任务</view>
+        <view class="head-btn" bindtap="onToggleForm">{{showForm ? '收起' : '＋ 新建'}}</view>
+    </view>
+
+    <!-- 新建表单 -->
+    <view wx:if="{{showForm}}" class="form">
+        <input class="field" placeholder="任务名称" value="{{form.name}}" data-field="name" bindinput="onField" />
+        <view class="pick-row">
+            <view class="pick" bindtap="onPickType">类型：{{form.type === 'ai' ? '智能体' : '命令'}} ›</view>
+            <view class="pick" bindtap="onPickSchedule">调度：{{form.scheduleType === 'cron' ? '循环' : '一次性'}} ›</view>
+        </view>
+        <input wx:if="{{form.scheduleType === 'cron'}}" class="field" placeholder="cron 表达式，如 0 9 * * 1-5" value="{{form.cronExpr}}" data-field="cronExpr" bindinput="onField" />
+        <input wx:else class="field" placeholder="执行时间，如 2026-11-21T09:00:00+08:00" value="{{form.runAt}}" data-field="runAt" bindinput="onField" />
+        <textarea wx:if="{{form.type === 'bash'}}" class="field area" placeholder="要执行的 shell 命令" value="{{form.command}}" data-field="command" bindinput="onField" />
+        <textarea wx:else class="field area" placeholder="交给智能体的提示词" value="{{form.prompt}}" data-field="prompt" bindinput="onField" />
+        <view wx:if="{{form.type === 'ai' && sessionId}}" class="bind-row">
+            <switch checked="{{form.bind}}" bindchange="onBindChange" color="#4f8cff" />
+            <text class="bind-text">结果回传当前对话</text>
+        </view>
+        <view class="submit {{submitting ? 'disabled' : ''}}" bindtap="onSubmit">{{submitting ? '创建中…' : '创建任务'}}</view>
+    </view>
+
+    <view wx:if="{{error}}" class="error-bar">{{error}}</view>
+    <view wx:if="{{loading}}" class="hint">加载中…</view>
+    <view wx:elif="{{!jobs.length}}" class="hint">还没有定时任务</view>
+
+    <!-- 任务列表 -->
+    <view wx:for="{{jobs}}" wx:key="id" class="card">
+        <view class="card-top">
+            <text class="card-name">{{item.name}}</text>
+            <text class="tag tag-{{item.status}}">{{item.statusText}}</text>
+        </view>
+        <view class="card-line">{{item.typeText}} · {{item.scheduleText}}</view>
+        <view class="card-line dim">下次：{{item.nextText}}</view>
+        <view class="card-actions">
+            <view class="act" bindtap="onRun" data-index="{{index}}">执行</view>
+            <view class="act" bindtap="onTogglePause" data-index="{{index}}">{{item.status === 'paused' ? '恢复' : '暂停'}}</view>
+            <view class="act" bindtap="onDetail" data-index="{{index}}">详情</view>
+            <view class="act danger" bindtap="onRemove" data-index="{{index}}">删除</view>
+        </view>
+    </view>
+</view>

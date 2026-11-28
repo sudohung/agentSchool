@@ -340,3 +340,143 @@ test('chat: 未知引擎被拒绝', async () => {
     });
     assert.equal(res.status, 400);
 });
+// ==================== 模型管理 / 定时任务 / 图文对话 ====================
+
+/** 16x16 纯红 PNG（视觉模型要求边长 > 10） */
+const RED_PNG_16 = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGO4Y2NDEmIY1TCqYfhqAABhl1QQ50OvrwAAAABJRU5ErkJggg==';
+
+test('models: 列表含引擎目录与视觉标记，自定义模型可增删', async () => {
+    const { tokenA } = await loginPair();
+    const list = await api('/api/models', { token: tokenA });
+    assert.equal(list.status, 200);
+    assert.ok(Array.isArray(list.data.models) && list.data.models.length >= 1);
+    assert.ok(Array.isArray(list.data.catalog));
+
+    const added = await api('/api/models', { method: 'POST', token: tokenA, body: { label: 'E2E', providerID: 'e2e', modelID: 'm' } });
+    assert.equal(added.status, 201);
+    const dup = await api('/api/models', { method: 'POST', token: tokenA, body: { providerID: 'e2e', modelID: 'm' } });
+    assert.equal(dup.status, 409);
+    const removed = await api(`/api/models/${added.data.model.key}`, { method: 'DELETE', token: tokenA });
+    assert.equal(removed.status, 200);
+});
+
+test('session: 模型切换（条目 key 与直接指定 provider/model）', async () => {
+    const { tokenA } = await loginPair();
+    const created = await api('/api/sessions', { method: 'POST', token: tokenA, body: {} });
+    const sessionId = created.data.session.id;
+
+    const byKey = await api(`/api/sessions/${sessionId}`, { method: 'PATCH', token: tokenA, body: { modelKey: 'default' } });
+    assert.equal(byKey.status, 200);
+    const byRef = await api(`/api/sessions/${sessionId}`, { method: 'PATCH', token: tokenA, body: { model: { providerID: 'p', modelID: 'm' } } });
+    assert.equal(byRef.status, 200);
+    assert.deepEqual(byRef.data.session.modelRef, { providerID: 'p', modelID: 'm' });
+    const bad = await api(`/api/sessions/${sessionId}`, { method: 'PATCH', token: tokenA, body: { modelKey: 'not-exist' } });
+    assert.equal(bad.status, 400);
+
+    await api(`/api/sessions/${sessionId}`, { method: 'DELETE', token: tokenA });
+});
+
+test('jobs: 定时任务增删改查与立即执行', async () => {
+    const { tokenA } = await loginPair();
+    const health = await api('/api/health');
+    if (!health.data.schedulerEnabled) return; // 未配置调度器时跳过
+
+    const added = await api('/api/jobs', {
+        method: 'POST', token: tokenA,
+        body: { name: 'e2e-job', type: 'bash', scheduleType: 'once', runAt: '2026-12-01T09:00:00+08:00', command: 'echo e2e-ok' },
+    });
+    assert.equal(added.status, 201);
+    const jobId = added.data.job.id;
+
+    const list = await api('/api/jobs', { token: tokenA });
+    assert.ok(list.data.jobs.some((job) => job.id === jobId));
+
+    const run = await api(`/api/jobs/${jobId}/run`, { method: 'POST', token: tokenA });
+    assert.equal(run.status, 200);
+    assert.equal(run.data.result.status, 'success');
+    assert.ok(String(run.data.result.output).includes('e2e-ok'));
+
+    const paused = await api(`/api/jobs/${jobId}/pause`, { method: 'POST', token: tokenA });
+    assert.equal(paused.data.job.status, 'paused');
+    const resumed = await api(`/api/jobs/${jobId}/resume`, { method: 'POST', token: tokenA });
+    assert.equal(resumed.data.job.status, 'active');
+    const detail = await api(`/api/jobs/${jobId}`, { token: tokenA });
+    assert.equal(detail.data.job.name, 'e2e-job');
+
+    const bad = await api('/api/jobs', { method: 'POST', token: tokenA, body: { name: 'x', type: 'nope', scheduleType: 'once', runAt: '2026-12-01T09:00:00+08:00' } });
+    assert.equal(bad.status, 400);
+
+    const removed = await api(`/api/jobs/${jobId}`, { method: 'DELETE', token: tokenA });
+    assert.equal(removed.status, 200);
+});
+
+test('chat: 图文对话（发图自动切视觉模型，图片可回显）', async () => {
+    const { tokenA } = await loginPair();
+    const created = await api('/api/sessions', { method: 'POST', token: tokenA, body: {} });
+    const sessionId = created.data.session.id;
+
+    const res = await fetch(`${BASE}/api/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+        body: JSON.stringify({ text: '这张图片是什么颜色？只答颜色', images: [{ name: 'red.png', mime: 'image/png', data: RED_PNG_16 }] }),
+    });
+    assert.equal(res.status, 200);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const frames = [];
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let index;
+        while ((index = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, index).trim();
+            buffer = buffer.slice(index + 1);
+            if (line) frames.push(JSON.parse(line));
+        }
+    }
+    const start = frames.find((f) => f.t === 'start');
+    const doneFrame = frames.find((f) => f.t === 'done');
+    const content = frames.filter((f) => f.t === 'delta').map((f) => f.text).join('');
+    assert.equal(doneFrame.status, 'done');
+    assert.ok(start.model && start.model.modelID, 'start 帧应带模型信息');
+    assert.ok(content.includes('红'), `视觉模型应识别红色，实际: ${content.slice(0, 80)}`);
+
+    const history = await api(`/api/sessions/${sessionId}/messages`, { token: tokenA });
+    const userMessage = history.data.messages.find((m) => m.role === 'user');
+    assert.equal(userMessage.images.length, 1);
+    const file = await fetch(`${BASE}${userMessage.images[0].url}`);
+    assert.equal(file.status, 200);
+    assert.equal(file.headers.get('content-type'), 'image/png');
+
+    await api(`/api/sessions/${sessionId}`, { method: 'DELETE', token: tokenA });
+});
+
+test('jobs: ai 任务绑定对话后结果回灌进历史', async () => {
+    const { tokenA } = await loginPair();
+    const health = await api('/api/health');
+    if (!health.data.schedulerEnabled) return;
+
+    const created = await api('/api/sessions', { method: 'POST', token: tokenA, body: {} });
+    const sessionId = created.data.session.id;
+    const first = await runTurn(tokenA, sessionId, '只回复：基线');
+    assert.equal(first.done.status, 'done');
+
+    const added = await api('/api/jobs', {
+        method: 'POST', token: tokenA,
+        body: { name: 'e2e-ai', type: 'ai', scheduleType: 'once', runAt: '2026-12-01T10:00:00+08:00', prompt: '只回复：回灌成功', bindSessionId: sessionId },
+    });
+    assert.equal(added.status, 201);
+    assert.ok(added.data.job.sessionId, 'ai 任务应绑定引擎会话');
+
+    const run = await api(`/api/jobs/${added.data.job.id}/run`, { method: 'POST', token: tokenA });
+    assert.equal(run.data.result.status, 'success');
+
+    const history = await api(`/api/sessions/${sessionId}/messages`, { token: tokenA });
+    assert.ok(history.data.messages.length >= 4, `回灌后应至少 4 条消息，实际 ${history.data.messages.length}`);
+    assert.ok(history.data.messages.some((m) => m.content.includes('回灌成功')));
+
+    await api(`/api/jobs/${added.data.job.id}`, { method: 'DELETE', token: tokenA });
+    await api(`/api/sessions/${sessionId}`, { method: 'DELETE', token: tokenA });
+});

@@ -117,5 +117,9 @@ export function loadConfig() {
             heartbeatMs: Number(fileConfig.chat?.heartbeatMs || 15000),
         },
         dataDir: process.env.AGENT_DATA_DIR || join(SERVER_ROOT, 'data'),
+        scheduler: {
+            url: String(process.env.SCHEDULER_MCP_URL || fileConfig.scheduler?.url || 'http://oc-scheduler:8080/mcp').replace(/\/+$/, ''),
+            enabled: process.env.SCHEDULER_ENABLED !== 'false' && fileConfig.scheduler?.enabled !== false,
+        },
     };
 }

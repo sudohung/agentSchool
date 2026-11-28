@@ -224,3 +224,89 @@
     border-color: rgba(255, 107, 107, 0.35);
     font-size: 26rpx;
 }
+/* 模型切换条 */
+.model-bar {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14rpx 28rpx;
+    background: var(--bg-elevated);
+    border-bottom: 1rpx solid var(--border);
+}
+
+.model-label {
+    font-size: 24rpx;
+    color: var(--text-dim);
+}
+
+.model-switch {
+    font-size: 24rpx;
+    color: var(--accent);
+}
+
+/* 消息内图片 */
+.msg-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12rpx;
+    margin-bottom: 12rpx;
+}
+
+.msg-image {
+    width: 100%;
+    max-width: 420rpx;
+    border-radius: 14rpx;
+    margin: 10rpx 0;
+    background: var(--bg-input);
+}
+
+/* 待发送图片 */
+.attach-row {
+    flex-shrink: 0;
+    display: flex;
+    gap: 14rpx;
+    padding: 12rpx 24rpx 0;
+}
+
+.attach-item {
+    position: relative;
+    width: 108rpx;
+    height: 108rpx;
+}
+
+.attach-thumb {
+    width: 108rpx;
+    height: 108rpx;
+    border-radius: 14rpx;
+    border: 1rpx solid var(--border);
+}
+
+.attach-remove {
+    position: absolute;
+    top: -12rpx;
+    right: -12rpx;
+    width: 40rpx;
+    height: 40rpx;
+    border-radius: 50%;
+    background: var(--error);
+    color: #fff;
+    font-size: 26rpx;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* 加图按钮 */
+.attach-btn {
+    flex-shrink: 0;
+    width: 78rpx;
+    height: 78rpx;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 18rpx;
+    background: var(--bg-input);
+    border: 1rpx solid var(--border);
+    font-size: 34rpx;
+}

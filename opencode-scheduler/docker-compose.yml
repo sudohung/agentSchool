@@ -44,3 +44,6 @@ networks:
 
 volumes:
   oc-scheduler-data:
+    # 使用固定卷名，避免 compose 自动加项目名前缀导致重建时挂到空卷上
+    name: oc-scheduler-data
+    external: true

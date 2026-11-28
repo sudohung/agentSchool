@@ -17,11 +17,83 @@ Page({
         healthOk: false,
         healthLoading: true,
         healthError: '',
+        models: [],
+        catalogCount: 0,
+        visionCount: 0,
+        modelForm: { label: '', providerID: '', modelID: '' },
     },
 
     onShow() {
         this.setData({ user: storage.get(storage.KEYS.USER) });
         this.checkHealth();
+        this.loadModels();
+    },
+
+    /**
+     * 模型条目 + 引擎目录
+     */
+    async loadModels() {
+        try {
+            const res = await request({ path: '/api/models' });
+            this.setData({
+                models: res.models || [],
+                catalogCount: (res.catalog || []).length,
+                visionCount: (res.catalog || []).filter((item) => item.vision).length,
+            });
+        } catch (error) {
+            // 模型列表失败不阻塞设置页其它信息
+        }
+    },
+
+    /**
+     * 添加模型表单输入
+     * @param {Object} e
+     */
+    onModelField(e) {
+        const field = e.currentTarget.dataset.field;
+        this.setData({ [`modelForm.${field}`]: e.detail.value });
+    },
+
+    /** 添加自定义模型 */
+    async onAddModel() {
+        const form = this.data.modelForm;
+        if (!form.providerID.trim() || !form.modelID.trim()) {
+            wx.showToast({ title: 'providerID 与 modelID 必填', icon: 'none' });
+            return;
+        }
+        try {
+            await request({
+                path: '/api/models',
+                method: 'POST',
+                data: { label: form.label.trim(), providerID: form.providerID.trim(), modelID: form.modelID.trim() },
+            });
+            wx.showToast({ title: '已添加', icon: 'success' });
+            this.setData({ modelForm: { label: '', providerID: '', modelID: '' } });
+            this.loadModels();
+        } catch (error) {
+            wx.showToast({ title: error.message || '添加失败', icon: 'none' });
+        }
+    },
+
+    /**
+     * 删除自定义模型
+     * @param {Object} e
+     */
+    onRemoveModel(e) {
+        const key = e.currentTarget.dataset.key;
+        wx.showModal({
+            title: '删除模型',
+            content: '确定删除该自定义模型条目？',
+            success: async (res) => {
+                if (!res.confirm) return;
+                try {
+                    await request({ path: `/api/models/${key}`, method: 'DELETE' });
+                    this.loadModels();
+                } catch (error) {
+                    wx.showToast({ title: error.message || '删除失败', icon: 'none' });
+                }
+            },
+        });
     },
 
     /**

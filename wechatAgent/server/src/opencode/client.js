@@ -187,21 +187,47 @@ export class OpencodeClient {
      * 异步发送一轮提问（不等结果，结果通过事件流获取）
      * @param {string} sessionId
      * @param {string} text
-     * @param {{messageID?:string, system?:string}} [options]
+     * @param {{messageID?:string, system?:string, files?:Array<{uri:string,name?:string}>}} [options]
      */
     async promptAsync(sessionId, text, options = {}) {
         const version = await this.ensureVersion();
+        const files = options.files || [];
         if (version === EngineVersion.V2) {
-            if (!text) throw httpError(400, ErrorCode.BAD_REQUEST, '提问内容不能为空');
-            await this.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { text });
+            if (!text && !files.length) throw httpError(400, ErrorCode.BAD_REQUEST, '提问内容不能为空');
+            // v2 没有 system 字段：系统提示词以固定前缀拼进 text（回灌时按同一前缀剥离）
+            const body = { text: options.system ? `${options.system}\n\n${text}` : text };
+            if (files.length) body.files = files.map((file) => ({ uri: file.uri, name: file.name }));
+            await this.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, body);
             return;
         }
 
-        const body = { parts: [{ type: 'text', text }] };
+        const parts = [{ type: 'text', text }];
+        for (const file of files) parts.push({ type: 'file', mime: mimeOfUri(file.uri), url: file.uri, filename: file.name });
+        const body = { parts };
         if (options.messageID) body.messageID = options.messageID;
         if (options.system) body.system = options.system;
         const query = this.directory ? `?directory=${encodeURIComponent(this.directory)}` : '';
         await this.request('POST', `/session/${encodeURIComponent(sessionId)}/prompt_async${query}`, body);
+    }
+
+    /**
+     * 引擎可用模型目录（带是否支持图片输入）
+     * v1 没有统一目录接口，返回空数组，前端仍可用配置里的模型
+     * @returns {Promise<Array<{providerID:string,modelID:string,label:string,vision:boolean}>>}
+     */
+    async listModels() {
+        const version = await this.ensureVersion();
+        if (version !== EngineVersion.V2) return [];
+        const res = await this.request('GET', '/api/model');
+        const items = res?.data || [];
+        return items
+            .filter((item) => item?.providerID && item?.modelID)
+            .map((item) => ({
+                providerID: item.providerID,
+                modelID: item.modelID,
+                label: item.name || item.modelID,
+                vision: (item.capabilities?.input || []).includes('image'),
+            }));
     }
 
     /**
@@ -236,10 +262,12 @@ export class OpencodeClient {
                 `/api/session/${encodeURIComponent(sessionId)}/message?order=asc&limit=${limit}`,
             );
             const items = res?.data || res || [];
-            return items.map((item) => ({
-                role: item?.role === 'user' ? 'user' : 'assistant',
-                text: extractV2Text(item),
-            }));
+            return items
+                .filter((item) => item?.type === 'user' || item?.type === 'assistant')
+                .map((item) => ({
+                    role: item.type === 'user' ? 'user' : 'assistant',
+                    text: extractV2Text(item),
+                }));
         }
         const res = await this.request('GET', `/session/${encodeURIComponent(sessionId)}/message?limit=${limit}`);
         const items = Array.isArray(res) ? res : res?.data || [];
@@ -325,6 +353,15 @@ export class OpencodeClient {
             headers: { Accept: 'text/event-stream', ...this.authHeader },
         };
     }
+}
+
+/**
+ * 从 data: URI 里取 mime（v1 file part 需要）
+ * @param {string} uri
+ */
+function mimeOfUri(uri) {
+    const match = /^data:([^;,]+)/.exec(String(uri || ''));
+    return match ? match[1] : 'application/octet-stream';
 }
 
 /**
