@@ -25,6 +25,10 @@
   <aside class="sidebar">
     <button id="newSession" class="primary wide">＋ 新建会话</button>
     <div class="section-label">会话</div>
+    <div class="session-scope-tabs">
+      <button type="button" data-scope="local" class="active">本机会话</button>
+      <button type="button" data-scope="remote">远端接入</button>
+    </div>
     <div id="sessionList" class="session-list"></div>
     <div class="section-label">Agent / Peer</div>
     <div id="capabilities" class="capability-list"></div>
@@ -38,6 +42,7 @@
       </div>
       <div class="actions">
         <input id="target" class="target-input" placeholder="target: local:oc-1 / peer:x-b">
+        <span id="remoteSessionBadge" class="badge ok hidden">远端会话</span>
         <button id="cancelBtn" class="ghost">取消</button>
       </div>
     </div>

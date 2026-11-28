@@ -2,6 +2,8 @@ const state = {
   token: localStorage.getItem('x-token') || '',
   ws: null,
   currentSessionId: null,
+  currentSession: null,
+  sessionScope: 'local',
   sessions: [],
   assistantEl: null,
   assistantText: '',
@@ -88,7 +90,7 @@ function send(payload) {
 
 async function refreshSessions() {
   try {
-    const data = await api('/api/sessions');
+    const data = await api(`/api/sessions?scope=${encodeURIComponent(state.sessionScope)}`);
     state.sessions = data.sessions || [];
     renderSessions();
   } catch (error) {
@@ -105,9 +107,10 @@ function renderSessions() {
   for (const session of state.sessions) {
     const el = document.createElement('div');
     el.className = `session-item${session.id === state.currentSessionId ? ' active' : ''}`;
+    const source = session.channel === 'peer' ? 'peer:' + escapeHtml(session.peerId || '') : 'local';
     el.innerHTML = `
       <div class="s-title">${escapeHtml(session.title || session.id)}</div>
-      <div class="s-meta"><span>${escapeHtml(session.status)}</span><span>${session.peerId ? 'peer:' + escapeHtml(session.peerId) : 'local'}</span></div>`;
+      <div class="s-meta"><span>${escapeHtml(session.status)}</span><span>${source}</span></div>`;
     el.onclick = () => selectSession(session.id);
     sessionListEl.appendChild(el);
   }
@@ -115,6 +118,17 @@ function renderSessions() {
 
 function setChatSub(text) {
   $('chatStatus').textContent = text || '';
+}
+
+function applySessionMode() {
+  const remote = state.currentSession?.channel === 'peer';
+  $('target').classList.toggle('hidden', remote);
+  $('target').disabled = remote;
+  $('remoteSessionBadge').classList.toggle('hidden', !remote);
+  $('newSession').classList.toggle('hidden', state.sessionScope === 'remote');
+  $('input').placeholder = remote
+    ? `向 peer:${state.currentSession?.peerId || ''} 发送人工回复`
+    : '输入任务，Enter 发送，Shift+Enter 换行';
 }
 
 async function selectSession(sessionId) {
@@ -127,11 +141,14 @@ async function selectSession(sessionId) {
   renderSessions();
   try {
     const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}`);
+    state.currentSession = data.session;
+    applySessionMode();
     $('chatTitle').textContent = data.session.title || sessionId;
-    setChatSub(`${data.session.status}${data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
+    const remote = data.session.channel === 'peer';
+    setChatSub(`${data.session.status}${remote ? ' · 远端接入 peer:' + (data.session.peerId || '') : data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
     messagesEl.innerHTML = '';
     for (const message of data.messages || []) {
-      appendMessage(message.role === 'assistant' ? 'assistant' : 'user', message.content);
+      appendMessage(message.role || 'user', message.content);
     }
     if (!data.messages || data.messages.length === 0) {
       messagesEl.innerHTML = '<div class="empty">发第一条消息开始</div>';
@@ -150,8 +167,8 @@ function appendMessage(role, text) {
   clearEmpty();
   const el = document.createElement('div');
   el.className = `msg ${role}`;
-  if (role === 'assistant') {
-    el.innerHTML = '<div class="msg-meta">assistant</div>';
+  if (role === 'assistant' || role === 'peer') {
+    el.innerHTML = `<div class="msg-meta">${role === 'peer' ? 'peer · 人工回复' : 'assistant'}</div>`;
     const body = document.createElement('div');
     body.className = 'msg-body';
     body.textContent = text;
@@ -270,7 +287,7 @@ function handleMessage(message) {
     return;
   }
   if (!message.sessionId || message.sessionId !== state.currentSessionId) {
-    if (message.type === 'status' || message.type === 'done' || message.type === 'session') {
+    if (message.type === 'status' || message.type === 'done' || message.type === 'session' || message.type === 'message') {
       refreshSessions();
     }
     return;
@@ -282,6 +299,12 @@ function handleMessage(message) {
       break;
     case 'route':
       showRoute(message.data);
+      break;
+    case 'message':
+      if (message.data.role === 'peer') {
+        appendMessage('peer', message.data.content || '');
+      }
+      refreshSessions();
       break;
     case 'chunk':
       appendChunk(message.data.kind, message.data.text);
@@ -336,6 +359,10 @@ function renderCapabilities(entries) {
 }
 
 async function createSession() {
+  if (state.sessionScope === 'remote') {
+    toast('远端接入会话不能手动新建');
+    return;
+  }
   try {
     const data = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ title: '新会话' }) });
     await selectSession(data.session.id);
@@ -353,6 +380,17 @@ $('connectBtn').onclick = () => {
 
 $('newSession').onclick = createSession;
 
+for (const button of document.querySelectorAll('.session-scope-tabs button')) {
+  button.onclick = () => {
+    state.sessionScope = button.dataset.scope;
+    for (const item of document.querySelectorAll('.session-scope-tabs button')) {
+      item.classList.toggle('active', item === button);
+    }
+    applySessionMode();
+    refreshSessions();
+  };
+}
+
 $('cancelBtn').onclick = () => {
   if (state.currentSessionId) send({ type: 'cancel', sessionId: state.currentSessionId });
 };
@@ -363,6 +401,11 @@ $('composer').onsubmit = async (event) => {
   const text = input.value.trim();
   if (!text) return;
   let sessionId = state.currentSessionId;
+  if (state.currentSession?.channel === 'peer') {
+    send({ type: 'manual_reply', sessionId, text });
+    input.value = '';
+    return;
+  }
   if (!sessionId) {
     try {
       const data = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ title: text.slice(0, 40) }) });

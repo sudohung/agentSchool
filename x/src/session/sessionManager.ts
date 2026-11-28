@@ -5,6 +5,7 @@ import type { OpencodeEvent } from '../pool/opencodeClient';
 import type { CapabilityRegistry } from '../decision/registry';
 import type { RouteDecision, Router } from '../decision/router';
 import { applyContextBudget } from '../decision/contextBudget';
+import { classifyPeerMessage } from '../decision/peerMessagePolicy';
 import type { ChatMessage, Envelope, MessageType, PayloadByType } from '../protocol/types';
 import type { SendMeta } from '../connection/peerLink';
 import type { SessionChannel, SessionRecord, SessionStatus, Store } from '../store/dao';
@@ -297,6 +298,9 @@ export class SessionManager {
     if (!session) {
       throw new Error(`session ${sessionId} not found`);
     }
+    if (session.channel === 'peer' && session.peerId) {
+      throw new Error('REMOTE_SESSION_USE_MANUAL_REPLY: use POST /api/sessions/:id/reply for inbound peer sessions');
+    }
     const existingQueue = this.queues.get(sessionId);
     if (existingQueue?.running && existingQueue.items.length >= this.maxQueuePerSession) {
       throw new Error('QUEUE_FULL: session queue is full');
@@ -481,7 +485,121 @@ export class SessionManager {
     return wrapped.promise;
   }
 
+  /** Send a human reply from an inbound peer session back to its owner session. */
+  async replyRemoteSession(sessionId: string, text: string): Promise<{ replyId: string }> {
+    const session = this.options.store.sessions.get(sessionId);
+    if (!session) {
+      throw new Error(`session ${sessionId} not found`);
+    }
+    if (session.channel !== 'peer' || !session.peerId || !session.remoteSessionId) {
+      throw new Error('REMOTE_SESSION_NOT_INBOUND: only inbound peer sessions can use manual reply');
+    }
+    const peerId = session.peerId;
+    if (!this.options.peers.isActive(peerId)) {
+      throw new Error(`peer ${peerId} is not connected`);
+    }
+    const replyId = randomUUID();
+    const payload: PayloadByType['peer.manual_reply'] = {
+      sessionId: session.remoteSessionId,
+      replyId,
+      text,
+    };
+    this.options.store.messages.append({ sessionId, role: 'peer', content: text, traceId: randomUUID() });
+    this.emit({
+      type: 'message',
+      sessionId,
+      at: Date.now(),
+      data: { role: 'peer', content: text, peerId, manual: true, direction: 'outbound', replyId },
+    });
+    if (this.options.peers.supports?.(peerId, 'ack') ?? false) {
+      this.persistence.append({
+        peerId,
+        sessionId: session.remoteSessionId,
+        turnId: replyId,
+        seq: 1,
+        type: 'peer.manual_reply',
+        payload,
+        critical: true,
+      });
+    }
+    try {
+      this.options.peers.sendTo(peerId, 'peer.manual_reply', payload, {
+        corrId: session.remoteSessionId,
+      });
+    } catch (error) {
+      this.log.warn('manual reply send failed', { peerId, sessionId, error: (error as Error).message });
+      throw error;
+    }
+    return { replyId };
+  }
+
+  private async handlePeerManualReply(envelope: Envelope, peerId: string): Promise<void> {
+    const payload = envelope.payload as PayloadByType['peer.manual_reply'];
+    const session = this.options.store.sessions.get(payload.sessionId);
+    const accepted = Boolean(session && session.channel !== 'peer' && this.isSessionOfPeer(peerId, payload.sessionId));
+    if (!accepted) {
+      this.sendManualReplyAck(peerId, payload, false, 'SESSION_NOT_OWNED');
+      return;
+    }
+    const cached = this.options.store.inbox.get(peerId, 'peer.manual_reply', payload.replyId);
+    if (!cached) {
+      this.options.store.messages.append({
+        sessionId: payload.sessionId,
+        role: 'peer',
+        content: payload.text,
+        traceId: envelope.traceId,
+      });
+      this.options.store.inbox.put(peerId, 'peer.manual_reply', payload.replyId, { accepted: true });
+      this.emit({
+        type: 'message',
+        sessionId: payload.sessionId,
+        at: Date.now(),
+        data: {
+          role: 'peer',
+          content: payload.text,
+          peerId,
+          manual: true,
+          direction: 'inbound',
+          replyId: payload.replyId,
+        },
+      });
+    }
+    this.sendManualReplyAck(peerId, payload, true);
+  }
+
+  private sendManualReplyAck(
+    peerId: string,
+    payload: PayloadByType['peer.manual_reply'],
+    accepted: boolean,
+    reason?: string,
+  ): void {
+    try {
+      this.options.peers.sendTo(
+        peerId,
+        'peer.manual_reply_ack',
+        { sessionId: payload.sessionId, replyId: payload.replyId, accepted, reason },
+        { corrId: payload.sessionId },
+      );
+    } catch (error) {
+      this.log.warn('manual reply ack failed', { peerId, error: (error as Error).message });
+    }
+  }
+
+  private handlePeerManualReplyAck(envelope: Envelope, peerId: string): void {
+    const payload = envelope.payload as PayloadByType['peer.manual_reply_ack'];
+    this.persistence.ack(peerId, payload.sessionId, payload.replyId, 1);
+  }
+
   async handlePeerEnvelope(envelope: Envelope, peerId: string): Promise<void> {
+    const policy = classifyPeerMessage(envelope);
+    if (policy === 'manual_reply') {
+      await this.handlePeerManualReply(envelope, peerId);
+      return;
+    }
+    if (policy === 'manual_reply_ack') {
+      this.handlePeerManualReplyAck(envelope, peerId);
+      return;
+    }
     switch (envelope.type) {
       case 'session.open':
         await this.handleSessionOpen(envelope, peerId);

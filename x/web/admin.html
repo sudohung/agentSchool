@@ -22,6 +22,22 @@
 </header>
 
 <div class="admin">
+<section id="topologyView">
+  <div class="admin-head">
+    <div>
+      <h2>X-Route 拓扑</h2>
+      <p class="muted">展示本机 X、本地 Agent、Peer 链路与远端 Agent 能力。每次刷新从当前运行时读取。</p>
+    </div>
+    <button id="refreshTopology" class="ghost">刷新拓扑</button>
+  </div>
+  <div class="panel">
+    <div id="topologyMeta" class="muted">加载中…</div>
+    <div id="topologyDiagram" class="diagram topology-diagram">
+      <div class="muted">暂无拓扑数据</div>
+    </div>
+  </div>
+</section>
+
 <section id="adminView">
   <div class="admin-head">
     <div>

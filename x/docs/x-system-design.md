@@ -338,10 +338,11 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 
 | 会话/能力 API | 说明 |
 |---|---|
-| `GET /api/sessions` | 会话列表，可按 channel 过滤 |
+| `GET /api/sessions` | 会话列表，可按 channel/scope 过滤 |
 | `POST /api/sessions` | 创建会话 |
 | `GET /api/sessions/:id` | 会话详情、消息、交互 |
-| `POST /api/sessions/:id/messages` | 发送消息，返回路由决策 |
+| `POST /api/sessions/:id/messages` | 发送消息，返回路由决策；入站 peer 会话需用 `/reply` |
+| `POST /api/sessions/:id/reply` | 入站 peer 会话人工回复，写回远端原会话 |
 | `POST /api/sessions/:id/cancel` | 取消会话 |
 | `POST /api/sessions/:id/approve` | 审批权限 |
 | `POST /api/sessions/:id/answer` | 回答 Agent 提问 |
@@ -358,6 +359,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 | `GET/POST /api/admin/agents`、`DELETE /api/admin/agents/:id` | Profile 动态管理 |
 | `POST /api/admin/agents/:id/test|toggle` | 健康测试、启停 |
 | `GET /api/admin/identity` | 本机公钥/指纹 |
+| `GET /api/admin/topology` | X-Route 拓扑：本机、本地 Agent、Peer、远端能力 |
 | `GET /api/metrics` | uptime、内存、会话、通道、池、Peer |
 
 ### 11.3 OpenCode 插件
@@ -394,7 +396,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 
 ### 14.1 验证
 
-- 当前测试：26 个测试文件 / 116 个用例通过。
+- 当前测试：26 个测试文件 / 118 个用例通过。
 - 覆盖：协议/信封/帧、握手与证书、连接状态机、Agent 池、路由、上下文预算、队列、SQLite、outbox/ack/resume、Federation、管理 API、插件 1.x/2.x。
 - 构建：`npm run build`、`npm run typecheck`、`npm run plugin:typecheck` 通过。
 

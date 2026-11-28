@@ -464,12 +464,13 @@ server {
    - 权限请求出现审批横幅（允许一次/始终/拒绝）
    - 「取消」会中止本地 opencode 或通知远端取消
 6. 左侧能力面板展示本机与远端 Agent 的健康状态、标签与来源。
-7. 管理端 `http://<host>:8789` 的「连接管理」：
+7. 左侧「本机会话 / 远端接入」分开列表：远端接入会话只能人工回复，target 固定为来源 Peer；回复通过 `peer.manual_reply` 写回 A 原会话，不会新建 A 会话。
+8. 管理端 `http://<host>:8789` 的「连接管理」：
    - 查看本机 `nodeId`、公钥与指纹（可一键复制）
    - 查看所有 peer 的 URL、方向、连接状态、重试次数
    - 添加/更新 peer、连接、断开、删除
    - 所有变更实时写入 `config/peers.json`
-8. 管理端 `http://<host>:8789` 的「Agent 池」：
+9. 管理端 `http://<host>:8789` 的「Agent 池」：
    - 查看本机 opencode 实例的健康、并发/排队、标签、模型与熔断状态
    - 添加/编辑/测试/启用/禁用/删除 profile
    - 所有变更实时写入 `config/profiles.json` 并广播能力
@@ -486,10 +487,11 @@ server {
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/health` | 健康检查（免鉴权） |
-| `GET /api/sessions` | 会话列表 |
+| `GET /api/sessions?scope=local\|remote` | 本机 / 远端接入会话列表 |
 | `POST /api/sessions` | 新建会话 `{title?, tags?}` |
 | `GET /api/sessions/:id` | 会话详情 + 消息历史 |
-| `POST /api/sessions/:id/messages` | 发送消息 `{text, target?, tags?}` |
+| `POST /api/sessions/:id/messages` | 发送消息 `{text, target?, tags?}`；入站 peer 会话拒绝，需用 `/reply` |
+| `POST /api/sessions/:id/reply` | 入站 peer 会话人工回复，写入原远端会话 |
 | `POST /api/sessions/:id/cancel` | 取消 |
 | `POST /api/sessions/:id/approve` | 审批 `{permissionId, response: once\|always\|reject}` |
 | `POST /api/sessions/:id/answer` | 回答提问 `{questionId, text}` |
@@ -502,6 +504,7 @@ server {
 | `POST /api/admin/peers/:id/connect` | 主动连接/重连 |
 | `POST /api/admin/peers/:id/disconnect` | 断开并停止自动重连 |
 | `GET /api/admin/identity` | 本机 nodeId、公钥、指纹 |
+| `GET /api/admin/topology` | X-Route 拓扑数据：本机、Agent、Peer、远端能力 |
 | `GET /api/admin/agents` | 本机 profile 列表（Token 不返回） |
 | `POST /api/admin/agents` | 新增/更新 profile `{id,instanceId?,baseUrl,token?,password?,version?,tags?,model?,agent?,maxConcurrency?,enabled?,internal?,readOnly?}` |
 | `DELETE /api/admin/agents/:id` | 删除 profile（执行/排队中返回 409） |

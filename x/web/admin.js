@@ -32,7 +32,137 @@ async function api(path, options = {}) {
 }
 
 async function loadAll() {
-  await Promise.all([loadAdmin(), loadAgents()]);
+  await Promise.all([loadAdmin(), loadAgents(), loadTopology()]);
+}
+
+let mermaidPromise;
+
+async function getMermaid() {
+  if (!mermaidPromise) {
+    mermaidPromise = import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs').then((module) => {
+      const mermaid = module.default;
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: 'base',
+        fontFamily: 'Roboto, "PingFang SC", sans-serif',
+        themeVariables: {
+          background: '#0f1220',
+          primaryColor: '#242a45',
+          primaryTextColor: '#e8ecff',
+          primaryBorderColor: '#4c5bd4',
+          lineColor: '#7d86c9',
+          fontSize: '13px',
+          clusterBkg: '#141830',
+          clusterBorder: '#39406b',
+          edgeLabelBackground: '#0f1220',
+        },
+      });
+      return mermaid;
+    });
+  }
+  return mermaidPromise;
+}
+
+async function loadTopology() {
+  const data = await api('/api/admin/topology');
+  await renderTopology(data);
+}
+
+async function renderTopology(data) {
+  const mermaid = await getMermaid();
+  const safe = (value) => String(value ?? '').replace(/[^a-zA-Z0-9_]/g, '_');
+  const label = (value) => String(value ?? '').replace(/["\\\n<>]/g, ' ').trim();
+  const node = data.node || {};
+  const access = data.access || {};
+  const pool = data.pool || {};
+  const localAgents = data.localAgents || [];
+  const localInstances = data.localInstances || [];
+  const peers = data.peers || [];
+  const lines = ['flowchart LR'];
+
+  lines.push('  subgraph ACCESS["接入端"]');
+  lines.push(`    WEB["Web 接入 :${label(access.webPort ?? node.webPort)}<br/>WS clients: ${label(access.websocketClients ?? 0)}"]`);
+  lines.push(`    ADMIN["管理端 :${label(access.adminPort ?? node.adminPort)}<br/>HTTP / Admin API"]`);
+  lines.push('  end');
+  lines.push(`  X["X · ${label(node.id)}<br/>${label(node.fingerprint || '')}"]`);
+  lines.push('  WEB -->|"HTTP / WS"| X');
+  lines.push('  ADMIN -.->|"HTTP"| X');
+
+  lines.push(`  POOL["Agent 池<br/>profiles ${label(pool.profiles ?? localAgents.length)}<br/>healthy ${label(pool.healthy ?? 0)} · active ${label(pool.active ?? 0)} · queued ${label(pool.queued ?? 0)}"]`);
+  lines.push('  X --> POOL');
+
+  const instances = localInstances.length > 0
+    ? localInstances
+    : Object.values(localAgents.reduce((acc, agent) => {
+        const key = agent.instanceId || agent.id;
+        acc[key] ||= { instanceId: key, baseUrl: agent.baseUrl, healthy: agent.healthy, active: 0, queued: 0, profiles: [] };
+        acc[key].profiles.push(agent);
+        acc[key].active += agent.active ?? 0;
+        acc[key].queued += agent.queued ?? 0;
+        return acc;
+      }, {}));
+  if (instances.length > 0) lines.push('  subgraph INSTANCES["本机 opencode 实例"]');
+  for (const instance of instances) {
+    const id = safe(`instance_${instance.instanceId}`);
+    const health = instance.healthy === false ? 'down' : instance.healthy === true ? 'healthy' : 'unknown';
+    lines.push(`    ${id}["${label(instance.instanceId)}<br/>${label(instance.baseUrl)}<br/>${label(health)} · active ${label(instance.active ?? 0)} · queued ${label(instance.queued ?? 0)}"]`);
+  }
+  if (instances.length > 0) lines.push('  end');
+  for (const instance of instances) {
+    const id = safe(`instance_${instance.instanceId}`);
+    lines.push(`  POOL --> ${id}`);
+  }
+
+  if (localAgents.length > 0) lines.push('  subgraph LOCAL["本机 Agent Profile"]');
+  for (const agent of localAgents) {
+    const id = safe(`local_${agent.id}`);
+    const status = agent.enabled === false ? 'disabled' : agent.healthy === false ? 'down' : agent.healthy === true ? 'healthy' : 'unknown';
+    const flags = [agent.builtin ? 'built-in' : '', agent.internal ? 'internal' : '', agent.readOnly ? 'readOnly' : ''].filter(Boolean).join(' · ');
+    const tags = (agent.tags || []).join(' · ') || 'no tags';
+    lines.push(`    ${id}["${label(agent.id)}<br/>${label(tags)}<br/>${label(status)}${flags ? '<br/>' + label(flags) : ''}"]`);
+  }
+  if (localAgents.length > 0) lines.push('  end');
+  for (const agent of localAgents) {
+    const profileId = safe(`local_${agent.id}`);
+    const instanceId = safe(`instance_${agent.instanceId || agent.id}`);
+    lines.push(`  ${instanceId} --> ${profileId}`);
+  }
+
+  for (const peer of peers) {
+    const peerId = safe(`peer_${peer.id}`);
+    const status = peer.active ? (peer.ready ? 'ready' : 'connected / describing') : (peer.manualDisconnected ? 'manual disconnected' : peer.state || 'offline');
+    lines.push(`  ${peerId}["远端 X · ${label(peer.id)}<br/>${label(status)}<br/>${label(peer.url)}"]`);
+    lines.push(`  X ${peer.active ? '-->' : '-.->'}|"WSS /peer"| ${peerId}`);
+    const agents = peer.agents || [];
+    if (agents.length === 0) continue;
+    lines.push(`  subgraph REMOTE_${peerId}["${label(peer.id)} · 远端 Agent"]`);
+    for (const agent of agents) {
+      const id = safe(`remote_${peer.id}_${agent.agentId}`);
+      lines.push(`    ${id}["${label(agent.agentId)}<br/>${label(agent.instanceId)}<br/>${label((agent.tags || []).join(' · ') || 'no tags')}<br/>${label(agent.status)}"]`);
+    }
+    lines.push('  end');
+    for (const agent of agents) {
+      const id = safe(`remote_${peer.id}_${agent.agentId}`);
+      lines.push(`  ${peerId} --> ${id}`);
+    }
+  }
+
+  lines.push('  classDef internal fill:#2a2140,stroke:#7a5cf0,color:#e8ecff;');
+  lines.push('  classDef builtin fill:#163a32,stroke:#22c3a6,color:#e8ecff;');
+  for (const agent of localAgents) {
+    if (agent.internal) lines.push(`  class ${safe(`local_${agent.id}`)} internal;`);
+    if (agent.builtin) lines.push(`  class ${safe(`local_${agent.id}`)} builtin;`);
+  }
+
+  const code = lines.join('\n');
+  try {
+    const { svg } = await mermaid.render('xroute-topology-svg', code);
+    $('topologyDiagram').innerHTML = svg;
+    $('topologyMeta').textContent = `接入端 ${access.websocketClients ?? 0} WS · 本地 Profile ${localAgents.length} 个 · opencode 实例 ${instances.length} 个 · Peer ${peers.length} 个 · 远端 Agent ${peers.reduce((sum, peer) => sum + (peer.agents || []).length, 0)} 个`;
+  } catch (error) {
+    $('topologyDiagram').innerHTML = `<pre class="mono">${escapeHtml(code)}</pre>`;
+    $('topologyMeta').textContent = `拓扑渲染失败：${error.message}`;
+  }
 }
 
 async function loadAdmin() {
@@ -303,6 +433,7 @@ $('agentForm').onsubmit = async (event) => {
 
 $('agentCancelEdit').onclick = resetAgentForm;
 $('refreshAgents').onclick = () => loadAgents().catch((error) => toast(error.message));
+$('refreshTopology').onclick = () => loadTopology().catch((error) => toast(error.message));
 
 $('saveToken').onclick = async () => {
   state.token = $('token').value.trim();
@@ -324,3 +455,7 @@ setInterval(() => {
   loadAdmin().catch(() => {});
   if (!state.editingAgentId) loadAgents().catch(() => {});
 }, 4000);
+
+setInterval(() => {
+  loadTopology().catch(() => {});
+}, 2000);

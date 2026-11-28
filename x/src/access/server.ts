@@ -171,6 +171,20 @@ export class AccessServer {
         this.send(ws, { type: 'session_created', session });
         return;
       }
+      case 'manual_reply': {
+        const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
+        const text = String(message.text ?? '');
+        if (!sessionId || !text) {
+          this.send(ws, { type: 'error', error: 'sessionId and text are required' });
+          return;
+        }
+        try {
+          await this.options.sessions.replyRemoteSession(sessionId, text);
+        } catch (error) {
+          this.send(ws, { type: 'error', sessionId, error: (error as Error).message });
+        }
+        return;
+      }
       case 'message': {
         const text = String(message.text ?? '');
         if (!text) {
@@ -262,7 +276,17 @@ export class AccessServer {
     try {
       if (method === 'GET' && url.pathname === '/api/sessions') {
         const channel = url.searchParams.get('channel') as 'web' | 'feishu' | 'peer' | 'api' | null;
-        return this.json(res, 200, { sessions: this.options.sessions.listSessions(channel ?? undefined) });
+        if (channel) {
+          return this.json(res, 200, { sessions: this.options.sessions.listSessions(channel) });
+        }
+        const scope = url.searchParams.get('scope');
+        if (scope === 'local' || scope === 'remote') {
+          const sessions = this.options.sessions.listSessions(undefined, 500).filter((session) =>
+            scope === 'remote' ? session.channel === 'peer' : session.channel !== 'peer',
+          );
+          return this.json(res, 200, { sessions });
+        }
+        return this.json(res, 200, { sessions: this.options.sessions.listSessions() });
       }
       if (method === 'POST' && url.pathname === '/api/sessions') {
         const body = await this.readJson(req);
@@ -300,6 +324,75 @@ export class AccessServer {
           configured: this.options.peers.getPeerIds(),
           capabilities: this.options.registry.snapshot().filter((e) => e.source === 'peer'),
           descriptors,
+        });
+      }
+      if (url.pathname === '/api/admin/topology' && method === 'GET') {
+        const peers = this.options.peers.listPeers().map((peer) => {
+          const live = this.options.peers.getDescriptor(peer.id);
+          const cached = this.options.store.descriptors.get(peer.id);
+          const descriptor = live ?? (cached ? (JSON.parse(cached.descriptor) as unknown) : undefined);
+          return {
+            id: peer.id,
+            url: peer.url,
+            direction: peer.direction,
+            enabled: peer.enabled,
+            active: peer.active,
+            ready: this.options.peers.isReady(peer.id),
+            state: peer.state,
+            attempts: peer.attempts,
+            manualDisconnected: peer.manualDisconnected,
+            descriptor,
+            agents: this.options.registry.entriesForPeer(peer.id),
+          };
+        });
+        const localAgents = this.options.pool.listProfiles();
+        const instances = new Map<string, {
+          instanceId: string;
+          baseUrl: string;
+          healthy?: boolean;
+          active: number;
+          queued: number;
+          profiles: typeof localAgents;
+        }>();
+        for (const profile of localAgents) {
+          const current = instances.get(profile.instanceId) ?? {
+            instanceId: profile.instanceId,
+            baseUrl: profile.baseUrl,
+            healthy: undefined,
+            active: 0,
+            queued: 0,
+            profiles: [],
+          };
+          current.profiles.push(profile);
+          current.active += profile.active ?? 0;
+          current.queued += profile.queued ?? 0;
+          if (profile.healthy !== undefined) {
+            current.healthy = current.healthy === false ? false : profile.healthy;
+          }
+          instances.set(profile.instanceId, current);
+        }
+        return this.json(res, 200, {
+          node: {
+            id: this.options.config.nodeId,
+            fingerprint: this.options.config.identity.fingerprint,
+            webPort: this.port ?? this.options.config.port,
+            adminPort: this.adminPort ?? this.options.config.adminPort,
+          },
+          access: {
+            webPort: this.port ?? this.options.config.port,
+            adminPort: this.adminPort ?? this.options.config.adminPort,
+            websocketClients: this.clients.size,
+          },
+          pool: {
+            profiles: localAgents.length,
+            enabled: localAgents.filter((profile) => profile.enabled !== false).length,
+            healthy: localAgents.filter((profile) => profile.healthy === true).length,
+            active: localAgents.reduce((sum, profile) => sum + (profile.active ?? 0), 0),
+            queued: localAgents.reduce((sum, profile) => sum + (profile.queued ?? 0), 0),
+          },
+          localAgents,
+          localInstances: [...instances.values()],
+          peers,
         });
       }
       if (url.pathname === '/api/admin/identity' && method === 'GET') {
@@ -464,6 +557,11 @@ export class AccessServer {
             promptId: typeof body.promptId === 'string' ? body.promptId : undefined,
           });
           return this.json(res, 202, { decision });
+        }
+        if (method === 'POST' && action === 'reply') {
+          const body = await this.readJson(req);
+          const result = await this.options.sessions.replyRemoteSession(sessionId, String(body.text ?? ''));
+          return this.json(res, 202, result);
         }
         if (method === 'POST' && action === 'cancel') {
           await this.options.sessions.cancel(sessionId);

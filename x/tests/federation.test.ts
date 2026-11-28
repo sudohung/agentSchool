@@ -173,6 +173,23 @@ describe('federation', () => {
     expect(outboxTypes).toContain('chunk.batch');
     expect(outboxTypes).not.toContain('chunk');
 
+    const inbound = nodeB.sessions.listSessions('peer').find((entry) => entry.remoteSessionId === session.id);
+    expect(inbound).toBeTruthy();
+    expect(inbound?.channel).toBe('peer');
+    await expect(nodeB.sessions.sendMessage(inbound!.id, 'not a manual reply', { target: 'peer:x-a' })).rejects.toThrow(
+      /REMOTE_SESSION_USE_MANUAL_REPLY/,
+    );
+    const beforeA = nodeA.sessions.listSessions(undefined, 1000).length;
+    await nodeB.sessions.replyRemoteSession(inbound!.id, 'manual answer from B');
+    await waitFor(
+      () => nodeA.sessions.getMessages(session.id).some((message) => message.role === 'peer' && message.content === 'manual answer from B'),
+      5000,
+      'A received manual reply',
+    );
+    expect(nodeA.sessions.listSessions(undefined, 1000).length).toBe(beforeA);
+    expect(nodeB.sessions.getMessages(inbound!.id).some((message) => message.content === 'manual answer from B')).toBe(true);
+    await waitFor(() => nodeB.store.outbox.listPending('x-a').length === 0, 5000, 'manual reply acked');
+
     const replaySession = nodeA.sessions.createSession({ title: 'replay' });
     nodeA.store.sessions.update(replaySession.id, { peerId: 'x-b', status: 'running', channel: 'web' });
     nodeB.store.outbox.add({

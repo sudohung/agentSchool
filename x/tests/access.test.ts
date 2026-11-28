@@ -137,6 +137,21 @@ describe('web/admin port separation', () => {
   });
 });
 
+describe('session scopes', () => {
+  it('separates local sessions from inbound peer sessions', async () => {
+    const { node } = await setupNode();
+    const local = node.sessions.createSession({ title: 'local' });
+    const remote = node.sessions.createSession({ title: 'remote', channel: 'peer', externalRef: 'x-a:remote' });
+    const headers = { authorization: 'Bearer secret-token' };
+    const base = `http://127.0.0.1:${node.port}`;
+    const localBody = (await (await fetch(`${base}/api/sessions?scope=local`, { headers })).json()) as { sessions: { id: string }[] };
+    const remoteBody = (await (await fetch(`${base}/api/sessions?scope=remote`, { headers })).json()) as { sessions: { id: string }[] };
+    expect(localBody.sessions.map((session) => session.id)).toContain(local.id);
+    expect(localBody.sessions.map((session) => session.id)).not.toContain(remote.id);
+    expect(remoteBody.sessions.map((session) => session.id)).toEqual([remote.id]);
+  });
+});
+
 describe('agent pool admin API', () => {
   it('adds, tests, toggles, persists and removes profiles', async () => {
     const { node, fake } = await setupNode();

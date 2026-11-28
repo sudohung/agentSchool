@@ -173,3 +173,35 @@ describe('admin console API', () => {
     expect(peer?.attempts).toBeGreaterThan(0);
   });
 });
+
+describe('admin topology API', () => {
+  it('returns local agents, ports and peers for the X-Route graph', async () => {
+    const fake = await startFakeOpencode({ chunks: ['x'] });
+    cleanups.push(() => fake.close());
+    const node = await createTestNode({
+      nodeId: 'x-topology',
+      authToken: 'admin-token',
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['java'], maxConcurrency: 1 }],
+    });
+    cleanups.push(() => node.close());
+
+    const response = await fetch(`${apiBase(node)}/api/admin/topology`, { headers: authHeaders() });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      node: { id: string; webPort: number; adminPort: number };
+      access: { webPort: number; adminPort: number; websocketClients: number };
+      pool: { profiles: number };
+      localAgents: { id: string }[];
+      localInstances: { instanceId: string; profiles: unknown[] }[];
+      peers: unknown[];
+    };
+    expect(body.node.id).toBe('x-topology');
+    expect(body.node.webPort).toBe(node.port);
+    expect(body.node.adminPort).toBe(node.adminPort);
+    expect(body.access).toMatchObject({ webPort: node.port, adminPort: node.adminPort });
+    expect(body.pool.profiles).toBeGreaterThan(0);
+    expect(body.localAgents.map((agent) => agent.id)).toContain('oc-1');
+    expect(body.localInstances.some((instance) => instance.instanceId === 'oc-1')).toBe(true);
+    expect(body.peers).toEqual([]);
+  });
+});

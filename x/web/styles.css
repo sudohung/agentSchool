@@ -50,6 +50,9 @@ button.wide { width: 100%; }
 .layout { flex: 1; display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: 0; }
 .sidebar { border-right: 1px solid var(--line); padding: 16px; overflow: auto; background: var(--panel); }
 .section-label { color: var(--muted); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; margin: 20px 4px 8px; }
+.session-scope-tabs { display: flex; gap: 6px; margin: 0 4px 8px; }
+.session-scope-tabs button { flex: 1; background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 12px; }
+.session-scope-tabs button.active { background: var(--panel2); color: var(--ink); border-color: var(--brand); }
 .session-list { display: flex; flex-direction: column; gap: 6px; }
 .session-item { padding: 10px 12px; border-radius: 9px; border: 1px solid transparent; cursor: pointer; }
 .session-item:hover { background: var(--panel2); }
@@ -82,6 +85,8 @@ button.wide { width: 100%; }
 .msg.user { align-self: flex-end; background: #2b3150; border-bottom-right-radius: 4px; }
 .msg.assistant { align-self: flex-start; background: var(--panel2); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
 .msg.assistant .msg-meta { color: var(--muted); font-size: 11px; margin-bottom: 6px; }
+.msg.peer { align-self: flex-start; background: rgba(34,195,166,.10); border: 1px solid rgba(34,195,166,.35); border-bottom-left-radius: 4px; }
+.msg.peer .msg-meta { color: var(--brand2); font-size: 11px; margin-bottom: 6px; }
 .msg.system { align-self: center; color: var(--muted); font-size: 12px; background: transparent; }
 .msg.error { align-self: center; color: #fecaca; background: rgba(239,68,68,.12); border: 1px solid rgba(239,68,68,.35); font-size: 12.5px; }
 .reasoning { color: var(--muted); font-style: italic; border-left: 2px solid var(--line); padding-left: 10px; margin: 6px 0; font-size: 12.5px; }
@@ -133,6 +138,8 @@ button.wide { width: 100%; }
 .agent-form input[type="checkbox"] { width: auto; }
 .agent-form-actions { grid-column: 1 / -1; display: flex; gap: 8px; }
 .agent-table .badge { white-space: nowrap; }
+.topology-diagram { min-height: 360px; }
+.topology-diagram .mermaid { min-width: 780px; }
 @media (max-width: 860px) {
   .view-tabs { display: none; }
   .agent-form { grid-template-columns: 1fr; }
