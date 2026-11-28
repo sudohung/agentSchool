@@ -63,9 +63,26 @@ async function getMermaid() {
   return mermaidPromise;
 }
 
+let topologyBusy = false;
+let topologyQueued = false;
+let topologySignature = '';
+
 async function loadTopology() {
-  const data = await api('/api/admin/topology');
-  await renderTopology(data);
+  if (topologyBusy) {
+    topologyQueued = true;
+    return;
+  }
+  topologyBusy = true;
+  try {
+    const data = await api('/api/admin/topology');
+    await renderTopology(data);
+  } finally {
+    topologyBusy = false;
+    if (topologyQueued) {
+      topologyQueued = false;
+      void loadTopology().catch(() => {});
+    }
+  }
 }
 
 async function renderTopology(data) {
@@ -78,6 +95,12 @@ async function renderTopology(data) {
   const localAgents = data.localAgents || [];
   const localInstances = data.localInstances || [];
   const peers = data.peers || [];
+  const meta = `接入端 ${access.websocketClients ?? 0} WS · 本地 Profile ${localAgents.length} 个 · opencode 实例 ${localInstances.length} 个 · Peer ${peers.length} 个 · 远端 Agent ${peers.reduce((sum, peer) => sum + (peer.agents || []).length, 0)} 个`;
+  const signature = JSON.stringify({ node, access, pool, localAgents, localInstances, peers });
+  if (signature === topologySignature) {
+    $('topologyMeta').textContent = meta;
+    return;
+  }
   const lines = ['flowchart LR'];
 
   lines.push('  subgraph ACCESS["接入端"]');
@@ -157,8 +180,14 @@ async function renderTopology(data) {
   const code = lines.join('\n');
   try {
     const { svg } = await mermaid.render('xroute-topology-svg', code);
-    $('topologyDiagram').innerHTML = svg;
-    $('topologyMeta').textContent = `接入端 ${access.websocketClients ?? 0} WS · 本地 Profile ${localAgents.length} 个 · opencode 实例 ${instances.length} 个 · Peer ${peers.length} 个 · 远端 Agent ${peers.reduce((sum, peer) => sum + (peer.agents || []).length, 0)} 个`;
+    const diagram = $('topologyDiagram');
+    const pageTop = window.scrollY;
+    const diagramTop = diagram.scrollTop;
+    diagram.innerHTML = svg;
+    diagram.scrollTop = diagramTop;
+    window.scrollTo(0, pageTop);
+    $('topologyMeta').textContent = meta;
+    topologySignature = signature;
   } catch (error) {
     $('topologyDiagram').innerHTML = `<pre class="mono">${escapeHtml(code)}</pre>`;
     $('topologyMeta').textContent = `拓扑渲染失败：${error.message}`;
@@ -457,5 +486,5 @@ setInterval(() => {
 }, 4000);
 
 setInterval(() => {
-  loadTopology().catch(() => {});
-}, 2000);
+  if (!document.hidden) loadTopology().catch(() => {});
+}, 3000);
