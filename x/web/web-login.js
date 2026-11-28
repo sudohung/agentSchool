@@ -1,6 +1,9 @@
 const tokenInput = document.getElementById('token');
+const codeInput = document.getElementById('code');
+const codeGroup = document.getElementById('codeGroup');
 const loginButton = document.getElementById('loginBtn');
 const errorBox = document.getElementById('loginError');
+let totpRequired = false;
 
 function showError(message) {
   errorBox.textContent = message;
@@ -12,22 +15,44 @@ function setLoading(loading) {
   loginButton.textContent = loading ? '验证中…' : '验证并进入';
 }
 
-async function verifyToken(token) {
+async function loadGateConfig() {
+  try {
+    const response = await fetch('/api/auth/config');
+    const data = await response.json().catch(() => ({}));
+    totpRequired = data.totpRequired === true;
+    codeGroup.classList.toggle('hidden', !totpRequired);
+    if (totpRequired) codeInput.required = true;
+  } catch {
+    codeGroup.classList.add('hidden');
+  }
+}
+
+async function verifySession(token) {
   const response = await fetch('/api/sessions?scope=local', {
     headers: { authorization: `Bearer ${token}` },
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new Error(data.error || (response.status === 401 ? 'Token 错误' : `验证失败（HTTP ${response.status}）`));
+    throw new Error(data.error || (response.status === 401 ? '登录已失效' : `验证失败（HTTP ${response.status}）`));
   }
 }
 
-async function enter(token) {
+async function enter(token, code) {
   errorBox.classList.add('hidden');
   setLoading(true);
   try {
-    await verifyToken(token);
-    localStorage.setItem('x-token', token);
+    const response = await fetch('/api/auth/web', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token, code }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error || (response.status === 401 ? 'Token 或验证码错误' : `验证失败（HTTP ${response.status}）`));
+    }
+    if (!data.webToken) throw new Error('服务端未返回 Web 会话');
+    await verifySession(data.webToken);
+    localStorage.setItem('x-token', data.webToken);
     location.replace('/index.html');
   } catch (error) {
     localStorage.removeItem('x-token');
@@ -40,16 +65,18 @@ async function enter(token) {
 document.getElementById('loginForm').onsubmit = async (event) => {
   event.preventDefault();
   const token = tokenInput.value.trim();
+  const code = codeInput.value.replace(/\s+/g, '');
   if (!token) return showError('请输入访问 Token');
-  await enter(token);
+  if (totpRequired && !/^\d{6}$/.test(code)) return showError('请输入 6 位验证码');
+  await enter(token, code);
 };
 
 async function boot() {
+  await loadGateConfig();
   const token = localStorage.getItem('x-token') || '';
   if (!token) return;
-  tokenInput.value = token;
   try {
-    await verifyToken(token);
+    await verifySession(token);
     location.replace('/index.html');
   } catch {
     localStorage.removeItem('x-token');

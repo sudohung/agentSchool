@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import { currentTotp, generateTotpSecret } from '../src/access/totp';
 import { startFakeOpencode } from './helpers/fakeOpencode';
 import { createTestNode, waitFor, type TestNode } from './helpers/testNode';
 
@@ -38,6 +39,46 @@ describe('access layer', () => {
     expect(body.sessions).toEqual([]);
   });
 
+  it('requires TOTP on the web side after 2FA is enabled', async () => {
+    const secret = generateTotpSecret();
+    const node = await createTestNode({
+      nodeId: 'x-web-totp',
+      authToken: 'secret-token',
+      adminTotpSecret: secret,
+      agents: [],
+    });
+    cleanups.push(() => node.close());
+    const base = `http://127.0.0.1:${node.port}`;
+    const config = await fetch(`${base}/api/auth/config`);
+    expect(await config.json()).toMatchObject({ totpRequired: true, authTokenRequired: true });
+
+    const raw = await fetch(`${base}/api/sessions`, {
+      headers: { authorization: 'Bearer secret-token' },
+    });
+    expect(raw.status).toBe(401);
+
+    const denied = await fetch(`${base}/api/auth/web`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'secret-token', code: '000000' }),
+    });
+    expect(denied.status).toBe(401);
+
+    const login = await fetch(`${base}/api/auth/web`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'secret-token', code: currentTotp(secret) }),
+    });
+    expect(login.status).toBe(200);
+    const { webToken } = (await login.json()) as { webToken: string };
+    expect(webToken).toBeTruthy();
+
+    const allowed = await fetch(`${base}/api/sessions`, {
+      headers: { authorization: `Bearer ${webToken}` },
+    });
+    expect(allowed.status).toBe(200);
+  });
+
   it('appends a follow-up to the active local turn without creating a new turn', async () => {
     const fake = await startFakeOpencode({ chunks: ['ok'], autoIdle: false });
     cleanups.push(() => fake.close());
@@ -61,6 +102,59 @@ describe('access layer', () => {
     expect(fake.prompts[1].sessionId).toBe(fake.prompts[0].sessionId);
     expect(node.store.turns.listBySession(session.id)).toHaveLength(turnsBefore);
   });
+
+  it('fails an unroutable message instead of leaving the turn waiting forever', async () => {
+    const node = await createTestNode({
+      nodeId: 'x-no-route',
+      authToken: 'secret-token',
+      agents: [],
+    });
+    cleanups.push(() => node.close());
+    const session = node.sessions.createSession({ title: 'no route' });
+    const decision = await node.sessions.sendMessage(session.id, '???');
+    expect(decision.kind).toBe('user');
+    expect(node.sessions.getSession(session.id)?.status).toBe('error');
+    const turns = node.store.turns.listBySession(session.id);
+    expect(turns[0]).toMatchObject({ status: 'error', errorCode: 'NO_ROUTE' });
+    expect(turns[0].finishedAt).toBeTypeOf('number');
+  });
+
+  it('auto-appends a web follow-up while the current turn is running', async () => {
+    const fake = await startFakeOpencode({ chunks: ['ok'], autoIdle: false });
+    const node = await createTestNode({
+      nodeId: 'x-web-append',
+      authToken: 'secret-token',
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local-only'], maxConcurrency: 1 }],
+    });
+    cleanups.push(() => fake.close(), () => node.close());
+    await waitFor(() => fake.eventClientCount() > 0, 5000, 'event stream');
+    const base = `http://127.0.0.1:${node.port}`;
+    const headers = { authorization: 'Bearer secret-token', 'content-type': 'application/json' };
+    const created = await fetch(`${base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ title: 'web append', tags: ['local-only'] }),
+    });
+    const { session } = (await created.json()) as { session: { id: string } };
+    await fetch(`${base}/api/sessions/${session.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'first' }),
+    });
+    await fake.waitForPrompts(1);
+    expect(node.sessions.getSession(session.id)?.status).toBe('running');
+    const second = await fetch(`${base}/api/sessions/${session.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'follow up' }),
+    });
+    expect(second.status).toBe(202);
+    const decision = (await second.json()) as { decision: { reason: string } };
+    expect(decision.decision.reason).toBe('append to current turn');
+    await fake.waitForPrompts(2);
+    expect(fake.prompts[1].text).toBe('follow up');
+    await node.sessions.abortTurn(session.id);
+  }, 20000);
 
   it('persists streaming assistant text before the turn completes', async () => {
     const fake = await startFakeOpencode({ chunks: ['partial', ' answer'], autoIdle: false, delayMs: 80 });
@@ -395,16 +489,31 @@ describe('session deletion', () => {
 });
 
 describe('agent pool admin API', () => {
-  it('adds, tests, toggles, persists and removes profiles', async () => {
+  it('rejects a second primary profile and manages the single primary', async () => {
     const { node, fake } = await setupNode();
     const base = `http://127.0.0.1:${node.adminPort}`;
     const headers = { authorization: 'Bearer secret-token', 'content-type': 'application/json' };
-    const created = await fetch(`${base}/api/admin/agents`, {
+
+    const second = await fetch(`${base}/api/admin/agents`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
         id: 'oc-2',
         instanceId: 'oc-2-instance',
+        baseUrl: fake.url,
+        tags: ['gpu'],
+        maxConcurrency: 1,
+      }),
+    });
+    expect(second.status).toBe(409);
+    expect(((await second.json()) as { error: string }).error).toContain('only one primary opencode profile');
+
+    const updated = await fetch(`${base}/api/admin/agents`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        id: 'oc-1',
+        instanceId: 'oc-1-instance',
         baseUrl: fake.url,
         token: 'agent-secret',
         tags: ['gpu', 'ml'],
@@ -414,21 +523,20 @@ describe('agent pool admin API', () => {
         maxConcurrency: 2,
       }),
     });
-    expect(created.status).toBe(201);
-    const createdBody = (await created.json()) as { profile: { id: string; healthy?: boolean } };
-    expect(createdBody.profile.id).toBe('oc-2');
+    expect(updated.status).toBe(201);
+    expect(((await updated.json()) as { profile: { id: string } }).profile.id).toBe('oc-1');
 
     const listed = await fetch(`${base}/api/admin/agents`, { headers });
     const body = (await listed.json()) as { profiles: { id: string; token?: string; password?: string; enabled: boolean }[] };
-    expect(body.profiles.map((profile) => profile.id).sort()).toEqual(['oc-1', 'oc-2']);
-    expect(body.profiles.find((profile) => profile.id === 'oc-2')?.token).toBeUndefined();
-    expect(body.profiles.find((profile) => profile.id === 'oc-2')?.password).toBeUndefined();
+    expect(body.profiles.map((profile) => profile.id).sort()).toEqual(['oc-1']);
+    expect(body.profiles[0].token).toBeUndefined();
+    expect(body.profiles[0].password).toBeUndefined();
 
-    const testResponse = await fetch(`${base}/api/admin/agents/oc-2/test`, { method: 'POST', headers });
+    const testResponse = await fetch(`${base}/api/admin/agents/oc-1/test`, { method: 'POST', headers });
     expect(testResponse.status).toBe(200);
     expect(((await testResponse.json()) as { healthy: boolean }).healthy).toBe(true);
 
-    const toggled = await fetch(`${base}/api/admin/agents/oc-2/toggle`, {
+    const toggled = await fetch(`${base}/api/admin/agents/oc-1/toggle`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ enabled: false }),
@@ -439,14 +547,31 @@ describe('agent pool admin API', () => {
     const persisted = JSON.parse(
       (await import('node:fs')).readFileSync(`${node.config.configDir}/profiles.json`, 'utf8'),
     ) as { profiles: { id: string; token?: string; password?: string; enabled: boolean }[] };
-    expect(persisted.profiles.find((profile) => profile.id === 'oc-2')?.token).toBe('agent-secret');
-    expect(persisted.profiles.find((profile) => profile.id === 'oc-2')?.password).toBe('v2-password');
-    expect(persisted.profiles.find((profile) => profile.id === 'oc-2')?.enabled).toBe(false);
+    expect(persisted.profiles.find((profile) => profile.id === 'oc-1')?.token).toBe('agent-secret');
+    expect(persisted.profiles.find((profile) => profile.id === 'oc-1')?.password).toBe('v2-password');
+    expect(persisted.profiles.find((profile) => profile.id === 'oc-1')?.enabled).toBe(false);
 
-    const removed = await fetch(`${base}/api/admin/agents/oc-2`, { method: 'DELETE', headers });
+    const removed = await fetch(`${base}/api/admin/agents/oc-1`, { method: 'DELETE', headers });
     expect(removed.status).toBe(200);
     const after = (await (await fetch(`${base}/api/admin/agents`, { headers })).json()) as { profiles: { id: string }[] };
-    expect(after.profiles.map((profile) => profile.id)).toEqual(['oc-1']);
+    expect(after.profiles).toEqual([]);
+  });
+
+  it('loads model and agent options from the connected opencode instance', async () => {
+    const { node, fake } = await setupNode();
+    const response = await fetch(`http://127.0.0.1:${node.adminPort}/api/admin/agents/catalog`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer secret-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl: fake.url, version: 'v1' }),
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      models: { value: string; label: string }[];
+      agents: { value: string; label: string }[];
+    };
+    expect(body.models.map((item) => item.value)).toContain('fake/model-a');
+    expect(body.models.find((item) => item.value === 'fake/model-b')?.label).toContain('Model B');
+    expect(body.agents.map((item) => item.value)).toEqual(['build', 'review']);
   });
 
   it('rejects malformed profiles', async () => {

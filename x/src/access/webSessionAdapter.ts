@@ -132,12 +132,17 @@ export class WebSessionAdapter {
           sessionId = this.sessions.createSession({ title: command.createTitle }).id;
           replies.push({ type: 'session_created', session: this.sessions.getSession(sessionId) });
         }
+        // The browser's status can lag behind the server. If the session is
+        // actually running, a normal follow-up is an append, not a queued turn;
+        // otherwise the prompt would only reach the peer after the old turn.
+        const active = this.sessions.getSession(sessionId)?.status === 'running';
+        const mode = active || command.mode === 'append' ? 'append' : command.mode;
         const decision = await this.sessions.sendMessage(sessionId, command.text, {
           target: command.target,
           tags: command.tags,
           turnId: command.turnId,
           promptId: command.promptId,
-          mode: command.mode,
+          mode,
         });
         return { replies, data: decision };
       }

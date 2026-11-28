@@ -49,6 +49,17 @@ describe('built-in decision profile', () => {
     expect(config.routing?.peerSelection.decisionProfile).toBe('x-router');
   });
 
+  it('rejects more than one primary opencode profile', () => {
+    const dir = configDir('http://router:4097');
+    writeFileSync(join(dir, 'agents.json'), JSON.stringify({
+      instances: [
+        { id: 'oc-1', baseUrl: 'http://opencode:4097', tags: ['java'], maxConcurrency: 1 },
+        { id: 'oc-2', baseUrl: 'http://opencode:4098', tags: ['gpu'], maxConcurrency: 1 },
+      ],
+    }));
+    expect(() => loadConfig({ configDir: dir, requireIdentity: false })).toThrow(/at most 1|only one primary opencode profile/);
+  });
+
   it('rejects startup without an explicit base URL', () => {
     const dir = configDir();
     writeFileSync(join(dir, 'agents.json'), JSON.stringify({

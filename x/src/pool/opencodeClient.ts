@@ -16,6 +16,17 @@ export interface PromptReceipt {
   raw?: unknown;
 }
 
+export interface OpencodeCatalogOption {
+  value: string;
+  label: string;
+  provider?: string;
+}
+
+export interface OpencodeCatalog {
+  models: OpencodeCatalogOption[];
+  agents: OpencodeCatalogOption[];
+}
+
 export interface OpencodeSnapshotAnchor {
   baselineMessageIds: string[];
   userMessageId?: string;
@@ -116,6 +127,38 @@ export class OpencodeClient {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Probe the opencode provider/agent catalog for the admin form. Different
+   * opencode versions expose slightly different paths, so try the documented
+   * variants and degrade to an empty list rather than failing the whole form.
+   */
+  async catalog(): Promise<OpencodeCatalog> {
+    const version = await this.ensureVersion();
+    const base = version === 'v2' ? '/api' : '';
+    const providerPaths = [`${base}/config/providers`, `${base}/config`];
+    const agentPaths = [`${base}/agent`, `${base}/agents`, `${base}/config/agents`];
+    let providersPayload: unknown;
+    for (const path of providerPaths) {
+      const payload = await this.getOptionalJson(path, version);
+      if (payload !== undefined) {
+        providersPayload = payload;
+        break;
+      }
+    }
+    let agentsPayload: unknown;
+    for (const path of agentPaths) {
+      const payload = await this.getOptionalJson(path, version);
+      if (payload !== undefined) {
+        agentsPayload = payload;
+        break;
+      }
+    }
+    return {
+      models: catalogModels(providersPayload),
+      agents: catalogAgents(agentsPayload),
+    };
   }
 
   async createSession(input: { title?: string; directory?: string; model?: string; agent?: string } = {}): Promise<{ id: string }> {
@@ -451,6 +494,16 @@ export class OpencodeClient {
     return headers;
   }
 
+  private async getOptionalJson(path: string, version: ProtocolVersion): Promise<unknown> {
+    try {
+      const response = await this.request('GET', path, undefined, version);
+      if (!response.ok) return undefined;
+      return await response.json().catch(() => undefined);
+    } catch {
+      return undefined;
+    }
+  }
+
   private async request(method: string, path: string, body: unknown, version: ProtocolVersion): Promise<Response> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs);
@@ -498,6 +551,74 @@ function parseModel(model: string): Record<string, string> {
     return { providerID: model.slice(0, slash), id: model.slice(slash + 1) };
   }
   return { id: model };
+}
+
+function catalogModels(payload: unknown): OpencodeCatalogOption[] {
+  if (payload === undefined) return [];
+  const data = unwrapData(payload);
+  const providers = Array.isArray(data.providers)
+    ? data.providers
+    : Array.isArray(data.provider)
+      ? data.provider
+      : Array.isArray(payload)
+        ? payload
+        : [];
+  const out: OpencodeCatalogOption[] = [];
+  for (const provider of providers as Record<string, any>[]) {
+    if (!provider || typeof provider !== 'object') continue;
+    const providerId = stringOf(provider.id ?? provider.providerID ?? provider.providerId);
+    const providerName = stringOf(provider.name ?? provider.label) ?? providerId;
+    const models = provider.models;
+    const entries: [string | undefined, unknown][] = Array.isArray(models)
+      ? models.map((model) => [undefined, model])
+      : models && typeof models === 'object'
+        ? Object.entries(models as Record<string, unknown>)
+        : [];
+    for (const [key, raw] of entries) {
+      const model = (raw ?? {}) as Record<string, any>;
+      const modelId = stringOf(model.id ?? model.modelID ?? model.modelId) ?? key;
+      if (!modelId) continue;
+      const value = providerId ? `${providerId}/${modelId}` : modelId;
+      const modelName = stringOf(model.name ?? model.label) ?? modelId;
+      out.push({
+        value,
+        label: providerName ? `${providerName} / ${modelName}` : modelName,
+        provider: providerId,
+      });
+    }
+  }
+  return dedupeCatalog(out);
+}
+
+function catalogAgents(payload: unknown): OpencodeCatalogOption[] {
+  if (payload === undefined) return [];
+  const data = unwrapData(payload);
+  const list = Array.isArray(data)
+    ? data
+    : Array.isArray(data.agents)
+      ? data.agents
+      : Array.isArray(data.agent)
+        ? data.agent
+        : [];
+  const out: OpencodeCatalogOption[] = [];
+  for (const agent of list as Record<string, any>[]) {
+    if (!agent || typeof agent !== 'object') continue;
+    const value = stringOf(agent.id ?? agent.name ?? agent.label);
+    if (!value) continue;
+    const name = stringOf(agent.name ?? agent.label) ?? value;
+    const mode = stringOf(agent.mode);
+    out.push({ value, label: mode ? `${name} (${mode})` : name });
+  }
+  return dedupeCatalog(out);
+}
+
+function dedupeCatalog(options: OpencodeCatalogOption[]): OpencodeCatalogOption[] {
+  const seen = new Set<string>();
+  return options.filter((option) => {
+    if (seen.has(option.value)) return false;
+    seen.add(option.value);
+    return true;
+  });
 }
 
 function promptReceipt(raw: unknown): PromptReceipt {

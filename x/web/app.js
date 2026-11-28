@@ -9,6 +9,7 @@ const state = {
   sessions: [],
   assistantEl: null,
   assistantText: '',
+  userMessageEls: new Map(),
   reconnectTimer: null,
   manualClose: false,
 };
@@ -176,6 +177,12 @@ async function api(path, options = {}) {
     },
   });
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401) {
+    localStorage.removeItem('x-token');
+    state.token = '';
+    location.replace('/');
+    throw new Error(data.error || '登录已失效');
+  }
   if (!response.ok) {
     throw new Error(data.error || `HTTP ${response.status}`);
   }
@@ -201,9 +208,15 @@ function connect() {
     setChatSub('connected');
     refreshSessions();
   };
-  ws.onclose = () => {
+  ws.onclose = (event) => {
     $('connectBtn').textContent = '连接';
     $('nodeInfo').textContent = '未连接';
+    if (event.code === 4001) {
+      localStorage.removeItem('x-token');
+      state.token = '';
+      location.replace('/');
+      return;
+    }
     if (!state.manualClose) {
       clearTimeout(state.reconnectTimer);
       state.reconnectTimer = setTimeout(connect, 3000);
@@ -349,7 +362,7 @@ function clearEmpty() {
   if (empty) empty.remove();
 }
 
-function appendMessage(role, text) {
+function appendMessage(role, text, options = {}) {
   clearEmpty();
   const el = document.createElement('div');
   el.className = `msg ${role}`;
@@ -360,12 +373,38 @@ function appendMessage(role, text) {
     if (role === 'assistant') body.innerHTML = renderMarkdown(text);
     else body.textContent = text;
     el.appendChild(body);
+  } else if (role === 'user') {
+    const body = document.createElement('div');
+    body.className = 'msg-content';
+    body.textContent = text;
+    el.appendChild(body);
+    if (options.status) {
+      const status = document.createElement('div');
+      status.className = 'msg-status';
+      status.textContent = options.status;
+      el.appendChild(status);
+    }
+    if (options.turnId) state.userMessageEls.set(options.turnId, el);
   } else {
     el.textContent = text;
   }
   messagesEl.appendChild(el);
   messagesEl.scrollTop = messagesEl.scrollHeight;
   return el;
+}
+
+function setUserMessageStatus(turnId, text, tone = '') {
+  if (!turnId) return;
+  const el = state.userMessageEls.get(turnId);
+  if (!el) return;
+  let status = el.querySelector('.msg-status');
+  if (!status) {
+    status = document.createElement('div');
+    status.className = 'msg-status';
+    el.appendChild(status);
+  }
+  status.textContent = text;
+  status.className = `msg-status${tone ? ` ${tone}` : ''}`;
 }
 
 function ensureAssistant() {
@@ -376,10 +415,20 @@ function ensureAssistant() {
   el.innerHTML = '<div class="msg-meta">assistant</div>' +
     '<div class="msg-process hidden"><details class="process"><summary>思考过程</summary><div class="process-body"><div class="process-reasoning"></div><div class="process-tools"></div></div></details></div>' +
     '<div class="msg-body"></div>';
+  el.querySelector('details')?.addEventListener('toggle', (event) => {
+    if (event.target.open) scrollProcessToBottom(el);
+  });
   messagesEl.appendChild(el);
   state.assistantEl = el;
   state.assistantText = '';
   return el;
+}
+
+function scrollProcessToBottom(el) {
+  const details = el.querySelector('.process');
+  if (!details?.open) return;
+  const reasoning = el.querySelector('.process-reasoning');
+  if (reasoning) reasoning.scrollTop = reasoning.scrollHeight;
 }
 
 function processBlocks(el) {
@@ -435,7 +484,10 @@ function appendChunk(kind, text) {
   const el = ensureAssistant();
   if (kind === 'reasoning') {
     const blocks = processBlocks(el);
-    if (blocks.reasoning) blocks.reasoning.textContent += text;
+    if (blocks.reasoning) {
+      blocks.reasoning.textContent += text;
+      scrollProcessToBottom(el);
+    }
     updateProcessSummary(el);
   } else {
     state.assistantText += text;
@@ -450,6 +502,7 @@ function appendTool(data) {
   if (!blocks.tools) return;
   appendToolRow(blocks.tools, data);
   updateProcessSummary(el);
+  scrollProcessToBottom(el);
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
@@ -737,6 +790,21 @@ function handleMessage(message) {
         applySessionMode();
       }
       setChatSub(status);
+      if (status === 'queued') {
+        setUserMessageStatus(message.turnId, '已排队，等待当前轮结束', 'muted');
+      } else if (status === 'running') {
+        setUserMessageStatus(
+          message.turnId,
+          message.data?.stage === 'appended' ? '已追加到当前轮' : '已发送，Agent 处理中',
+          'active',
+        );
+      } else if (status === 'waiting') {
+        setUserMessageStatus(message.turnId, '等待你的操作', 'warn');
+      } else if (status === 'done') {
+        setUserMessageStatus(message.turnId, '已完成', 'ok');
+      } else if (status === 'error') {
+        setUserMessageStatus(message.turnId, '执行失败', 'error');
+      }
       if (status === 'done' || status === 'error' || status === 'frozen') refreshSessions();
       break;
     }
@@ -746,9 +814,16 @@ function handleMessage(message) {
         refreshSessions();
       }
       break;
-    case 'route':
+    case 'route': {
       showRoute(message.data);
+      const kind = message.data?.kind;
+      setUserMessageStatus(
+        message.turnId,
+        kind === 'peer' ? '已路由到对端，等待 Agent 接收' : kind === 'local' ? '已路由到本机 Agent' : '路由失败',
+        kind === 'user' ? 'error' : 'active',
+      );
       break;
+    }
     case 'message':
       if (message.data.role === 'peer') {
         appendMessage('peer', message.data.content || '');
@@ -772,6 +847,7 @@ function handleMessage(message) {
       legacyInteraction('permission', message.data);
       break;
     case 'done': {
+      setUserMessageStatus(message.turnId, '已完成', 'ok');
       const el = ensureAssistant();
       if (!state.assistantText && message.data && message.data.text) {
         state.assistantText = message.data.text;
@@ -784,6 +860,7 @@ function handleMessage(message) {
       break;
     }
     case 'error':
+      setUserMessageStatus(message.turnId, `失败：${message.data.message || 'error'}`, 'error');
       appendMessage('error', message.data.message || 'error');
       refreshSessions();
       break;
@@ -921,16 +998,28 @@ async function submitMessage(mode = 'queue') {
       return;
     }
   }
-  if (mode === 'append' && state.currentSession?.status !== 'running') {
+  // While a turn is running, a normal follow-up should reach the same
+  // execution immediately instead of being silently queued behind it.
+  const effectiveMode = mode === 'append' ||
+    (mode === 'queue' && state.currentSession?.status === 'running')
+    ? 'append'
+    : mode;
+  if (effectiveMode === 'append' && state.currentSession?.status !== 'running') {
     return toast('当前没有执行中的轮次');
   }
-  appendMessage('user', text);
+  const turnId = effectiveMode === 'append'
+    ? state.currentSession?.turnId || crypto.randomUUID()
+    : crypto.randomUUID();
+  appendMessage('user', text, {
+    turnId,
+    status: effectiveMode === 'append' ? '已追加到当前轮' : '已提交',
+  });
   state.assistantEl = null;
   state.assistantText = '';
   $('routeCard').classList.add('hidden');
   const target = $('target').value.trim();
   state.targetBySession.set(sessionId, target);
-  send({ type: 'message', sessionId, text, target: target || undefined, mode });
+  send({ type: 'message', sessionId, text, target: target || undefined, mode: effectiveMode, turnId });
   input.value = '';
 }
 

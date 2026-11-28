@@ -99,6 +99,13 @@ select.target-input { background: var(--panel2); color: var(--ink); border: 1px 
 .empty { color: var(--muted); text-align: center; margin-top: 80px; }
 .msg { max-width: 78%; padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; line-height: 1.65; }
 .msg.user { align-self: flex-end; background: #2b3150; border-bottom-right-radius: 4px; }
+.msg.user .msg-content { white-space: pre-wrap; }
+.msg.user .msg-status { margin-top: 6px; font-size: 11px; text-align: right; color: rgba(255,255,255,.55); }
+.msg.user .msg-status.active { color: #b8c4ff; }
+.msg.user .msg-status.ok { color: #8fe1c6; }
+.msg.user .msg-status.warn { color: #f4cf83; }
+.msg.user .msg-status.error { color: #fda4a4; }
+.msg.user .msg-status.muted { color: rgba(255,255,255,.45); }
 .msg.assistant { align-self: flex-start; background: var(--panel2); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
 .msg.assistant .msg-meta { color: var(--muted); font-size: 11px; margin-bottom: 6px; }
 .msg.assistant .msg-body { white-space: normal; line-height: 1.65; }

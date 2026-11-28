@@ -51,6 +51,26 @@ export async function startFakeOpencode(options: FakeOpencodeOptions = {}): Prom
     if (method === 'GET' && url.pathname === '/session') {
       return json(res, 200, []);
     }
+    if (method === 'GET' && url.pathname === '/config/providers') {
+      return json(res, 200, {
+        providers: [
+          {
+            id: 'fake',
+            name: 'Fake Provider',
+            models: {
+              'model-a': { id: 'model-a', name: 'Model A' },
+              'model-b': { id: 'model-b', name: 'Model B' },
+            },
+          },
+        ],
+      });
+    }
+    if (method === 'GET' && url.pathname === '/agent') {
+      return json(res, 200, [
+        { id: 'build', name: 'Build', mode: 'primary' },
+        { id: 'review', name: 'Review', mode: 'subagent' },
+      ]);
+    }
     if (method === 'GET' && url.pathname === '/event') {
       res.writeHead(200, {
         'content-type': 'text/event-stream',

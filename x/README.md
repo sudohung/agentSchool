@@ -1,6 +1,6 @@
 # X — 跨网络 Agent 协作平台：部署与使用
 
-X 是一个可部署的 Agent 协作节点：对内驱动本机多个 opencode 实例，对外以 Web 和「另一个 X」为接入端。多个 X 通过 WebSocket 长连接组成联邦，把任务与会话转发到其他网络的 Agent 上执行。
+X 是一个可部署的 Agent 协作节点：对内只驱动一个主 opencode 实例（另有一个内置路由决策实例），对外以 Web 和「另一个 X」为接入端。多个 X 通过 WebSocket 长连接组成联邦，把任务与会话转发到其他网络的 Agent 上执行。
 
 - **Agent 部署入口（必读）**：[面向 Agent 的 Docker 部署操作手册](docs/agent-docker-deployment.md)
 - 设计文档：[docs/design.md](docs/design.md)
@@ -26,8 +26,8 @@ X 是一个可部署的 Agent 协作节点：对内驱动本机多个 opencode �
 浏览器 ──HTTPS/WSS──▶ X-A ──WSS /peer──▶ X-B
                         │                 │
                         ▼                 ▼
-                  opencode-1/2       opencode-N
-                  （仅内网）          （仅内网）
+                  opencode-1         opencode-N
+                  （仅内网，单实例）  （仅内网，单实例）
 ```
 
 > 协议强制 **1 跳**：A 可以调用 B，但 B 不会再把任务转给 C。
@@ -58,7 +58,7 @@ npm run init -- --port 8788 --admin-port 8789 \
 ```
 config/
 ├── x.json                 # 节点主配置（已生成 authToken=change-me，请修改）
-├── agents.json            # 本机 opencode 实例清单
+├── agents.json            # 主 opencode 实例（最多一个）
 ├── peers.json             # 对端 X 清单（初始为空）
 └── keys/identity.json     # 本节点 RSA 密钥对 + 公钥指纹（权限 0600）
 ```
@@ -71,7 +71,7 @@ npx tsx src/main.ts identity
 npx tsx src/main.ts identity --private
 ```
 
-### 2.2 配置 opencode 实例
+### 2.2 配置主 opencode 实例
 
 编辑 `config/agents.json`：
 
@@ -96,7 +96,7 @@ npx tsx src/main.ts identity --private
 
 | 字段 | 说明 |
 |---|---|
-| `id` | 实例唯一 ID，也是路由 target 使用的名字（`local:oc-1`） |
+| `id` | 主实例唯一 ID，也是路由 target 使用的名字（`local:oc-1`）；`agents.json` 最多配置一个 |
 | `baseUrl` | opencode server 地址；Docker 部署时用 `http://opencode-1:4097` |
 | `token` | v1 可选，作为 `Authorization: Bearer` 访问 opencode |
 | `password` | v2 可选，opencode 2.x 的 Basic Auth 密码（用户名固定 `opencode`） |
@@ -116,7 +116,7 @@ npx tsx src/main.ts identity --private
 | `host` / `port` | `0.0.0.0` / `8788` | Web 接入监听地址与端口 |
 | `adminPort` | `8789` | 管理端监听端口（Peer/Agent/指标） |
 | `authToken` | `change-me` | Web/HTTP 访问 Token，**必须修改** |
-| `adminTotpSecret` | 无 | 可选；管理端 TOTP 基密钥，启用后管理 API 需要先登录换会话 Token；也可在管理端「安全设置」中生成 |
+| `adminTotpSecret` | 无 | 可选；管理端与 Web 端 TOTP 基密钥；启用后两端都必须用 authToken + 6 位验证码换取会话 Token；也可在管理端「安全设置」中生成 |
 | `peerPsk` | 无 | 可选；X-X 握手 PSK。两端必须配置相同值；配置任一端后双方都必须配置 |
 | `peerPskId` | `default` | 可选；PSK 版本/标识，双方必须一致，便于轮换 |
 | `peerFrameEncryption` | `preferred` | 业务帧加密模式：`off` / `preferred` / `required` |
@@ -154,6 +154,7 @@ share: summary
 
 - 握手后先交换 `peer.describe`，未 ready 的 peer 不接受 session。
 - 远端精确 tag 唯一命中直接路由；多命中时由 `x-router` 决策 profile 选择，并携带当前会话最近 5 条正文作为上下文；失败再最小负载。
+- 无规则/LLM 失败时：未显式指定 target 自动回退主 opencode；显式 target 不可用返回 `NO_ROUTE`，不会把 turn 卡在 waiting。
 - 内置决策 Agent 固定为 `x-router`：只固定 Profile ID 和实例 ID；Base URL、模型/Agent、标签、并发、Token/密码/版本、internal/readOnly、启用状态都可在管理端编辑。
 - Base URL 必须显式填写：首次启动前在 `x.json` 设置 `routing.peerSelection.decisionBaseUrl`，或在已有的 `profiles.json` 中保留 `x-router.baseUrl`；不再回退到第一个 agent。之后可在「Agent 池」修改并写入 `profiles.json`。
 - 内置决策 Agent 不可删除，但可禁用；默认标签为 `internal/router`，创建后可按需修改。无描述文件时用 nodeId + profiles tags 生成降级摘要。
@@ -200,7 +201,7 @@ npm start
 启动后：
 
 - Web 接入：`http://<host>:8788`
-- 管理端：`http://<host>:8789`（先输入 `authToken`，如启用 2FA 再输入 6 位验证码；Peer / Agent 池 / 资源监控 / 指标）
+- Web 接入：`http://<host>:8788`；管理端：`http://<host>:8789`。启用 2FA 后，Web 与管理端都需要输入 `authToken` + 6 位验证码。
 - 健康检查：`GET /api/health`（无需 Token）
 - 日志：JSON 结构；默认写入 `data/logs/log-<timestamp>-<seq>.log`，单文件 1MB 硬限制滚动，失败自动退避重试，保留 24h；`X_LOG_DIR` 可覆盖目录，`X_LOG_PRETTY=1` 输出易读格式
 
@@ -351,13 +352,20 @@ npx tsx src/main.ts peer-add \
 
 ### 4.4 通过管理后台管理 Agent 池（可选）
 
-管理端 `http://<host>:8789` 的「Agent 池」可以动态管理本机可调度的 opencode 实例：
+Agent 池固定为：
 
-1. 「添加 opencode 实例」填写 Profile ID、实例 ID、Base URL、可选 Token（v1）/密码（v2）/协议版本/模型/Agent/标签/最大并发。
-2. 保存后立即写入 `config/profiles.json`，立即加入调度池，并向已连接 Peer 广播能力变化。
-3. 列表支持测试健康、编辑、启用/禁用、删除；内置 `x-router` 标记 `built-in`，仅 Profile ID/实例 ID 固定，其他配置可编辑，但不可删除。
-4. 正在执行或排队中的 profile 不允许删除/禁用，需先停止相关会话，避免中断任务。
-5. 同一 `instanceId` 复用同一个 opencode 进程；若修改 baseUrl/token/password，建议使用新的 `instanceId`。
+```text
+1 个主 opencode profile + 1 个内置 x-router 决策 profile
+```
+
+管理端 `http://<host>:8789` 的「Agent 池」用于编辑这个主实例：
+
+1. `agents.json` 只允许一个主 opencode 实例；`profiles.json` 只允许一个主 profile + 一个内置 `x-router`。
+2. 编辑主 profile 的 Base URL、可选 Token（v1）/密码（v2）/协议版本/模型/Agent/标签/最大并发；连接成功后点击「加载模型/Agent」可从 opencode 读取可选模型与 Agent 列表。
+3. 保存后立即写入 `config/profiles.json`，更新调度池，并向已连接 Peer 广播能力变化。
+4. 列表支持测试健康、编辑、启用/禁用、删除；内置 `x-router` 标记 `built-in`，不可删除。
+5. 正在执行或排队中的 profile 不允许删除/禁用，需先停止相关会话，避免中断任务。
+6. 新增第二个主 profile 会被拒绝，错误为 `only one primary opencode profile is supported`。
 
 > `profiles.json` 可能包含 opencode Token，文件以 `0600` 权限写入，且已加入 `.gitignore`。
 
@@ -471,15 +479,16 @@ server {
    - 「取消」会中止当前执行、清空队列并关闭远端绑定；历史保留，下一条消息会用新的 openId 重开远端会话
 6. 左侧能力面板展示本机与远端 Agent 的健康状态、标签与来源。
 7. 左侧「本机会话 / 远端接入」分开列表：远端接入会话只能人工回复，target 固定为来源 Peer；回复通过 `peer.manual_reply` 写回 A 原会话，不会新建 A 会话。远端 X 删除后会置为 `frozen`，本侧禁止回复/取消/继续执行，仅允许删除本地副本。
-8. 管理端 `http://<host>:8789` 登录页：输入 `authToken`；若配置了 `adminTotpSecret`，再输入认证器 6 位验证码。验证成功后才展示管理内容。未开启时可在管理端「安全设置」中生成二维码和密钥，手机扫码后输入验证码开启；由环境变量 `X_ADMIN_TOTP_SECRET` 管理时，管理端只读。
+8. Web 接入页与管理端登录页统一支持 2FA：启用 `adminTotpSecret` 后，两端都必须输入 `authToken` + 认证器 6 位验证码换取会话 Token；管理端开启/关闭安全设置会同时影响 Web 端。未开启时可在管理端「安全设置」中生成二维码和密钥，手机扫码后输入验证码开启；由环境变量 `X_ADMIN_TOTP_SECRET` 管理时，管理端只读。
 9. 管理端「连接管理」：
    - 查看本机 `nodeId`、公钥与指纹（可一键复制）
    - 查看所有 peer 的 URL、方向、连接状态、重试次数
    - 添加/更新 peer、连接、断开、删除
    - 所有变更实时写入 `config/peers.json`
 10. 管理端「Agent 池」：
-   - 查看本机 opencode 实例的健康、并发/排队、标签、模型与熔断状态
-   - 添加/编辑/测试/启用/禁用/删除 profile
+   - 固定展示一个主 opencode profile 和一个内置 `x-router`
+   - 编辑/测试/启用/禁用/删除主 profile；内置 profile 不可删除
+   - 新增第二个主 profile 会被拒绝
    - 所有变更实时写入 `config/profiles.json` 并广播能力
 
 ---
@@ -498,7 +507,7 @@ server {
 | `POST /api/sessions` | 新建会话 `{title?, tags?}` |
 | `GET /api/sessions/:id` | 会话详情 + 消息历史 + 待处理 interactions |
 | `GET /api/sessions/:id/events?turnId=` | 查询 turn 事件审计（idle/error/question/message.updated） |
-| `POST /api/sessions/:id/messages` | 发送消息 `{text, target?, tags?, mode?}`；`mode=append` 追加到当前活跃 turn，默认 `queue`；入站 peer 会话拒绝，需用 `/reply` |
+| `POST /api/sessions/:id/messages` | 发送消息 `{text, target?, tags?, mode?}`；`mode=append` 追加到当前活跃 turn；Web 在运行中普通发送会自动追加，入站 peer 会话拒绝，需用 `/reply` |
 | `POST /api/sessions/:id/reply` | 入站 peer 会话人工回复，写入原远端会话 |
 | `DELETE /api/sessions/:id` | 删除会话及其消息；运行中会先中止并通知远端 |
 | `POST /api/sessions/:id/cancel` | 取消会话并清理远端绑定；历史保留，后续消息重新 open |
@@ -515,6 +524,8 @@ server {
 | `DELETE /api/admin/peers/:id` | 删除连接（同时断开） |
 | `POST /api/admin/peers/:id/connect` | 主动连接/重连 |
 | `POST /api/admin/peers/:id/disconnect` | 断开并停止自动重连 |
+| `GET /api/auth/config` | Web 登录页查询是否启用 TOTP |
+| `POST /api/auth/web` | Web 端用 authToken + TOTP 换取 Web 会话 Token |
 | `GET /api/admin/auth/config` | 查询是否启用管理端 TOTP，以及是否由环境变量管理 |
 | `POST /api/admin/auth/totp/begin` | 管理端生成待确认 TOTP 密钥和 otpauth URI |
 | `POST /api/admin/auth/totp/confirm` | `{setupId, code}` 验证并写入 `x.json`，返回新的 adminToken |
@@ -522,7 +533,7 @@ server {
 | `GET /api/admin/identity` | 本机 nodeId、公钥、指纹 |
 | `GET /api/admin/topology` | X-Route 拓扑数据：本机、Agent、Peer、远端能力 |
 | `GET /api/admin/agents` | 本机 profile 列表（Token 不返回） |
-| `POST /api/admin/agents` | 新增/更新 profile `{id,instanceId?,baseUrl,token?,password?,version?,tags?,model?,agent?,maxConcurrency?,enabled?,internal?,readOnly?}` |
+| `POST /api/admin/agents` | 更新主 profile 或内置 `x-router`；新增第二个主 profile 返回 409 |
 | `DELETE /api/admin/agents/:id` | 删除 profile（执行/排队中返回 409） |
 | `POST /api/admin/agents/:id/test` | 测试 opencode 健康 |
 | `POST /api/admin/agents/:id/toggle` | 启用/禁用 `{enabled}` |

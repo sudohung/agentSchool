@@ -39,7 +39,11 @@ export class AgentPoolDecisionModule implements PeerDecisionModule {
     let sessionId: string | undefined;
     let unsubscribe: (() => void) | undefined;
     try {
-      const created = await lease.client.createSession({ title: `peer-decision-${randomUUID().slice(0, 8)}` });
+      const created = await lease.client.createSession({
+        title: `peer-decision-${randomUUID().slice(0, 8)}`,
+        model: lease.model,
+        agent: lease.agent,
+      });
       sessionId = created.id;
       const texts = new Map<string, string>();
       let finalText = '';

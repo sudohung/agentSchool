@@ -43,6 +43,22 @@ async function startV2(formFields: Record<string, unknown>[] = [{ key: 'choice',
     if (method === 'GET' && url.pathname === '/api/info') {
       return json(res, 200, { version: '2.1.0' });
     }
+    if (method === 'GET' && url.pathname === '/api/config/providers') {
+      return json(res, 200, {
+        data: {
+          providers: [
+            {
+              id: 'qwenplatform',
+              name: 'Qwen Platform',
+              models: [{ id: 'auto', name: 'Auto' }],
+            },
+          ],
+        },
+      });
+    }
+    if (method === 'GET' && url.pathname === '/api/agent') {
+      return json(res, 200, { data: [{ id: 'decision', name: 'Decision', mode: 'primary' }] });
+    }
     if (method === 'GET' && url.pathname === '/api/event') {
       res.writeHead(200, {
         'content-type': 'text/event-stream',
@@ -149,6 +165,9 @@ describe('opencode v2 client', () => {
     client.onEvent((event) => events.push(event));
 
     expect(await client.health()).toBe(true);
+    const catalog = await client.catalog();
+    expect(catalog.models).toContainEqual({ value: 'qwenplatform/auto', label: 'Qwen Platform / Auto', provider: 'qwenplatform' });
+    expect(catalog.agents).toEqual([{ value: 'decision', label: 'Decision (primary)' }]);
     client.startEvents();
     await waitFor(() => fake.eventClients() > 0, 2000, 'v2 event stream');
 

@@ -194,6 +194,7 @@ export class SessionManager {
   private readonly persistence: OutboxPersistence;
   private readonly interactions: InteractionManager;
   private readonly interactionAckTimers = new Map<string, NodeJS.Timeout>();
+  private readonly inboundAborts = new Map<string, Promise<void>>();
   private unsubscribePool?: () => void;
   private stopping = false;
 
@@ -274,6 +275,7 @@ export class SessionManager {
     this.executionsByXSession.clear();
     this.queues.clear();
     this.acquireAborts.clear();
+    this.inboundAborts.clear();
   }
 
   subscribe(listener: (event: SessionEvent) => void): () => void {
@@ -387,8 +389,15 @@ export class SessionManager {
     }
     const traceId = options.traceId ?? randomUUID();
     const promptId = options.promptId ?? randomUUID();
+    const currentTurnId = remote?.turnId ?? execution?.turn?.turnId;
     this.options.store.messages.append({ sessionId: session.id, role: 'user', content: text, traceId });
-    this.emit({ type: 'message', sessionId: session.id, at: Date.now(), data: { role: 'user', content: text, mode: 'append' } });
+    this.emit({
+      type: 'message',
+      sessionId: session.id,
+      turnId: currentTurnId,
+      at: Date.now(),
+      data: { role: 'user', content: text, mode: 'append' },
+    });
     if (execution?.kind === 'local') {
       await execution.client.prompt(execution.ocSessionId, text, {
         model: this.options.pool.getProfile(execution.profileId)?.model,
@@ -422,6 +431,13 @@ export class SessionManager {
       remote.promptId = promptId;
       this.touchRemote(session.id);
     }
+    this.emit({
+      type: 'status',
+      sessionId: session.id,
+      turnId: currentTurnId,
+      at: Date.now(),
+      data: { status: 'running', stage: 'appended' },
+    });
     return {
       kind: execution?.kind === 'local' ? 'local' : 'peer',
       agentId: execution?.kind === 'local' ? execution.profileId : undefined,
@@ -481,14 +497,29 @@ export class SessionManager {
       target: options.target,
       recentMessages,
     });
-    this.emit({ type: 'route', sessionId, at: Date.now(), data: decision });
+    this.emit({ type: 'route', sessionId, turnId, at: Date.now(), data: decision });
     this.options.store.turns.create({ id: turnId, sessionId, promptId, status: 'queued' });
 
     if (decision.kind === 'user') {
-      this.options.store.sessions.update(sessionId, { status: 'waiting', turnId });
-      this.options.store.turns.update(turnId, { status: 'waiting' });
-      this.emit({ type: 'question', sessionId, turnId, at: Date.now(), data: { questionId: 'route', text: decision.reason } });
-      this.emit({ type: 'status', sessionId, turnId, at: Date.now(), data: { status: 'waiting' } });
+      const message = decision.reason || 'no route available';
+      this.options.store.turns.update(turnId, {
+        status: 'error',
+        errorCode: 'NO_ROUTE',
+        finishedAt: Date.now(),
+      });
+      this.options.store.sessions.update(sessionId, {
+        status: 'error',
+        queueState: 'idle',
+        turnId: undefined,
+      });
+      this.emit({
+        type: 'error',
+        sessionId,
+        turnId,
+        at: Date.now(),
+        data: { message, code: 'NO_ROUTE' },
+      });
+      this.emit({ type: 'status', sessionId, turnId, at: Date.now(), data: { status: 'error' } });
       return decision;
     }
 
@@ -513,6 +544,10 @@ export class SessionManager {
     const session = this.options.store.sessions.get(sessionId);
     if (!session || session.status === 'frozen') {
       return;
+    }
+    if (['running', 'queued', 'waiting'].includes(session.status)) {
+      this.options.store.sessions.update(sessionId, { status: 'cancelling' });
+      this.emit({ type: 'status', sessionId, at: Date.now(), data: { status: 'cancelling' } });
     }
     const acquire = this.acquireAborts.get(sessionId);
     if (acquire) {
@@ -1185,10 +1220,20 @@ export class SessionManager {
         const localId = `${peerId}~${payload.sessionId}`;
         const inbound = this.executionsByXSession.get(localId);
         if (inbound) {
-          if (mode === 'turn') {
-            await this.abortInboundTurn(localId, inbound);
-          } else {
-            await this.cancelInbound(localId, inbound, payload.cancelId);
+          // A follow-up prompt may already be in flight. Let it wait for the
+          // abort to finish instead of racing and being cancelled by it.
+          const aborting = (async () => {
+            if (mode === 'turn') {
+              await this.abortInboundTurn(localId, inbound);
+            } else {
+              await this.cancelInbound(localId, inbound, payload.cancelId);
+            }
+          })();
+          this.inboundAborts.set(localId, aborting);
+          try {
+            await aborting;
+          } finally {
+            if (this.inboundAborts.get(localId) === aborting) this.inboundAborts.delete(localId);
           }
         } else if (mode === 'session') {
           await this.cancel(payload.sessionId);
@@ -1445,6 +1490,9 @@ export class SessionManager {
   }
 
   onPeerClosed(peerId: string): void {
+    for (const key of [...this.inboundAborts.keys()]) {
+      if (key.startsWith(`${peerId}~`)) this.inboundAborts.delete(key);
+    }
     const resumeTimer = this.resumeTimers.get(peerId);
     if (resumeTimer) {
       clearTimeout(resumeTimer);
@@ -2541,6 +2589,10 @@ export class SessionManager {
   ): Promise<void> {
     const remoteId = payload.sessionId;
     const localId = `${peerId}~${remoteId}`;
+    const pendingAbort = this.inboundAborts.get(localId);
+    if (pendingAbort) {
+      await pendingAbort.catch(() => undefined);
+    }
     if (!this.allowedDepth(payload.origin ?? envelope.origin, payload.depth ?? envelope.depth ?? 0)) {
       this.options.peers.sendTo(peerId, 'error', {
         sessionId: remoteId,

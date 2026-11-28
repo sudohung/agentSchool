@@ -146,15 +146,32 @@ export class Router {
       }
     }
 
+    // Single-primary X always has a local default. Do not leave an
+    // unstructured prompt stuck in a waiting state just because no peer/tag
+    // rule matched. Explicit targets still fail closed instead of silently
+    // executing somewhere the caller did not ask for.
+    if (!input.target) {
+      const localFallback = entries
+        .filter((entry) => entry.source === 'local')
+        .sort((a, b) => this.loadFor(a) - this.loadFor(b) || a.agentId.localeCompare(b.agentId))[0];
+      if (localFallback) {
+        return {
+          ...base,
+          ...this.decisionFromEntry(localFallback, 'no peer decision; fallback to local primary'),
+          decisionSource: 'fallback',
+        };
+      }
+    }
+
     return {
       ...base,
       kind: 'user',
       reason:
         candidates.length === 0
           ? 'no healthy agent available'
-          : describedPeers.length > 0
-            ? 'no peer decision available; please specify a target or tags'
-            : 'no rule matched; please specify a target agent or add tags',
+          : input.target
+            ? `explicit target "${input.target}" is not available; please choose an available target`
+            : 'no local primary or peer decision available; please configure an agent or peer',
       decisionSource: 'fallback',
     };
   }

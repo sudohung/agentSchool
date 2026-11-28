@@ -8,11 +8,15 @@ import type { PeerCandidate } from '../src/decision/peerDecision';
 class DecisionClient implements AgentClient {
   listeners = new Set<(event: OpencodeEvent) => void>();
   response: string;
+  created?: { title?: string; model?: string; agent?: string };
   constructor(response: string) {
     this.response = response;
   }
   async health() { return true; }
-  async createSession() { return { id: 'decision-session' }; }
+  async createSession(input?: { title?: string; model?: string; agent?: string }) {
+    this.created = input;
+    return { id: 'decision-session' };
+  }
   async prompt(sessionId: string, _text: string) {
     setTimeout(() => {
       this.emit({ type: 'message.part.updated', properties: { part: { id: 'p1', sessionID: sessionId, type: 'text', text: this.response } } });
@@ -67,7 +71,7 @@ describe('peer decision module', () => {
     const pool = new AgentPool({
       profiles: [
         { id: 'oc-1', instanceId: 'oc-1', baseUrl: 'http://a', tags: ['java'], maxConcurrency: 1, enabled: true },
-        { id: 'x-router', instanceId: 'oc-1', baseUrl: 'http://a', tags: ['internal'], maxConcurrency: 1, enabled: true, internal: true },
+        { id: 'x-router', instanceId: 'oc-1', baseUrl: 'http://a', model: 'qwenplatform/auto', agent: 'decision', tags: ['internal'], maxConcurrency: 1, enabled: true, internal: true },
       ],
       globalConcurrency: 2,
       clientFactory: () => client,
@@ -77,6 +81,7 @@ describe('peer decision module', () => {
     const module = new AgentPoolDecisionModule({ pool, profileId: 'x-router', logger: silentLogger });
     const decision = await module.select({ text: 'train model', tags: ['gpu'], candidates, timeoutMs: 2000 });
     expect(decision).toMatchObject({ peerId: 'x-c', confidence: 0.91 });
+    expect(client.created).toMatchObject({ model: 'qwenplatform/auto', agent: 'decision' });
   });
 
   it('returns null for invalid or low-quality provider output', async () => {

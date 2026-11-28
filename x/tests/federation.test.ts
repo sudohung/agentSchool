@@ -80,6 +80,40 @@ describe('local execution', () => {
 });
 
 describe('federation', () => {
+  it('appends a follow-up prompt while a remote turn is still running', async () => {
+    const fakeA = await startFakeOpencode({ chunks: ['a'] });
+    const fakeB = await startFakeOpencode({ chunks: ['remote'], autoIdle: false });
+    cleanups.push(() => fakeA.close(), () => fakeB.close());
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+    const nodeB = await createTestNode({
+      nodeId: 'x-append-b',
+      identity: identityB,
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['remote-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-append-a', url: 'ws://127.0.0.1:1/peer', publicKey: identityA.publicKey, direction: 'inbound', enabled: true }],
+    });
+    cleanups.push(() => nodeB.close());
+    const nodeA = await createTestNode({
+      nodeId: 'x-append-a',
+      identity: identityA,
+      agents: [{ id: 'oc-a', baseUrl: fakeA.url, tags: ['local-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-append-b', url: `ws://127.0.0.1:${nodeB.port}/peer`, publicKey: identityB.publicKey, direction: 'outbound', enabled: true }],
+    });
+    cleanups.push(() => nodeA.close());
+    await waitFor(() => nodeA.registry.snapshot().some((entry) => entry.tags.includes('remote-only')), 8000, 'remote capability');
+    await waitFor(() => fakeB.eventClientCount() > 0, 5000, 'B event stream');
+
+    const session = nodeA.sessions.createSession({ title: 'remote append', tags: ['remote-only'] });
+    await nodeA.sessions.sendMessage(session.id, 'first remote prompt');
+    await fakeB.waitForPrompts(1);
+    await waitFor(() => nodeA.sessions.getSession(session.id)?.status === 'running', 5000, 'A running');
+    const decision = await nodeA.sessions.sendMessage(session.id, 'follow up while running', { mode: 'append' });
+    expect(decision.reason).toBe('append to current turn');
+    await fakeB.waitForPrompts(2);
+    expect(fakeB.prompts[1].text).toBe('follow up while running');
+    await nodeA.sessions.abortTurn(session.id);
+  }, 20000);
+
   it('routes a remote permission interaction back to the owner node', async () => {
     const fakeA = await startFakeOpencode({ chunks: ['a'] });
     const fakeB = await startFakeOpencode({ chunks: ['b'], emitPermission: true, autoIdle: false });
@@ -398,9 +432,10 @@ describe('federation', () => {
     await nodeA.sessions.sendMessage(session.id, 'first');
     await fakeB.waitForPrompts(1);
     const firstRemote = nodeA.sessions.getSession(session.id)?.remoteSessionId;
-    await nodeA.sessions.abortTurn(session.id);
+    const aborting = nodeA.sessions.abortTurn(session.id);
+    const next = nodeA.sessions.sendMessage(session.id, 'second');
+    await Promise.all([aborting, next]);
     await waitFor(() => fakeB.aborted.length === 1, 5000, 'remote turn aborted');
-    await nodeA.sessions.sendMessage(session.id, 'second');
     await fakeB.waitForPrompts(2);
     expect(nodeA.sessions.getSession(session.id)?.remoteSessionId).toBe(firstRemote);
     expect(fakeB.prompts).toHaveLength(2);

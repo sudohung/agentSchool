@@ -8,6 +8,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { resolveTransport, type PeerConfig, type PeerPolicy, type XConfig } from '../config/config';
 import { createLogger, errorFields, type Logger } from '../logger';
 import type { AgentPool } from '../pool/pool';
+import { OpencodeClient } from '../pool/opencodeClient';
 import type { CapabilityRegistry } from '../decision/registry';
 import type { SessionManager, SessionEvent } from '../session/sessionManager';
 import type { PeerManager } from '../connection/peerManager';
@@ -69,6 +70,7 @@ export class AccessServer {
   private peerWsServer?: WebSocketServer;
   private readonly clients = new Map<WebSocket, WsClientMetrics>();
   private readonly adminSessions = new Map<string, number>();
+  private readonly webSessions = new Map<string, number>();
   private readonly webSessionAdapter: WebSessionAdapter;
   private readonly eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
   private lastCpuUsage = process.cpuUsage();
@@ -187,6 +189,7 @@ export class AccessServer {
       lastSeenAt: Date.now(),
     });
     ws.on('close', () => this.clients.delete(ws));
+    let messageChain = Promise.resolve();
     ws.on('message', (raw) => {
       const metrics = this.clients.get(ws);
       if (metrics) {
@@ -196,10 +199,12 @@ export class AccessServer {
         this.wsMessagesIn += 1;
         this.wsBytesIn += rawSize(raw);
       }
-      void this.handleWebMessage(ws, raw as Buffer).catch((error) => {
-        this.log.error('websocket message handler failed', errorFields(error));
-        this.send(ws, { type: 'error', error: (error as Error).message });
-      });
+      messageChain = messageChain
+        .then(() => this.handleWebMessage(ws, raw as Buffer))
+        .catch((error) => {
+          this.log.error('websocket message handler failed', errorFields(error));
+          this.send(ws, { type: 'error', error: (error as Error).message });
+        });
     });
     this.send(ws, {
       type: 'hello',
@@ -271,6 +276,15 @@ export class AccessServer {
     }
     if (scope === 'admin' && path === '/api/admin/auth' && req.method === 'POST') {
       return this.handleAdminAuth(req, res);
+    }
+    if (scope === 'web' && path === '/api/auth/config' && req.method === 'GET') {
+      return this.json(res, 200, {
+        totpRequired: Boolean(this.options.config.adminTotpSecret),
+        authTokenRequired: Boolean(this.options.config.authToken),
+      });
+    }
+    if (scope === 'web' && path === '/api/auth/web' && req.method === 'POST') {
+      return this.handleWebAuth(req, res);
     }
 
     if (path.startsWith('/api/')) {
@@ -346,6 +360,14 @@ export class AccessServer {
         this.options.config.adminTotpSecret = setup.secret;
         this.totpSetups.delete(setupId);
         this.adminSessions.clear();
+        this.webSessions.clear();
+        for (const client of this.clients.keys()) {
+          try {
+            client.close(4001, '2FA required');
+          } catch {
+            // client may already be closed
+          }
+        }
         const adminToken = randomBytes(32).toString('base64url');
         const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
         this.adminSessions.set(adminToken, expiresAt);
@@ -485,6 +507,48 @@ export class AccessServer {
           publicKey: this.options.config.identity.publicKey,
           fingerprint: this.options.config.identity.fingerprint,
         });
+      }
+      if (url.pathname === '/api/admin/agents/catalog' && method === 'POST') {
+        const body = await this.readJson(req);
+        const profileId = typeof body.profileId === 'string' ? body.profileId.trim() : '';
+        const current = profileId ? this.options.pool.getProfile(profileId) : undefined;
+        const baseUrl = (
+          typeof body.baseUrl === 'string' && body.baseUrl.trim()
+            ? body.baseUrl.trim()
+            : current?.baseUrl ?? ''
+        ).replace(/\/+$/, '');
+        if (!baseUrl) return this.json(res, 400, { error: 'baseUrl is required' });
+        try {
+          const url = new URL(baseUrl);
+          if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+            return this.json(res, 400, { error: 'baseUrl must be http(s)' });
+          }
+        } catch {
+          return this.json(res, 400, { error: 'baseUrl must be a valid URL' });
+        }
+        const client = new OpencodeClient({
+          baseUrl,
+          token:
+            typeof body.token === 'string' && body.token.trim()
+              ? body.token.trim()
+              : current?.token,
+          password:
+            typeof body.password === 'string' && body.password.trim()
+              ? body.password.trim()
+              : current?.password,
+          version:
+            body.version === 'v1' || body.version === 'v2' || body.version === 'auto'
+              ? body.version
+              : current?.version,
+          logger: this.log,
+          requestTimeoutMs: 8000,
+        });
+        try {
+          const catalog = await client.catalog();
+          return this.json(res, 200, catalog);
+        } catch (error) {
+          return this.json(res, 502, { error: (error as Error).message });
+        }
       }
       if (url.pathname === '/api/admin/agents' && method === 'GET') {
         return this.json(res, 200, { profiles: this.options.pool.listProfiles() });
@@ -868,6 +932,27 @@ export class AccessServer {
     return { peer: { id, url, publicKey, direction, enabled, policy } };
   }
 
+  private async handleWebAuth(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = await this.readJson(req);
+    const token = typeof body.token === 'string' ? body.token : '';
+    const expected = this.options.config.authToken ?? '';
+    if (expected && token !== expected) {
+      return this.json(res, 401, { error: 'invalid auth token' });
+    }
+    const secret = this.options.config.adminTotpSecret;
+    if (secret) {
+      const code = typeof body.code === 'string' ? body.code : '';
+      if (!verifyTotp(secret, code)) {
+        return this.json(res, 401, { error: 'invalid TOTP code' });
+      }
+    }
+    const webToken = randomBytes(32).toString('base64url');
+    const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
+    this.cleanupWebSessions();
+    this.webSessions.set(webToken, expiresAt);
+    return this.json(res, 200, { webToken, expiresAt, totpRequired: Boolean(secret) });
+  }
+
   private async handleAdminAuth(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = await this.readJson(req);
     const token = typeof body.token === 'string' ? body.token : '';
@@ -1014,19 +1099,39 @@ export class AccessServer {
     }
   }
 
+  private cleanupWebSessions(): void {
+    const now = Date.now();
+    for (const [token, expiresAt] of this.webSessions) {
+      if (expiresAt <= now) this.webSessions.delete(token);
+    }
+  }
+
+  private webSessionValid(token: string): boolean {
+    if (!token) return false;
+    this.cleanupWebSessions();
+    const expiresAt = this.webSessions.get(token);
+    if (!expiresAt || expiresAt <= Date.now()) {
+      this.webSessions.delete(token);
+      return false;
+    }
+    return true;
+  }
+
   private authorized(req: IncomingMessage, url: URL): boolean {
     const token = this.options.config.authToken;
     if (!token) {
       return true;
     }
     const header = req.headers.authorization;
-    if (header?.startsWith('Bearer ') && header.slice(7) === token) {
-      return true;
+    const supplied = header?.startsWith('Bearer ')
+      ? header.slice(7)
+      : typeof req.headers['x-x-token'] === 'string'
+        ? req.headers['x-x-token']
+        : url.searchParams.get('token') ?? '';
+    if (this.options.config.adminTotpSecret) {
+      return this.webSessionValid(supplied);
     }
-    if (req.headers['x-x-token'] === token) {
-      return true;
-    }
-    return url.searchParams.get('token') === token;
+    return supplied === token || this.webSessionValid(supplied);
   }
 
   private readJson(req: IncomingMessage): Promise<Record<string, unknown>> {

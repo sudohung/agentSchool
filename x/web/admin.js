@@ -474,6 +474,57 @@ function setBuiltinFields(builtin) {
   $('agentInstanceId').disabled = builtin;
 }
 
+function clearCatalogOptions() {
+  $('agentModelOptions').innerHTML = '';
+  $('agentAgentOptions').innerHTML = '';
+  $('agentCatalogStatus').textContent = '';
+}
+
+function fillCatalogOptions(id, options) {
+  const list = $(id);
+  list.innerHTML = '';
+  for (const option of options || []) {
+    const el = document.createElement('option');
+    el.value = String(option.value || '');
+    el.label = String(option.label || option.value || '');
+    list.appendChild(el);
+  }
+}
+
+async function loadAgentCatalog(options = {}) {
+  const baseUrl = $('agentBaseUrl').value.trim();
+  if (!baseUrl) {
+    if (!options.silent) toast('请先填写 Base URL');
+    return;
+  }
+  const button = $('agentLoadCatalog');
+  const status = $('agentCatalogStatus');
+  if (button) button.disabled = true;
+  if (status) status.textContent = '正在连接 opencode 并加载模型/Agent…';
+  try {
+    const data = await api('/api/admin/agents/catalog', {
+      method: 'POST',
+      body: JSON.stringify({
+        profileId: state.editingAgentId || undefined,
+        baseUrl,
+        token: $('agentToken').value.trim() || undefined,
+        password: $('agentPassword').value.trim() || undefined,
+        version: $('agentVersion').value,
+      }),
+    });
+    fillCatalogOptions('agentModelOptions', data.models);
+    fillCatalogOptions('agentAgentOptions', data.agents);
+    if (status) {
+      status.textContent = `已加载 ${data.models?.length || 0} 个模型、${data.agents?.length || 0} 个 Agent`;
+    }
+  } catch (error) {
+    if (status) status.textContent = `加载失败：${error.message}`;
+    if (!options.silent) toast(error.message);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 function editAgent(profile) {
   state.editingAgentId = profile.id;
   const builtin = !!profile.builtin;
@@ -496,11 +547,12 @@ function editAgent(profile) {
   $('agentInternal').checked = !!profile.internal;
   $('agentReadOnly').checked = !!profile.readOnly;
   $('agentBaseUrl').focus();
+  void loadAgentCatalog({ silent: true });
 }
 
 function resetAgentForm() {
   state.editingAgentId = null;
-  $('agentFormTitle').textContent = '添加 opencode 实例';
+  $('agentFormTitle').textContent = '添加主 opencode 实例';
   $('agentForm').reset();
   setBuiltinFields(false);
   $('agentId').readOnly = false;
@@ -510,6 +562,7 @@ function resetAgentForm() {
   $('agentPassword').value = '';
   $('agentPassword').placeholder = 'OpenCode 2.x 的 Basic Auth 密码';
   $('agentVersion').value = 'auto';
+  clearCatalogOptions();
 }
 
 async function agentTest(id, button) {
@@ -587,6 +640,8 @@ $('agentForm').onsubmit = async (event) => {
 };
 
 $('agentCancelEdit').onclick = resetAgentForm;
+$('agentLoadCatalog').onclick = () => loadAgentCatalog().catch((error) => toast(error.message));
+$('agentBaseUrl').addEventListener('change', () => loadAgentCatalog({ silent: true }));
 $('refreshAgents').onclick = () => loadAgents().catch((error) => toast(error.message));
 $('refreshTopology').onclick = () => loadTopology().catch((error) => toast(error.message));
 $('refreshResources').onclick = () => loadResources().catch((error) => toast(error.message));

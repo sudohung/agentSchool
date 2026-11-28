@@ -156,16 +156,19 @@ describe('router', () => {
     expect(decision.decisionSource).toBe('fallback');
   });
 
-  it('ignores remote entries when the peer is not ready', async () => {
+  it('falls back to local primary when remote entries are not ready', async () => {
     const { router } = setup({ peerReady: false });
     const decision = await router.route({ text: 'x', traceId: 't', tags: ['gpu'] });
-    expect(decision.kind).toBe('user');
+    expect(decision.kind).toBe('local');
+    expect(decision.agentId).toBe('oc-1');
+    expect(decision.decisionSource).toBe('fallback');
   });
 
-  it('asks the user when no descriptor/rules match', async () => {
+  it('falls back to local primary when no descriptor/rules match', async () => {
     const { router } = setup();
     const decision = await router.route({ text: 'x', traceId: 't', tags: ['unmatched'] });
-    expect(decision.kind).toBe('user');
+    expect(decision.kind).toBe('local');
+    expect(decision.agentId).toBe('oc-1');
     expect(decision.candidates.length).toBeGreaterThan(0);
   });
 

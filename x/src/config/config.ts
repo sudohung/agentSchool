@@ -75,6 +75,27 @@ export function isBuiltinDecisionProfile(profileId: string): boolean {
   return profileId === BUILTIN_DECISION_PROFILE_ID;
 }
 
+export const MAX_PRIMARY_OPENCODE_PROFILES = 1;
+
+/**
+ * X intentionally runs a single primary opencode profile plus the built-in
+ * decision profile. Keeping this invariant in the config layer prevents
+ * agents.json/profiles.json and the admin API from silently growing into a
+ * multi-agent pool again.
+ */
+export function assertSinglePrimaryProfile(profiles: AgentProfileConfig[]): void {
+  const primaries = profiles.filter((profile) => !isBuiltinDecisionProfile(profile.id));
+  if (primaries.length > MAX_PRIMARY_OPENCODE_PROFILES) {
+    throw new Error(
+      `only one primary opencode profile is supported (found ${primaries.length}: ${primaries.map((p) => p.id).join(', ')})`,
+    );
+  }
+  const internalPrimaries = primaries.filter((profile) => profile.internal);
+  if (internalPrimaries.length > 0) {
+    throw new Error(`only the built-in decision profile may be internal (${internalPrimaries.map((p) => p.id).join(', ')})`);
+  }
+}
+
 export interface PeerSelectionConfig {
   provider: 'agent-pool' | 'none';
   decisionProfile: string;
@@ -206,7 +227,7 @@ const agentsFileSchema = z.object({
       maxConcurrency: z.number().int().positive().default(1),
       enabled: z.boolean().default(true),
     }),
-  ),
+  ).max(MAX_PRIMARY_OPENCODE_PROFILES),
 });
 
 export const peerPolicySchema = z.object({
@@ -251,7 +272,7 @@ export const profilesFileSchema = z.object({
       internal: z.boolean().optional(),
       enabled: z.boolean().default(true),
     }),
-  ),
+  ).max(MAX_PRIMARY_OPENCODE_PROFILES + 1),
 });
 
 export function deriveProfiles(agents: AgentInstanceConfig[]): AgentProfileConfig[] {
@@ -432,6 +453,7 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
         enabled: profile.enabled ?? true,
       }))
     : derived;
+  assertSinglePrimaryProfile(profiles);
   const routing = resolveRouting(main.routing);
   if (routing.peerSelection.provider === 'agent-pool') {
     routing.peerSelection.decisionProfile = BUILTIN_DECISION_PROFILE_ID;
@@ -442,6 +464,7 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
     } else {
       profiles.push(builtin);
     }
+    assertSinglePrimaryProfile(profiles);
   }
 
   const identityPath = join(configDir, 'keys', 'identity.json');

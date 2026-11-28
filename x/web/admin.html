@@ -154,7 +154,7 @@
   </div>
 
   <div class="panel">
-    <div class="panel-title" id="agentFormTitle">添加 opencode 实例</div>
+    <div class="panel-title" id="agentFormTitle">添加主 opencode 实例</div>
     <form id="agentForm" class="agent-form">
       <label>Profile ID<input id="agentId" required placeholder="oc-java-1"></label>
       <label>实例 ID<input id="agentInstanceId" placeholder="默认同 Profile ID；同一进程复用相同值"></label>
@@ -168,8 +168,8 @@
           <option value="v2">v2</option>
         </select>
       </label>
-      <label>模型<input id="agentModel" placeholder="可选，如 provider/model"></label>
-      <label>Agent<input id="agentName" placeholder="可选 Agent 名称"></label>
+      <label>模型<input id="agentModel" list="agentModelOptions" placeholder="可选，如 provider/model"></label>
+      <label>Agent<input id="agentName" list="agentAgentOptions" placeholder="可选 Agent 名称"></label>
       <label>标签（逗号分隔）<input id="agentTags" placeholder="java, backend"></label>
       <label>最大并发<input id="agentMaxConcurrency" type="number" min="1" value="1"></label>
       <label class="check"><span>启用</span><input id="agentEnabled" type="checkbox" checked></label>
@@ -177,8 +177,12 @@
       <label class="check"><span>只读</span><input id="agentReadOnly" type="checkbox"></label>
       <div class="agent-form-actions">
         <button class="primary" type="submit" id="agentSaveBtn">保存</button>
+        <button class="ghost" type="button" id="agentLoadCatalog">加载模型/Agent</button>
         <button class="ghost" type="button" id="agentCancelEdit">取消编辑</button>
       </div>
+      <div id="agentCatalogStatus" class="muted"></div>
+      <datalist id="agentModelOptions"></datalist>
+      <datalist id="agentAgentOptions"></datalist>
     </form>
   </div>
 </section>
@@ -187,13 +191,13 @@
   <div class="admin-head">
     <div>
       <h2>安全设置</h2>
-      <p class="muted">管理端双因素认证。开启后登录需要 authToken + 手机动态验证码。</p>
+      <p class="muted">管理端与 Web 接入双因素认证。开启后两端登录都需要 authToken + 手机动态验证码。</p>
     </div>
     <button id="refreshSecurity" class="ghost">刷新</button>
   </div>
 
   <div class="panel">
-    <div class="panel-title">管理端双因素认证</div>
+    <div class="panel-title">管理端与 Web 接入双因素认证</div>
     <div id="totpStatus" class="muted">加载中…</div>
     <button id="enableTotp" class="primary" type="button" style="margin-top:12px">开启双因素认证</button>
 

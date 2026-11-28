@@ -41,6 +41,7 @@ function makePool(clients: Map<string, FakeClient>) {
     logger: silentLogger,
     clientFactory: (config) => clients.get(config.id)!,
     healthIntervalMs: 60000,
+    enforceSinglePrimary: false,
   });
 }
 
@@ -90,6 +91,7 @@ describe('agent pool', () => {
       logger: silentLogger,
       clientFactory: (config) => clients.get(config.id)!,
       healthIntervalMs: 60000,
+      enforceSinglePrimary: false,
     });
     const a1 = await pool.acquire({ profileId: 'oc-1' });
     const waitingA = pool.acquire({ profileId: 'oc-1', timeoutMs: 1000 });
@@ -110,6 +112,7 @@ describe('agent pool', () => {
       logger: silentLogger,
       clientFactory: (config) => clients.get(config.id)!,
       healthIntervalMs: 60000,
+      enforceSinglePrimary: false,
     });
     const lease = await pool.acquire({ profileId: 'oc-1' });
     const controller = new AbortController();
@@ -131,6 +134,7 @@ describe('agent pool', () => {
       logger: silentLogger,
       clientFactory: (config) => clients.get(config.id)!,
       healthIntervalMs: 60000,
+      enforceSinglePrimary: false,
     });
     const lease = await pool.acquire({ profileId: 'oc-1' });
     const controller = new AbortController();
@@ -167,6 +171,20 @@ describe('agent pool', () => {
   });
 });
 
+describe('single primary profile invariant', () => {
+  it('rejects multiple primary opencode instances by default', () => {
+    expect(() =>
+      new AgentPool({
+        instances,
+        globalConcurrency: 4,
+        logger: silentLogger,
+        clientFactory: (config) => new FakeClient(),
+        healthIntervalMs: 60000,
+      }),
+    ).toThrow(/only one primary opencode profile/);
+  });
+});
+
 describe('agent profiles', () => {
   it('represents multiple profiles on one instance', async () => {
     const shared = new FakeClient();
@@ -180,6 +198,7 @@ describe('agent profiles', () => {
       logger: silentLogger,
       clientFactory: () => shared,
       healthIntervalMs: 60000,
+      enforceSinglePrimary: false,
     });
     expect(pool.profileIds.sort()).toEqual(['p-fast', 'p-smart']);
     expect(pool.choose({ tags: ['smart'] })?.config.id).toBe('p-smart');
@@ -236,45 +255,44 @@ describe('dynamic profile management', () => {
       healthIntervalMs: 60000,
     });
 
+    expect(() =>
+      pool.upsertProfile({
+        id: 'oc-2',
+        instanceId: 'i-2',
+        baseUrl: 'http://b',
+        tags: ['gpu'],
+        model: 'gpu-model',
+        maxConcurrency: 2,
+        enabled: true,
+      }),
+    ).toThrow(/only one primary opencode profile/);
+    expect(pool.listProfiles().map((profile) => profile.id)).toEqual(['oc-1']);
+
     pool.upsertProfile({
-      id: 'oc-2',
-      instanceId: 'i-2',
-      baseUrl: 'http://b',
-      tags: ['gpu'],
-      model: 'gpu-model',
+      id: 'oc-1',
+      instanceId: 'i-1',
+      baseUrl: 'http://a',
+      tags: ['java', 'ml'],
+      model: 'main-model',
       maxConcurrency: 2,
       enabled: true,
     });
-    expect(pool.listProfiles().map((profile) => profile.id).sort()).toEqual(['oc-1', 'oc-2']);
-    const lease = await pool.acquire({ profileId: 'oc-2' });
-    expect(lease.client).toBe(clients.get('i-2'));
-    lease.release();
+    expect(pool.choose({ tags: ['ml'] })?.config.id).toBe('oc-1');
 
     pool.upsertProfile({
-      id: 'oc-2',
-      instanceId: 'i-2',
-      baseUrl: 'http://b',
-      tags: ['gpu', 'ml'],
-      model: 'gpu-model',
-      maxConcurrency: 2,
-      enabled: true,
-    });
-    expect(pool.choose({ tags: ['ml'] })?.config.id).toBe('oc-2');
-
-    pool.upsertProfile({
-      id: 'oc-2',
-      instanceId: 'i-2',
-      baseUrl: 'http://b',
-      tags: ['gpu', 'ml'],
-      model: 'gpu-model',
+      id: 'oc-1',
+      instanceId: 'i-1',
+      baseUrl: 'http://a',
+      tags: ['java', 'ml'],
+      model: 'main-model',
       maxConcurrency: 2,
       enabled: false,
     });
-    expect(pool.listProfiles().find((profile) => profile.id === 'oc-2')?.enabled).toBe(false);
+    expect(pool.listProfiles().find((profile) => profile.id === 'oc-1')?.enabled).toBe(false);
     expect(pool.choose({ tags: ['ml'] })).toBeUndefined();
 
-    pool.removeProfile('oc-2');
-    expect(pool.listProfiles().map((profile) => profile.id)).toEqual(['oc-1']);
+    pool.removeProfile('oc-1');
+    expect(pool.listProfiles()).toEqual([]);
   });
 
   it('refuses to remove a profile while it is busy', async () => {
@@ -303,6 +321,7 @@ describe('profile update safety', () => {
       logger: silentLogger,
       clientFactory: () => new FakeClient(),
       healthIntervalMs: 60000,
+      enforceSinglePrimary: false,
     });
     expect(() =>
       pool.upsertProfile({
