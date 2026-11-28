@@ -171,6 +171,7 @@ export interface PromptPayload {
   text: string;
   promptId?: string;
   turnId?: string;
+  mode?: 'append';
   origin?: string;
   depth?: number;
 }
@@ -209,12 +210,33 @@ export interface ToolPayload {
   output?: unknown;
 }
 
+export interface QuestionFieldOption {
+  label: string;
+  value: string;
+}
+
+export interface QuestionField {
+  key: string;
+  type: 'text' | 'textarea' | 'select' | 'multiselect' | 'number' | 'boolean' | string;
+  title: string;
+  description?: string;
+  required?: boolean;
+  options?: QuestionFieldOption[];
+}
+
+export interface FormSchema {
+  formId: string;
+  fields: QuestionField[];
+}
+
 export interface QuestionPayload {
   sessionId: string;
   turnId?: string;
   seq?: number;
   questionId: string;
   text: string;
+  fields?: QuestionField[];
+  schema?: FormSchema;
   options?: string[];
 }
 
@@ -230,7 +252,8 @@ export interface PermissionPayload {
 export interface AnswerPayload {
   sessionId: string;
   questionId: string;
-  text: string;
+  text?: string;
+  answers?: Record<string, unknown>;
   interactionId?: string;
 }
 
@@ -266,6 +289,7 @@ export interface DonePayload {
   turnId?: string;
   seq?: number;
   text: string;
+  sourceMessageId?: string;
   reason?: 'completed' | 'cancelled' | 'timeout';
   usage?: { input?: number; output?: number };
 }

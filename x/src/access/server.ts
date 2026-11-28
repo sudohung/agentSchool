@@ -665,6 +665,11 @@ export class AccessServer {
         if (method === 'GET' && action === 'messages') {
           return this.json(res, 200, { messages: this.options.sessions.getMessages(sessionId) });
         }
+        if (method === 'GET' && action === 'events') {
+          return this.json(res, 200, {
+            events: this.options.sessions.getTurnEvents(sessionId, url.searchParams.get('turnId') ?? undefined),
+          });
+        }
         if (method === 'POST' && action === 'messages') {
           const body = await this.readJson(req);
           const result = await this.webSessionAdapter.execute({
@@ -675,6 +680,7 @@ export class AccessServer {
             tags: Array.isArray(body.tags) ? (body.tags as string[]) : undefined,
             turnId: typeof body.turnId === 'string' ? body.turnId : undefined,
             promptId: typeof body.promptId === 'string' ? body.promptId : undefined,
+            mode: body.mode === 'append' ? 'append' : 'queue',
           });
           return this.json(res, 202, { decision: result.data });
         }
@@ -708,6 +714,9 @@ export class AccessServer {
             sessionId,
             questionId: String(body.questionId ?? ''),
             text: String(body.text ?? ''),
+            answers: body.answers && typeof body.answers === 'object'
+              ? (body.answers as Record<string, unknown>)
+              : undefined,
           });
           return this.json(res, 202, { ok: true });
         }

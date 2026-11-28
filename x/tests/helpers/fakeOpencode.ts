@@ -6,6 +6,7 @@ export interface FakeOpencodeOptions {
   reasoning?: string[];
   emitPermission?: boolean;
   emitQuestion?: boolean;
+  questionFields?: Record<string, unknown>[];
   delayMs?: number;
   autoIdle?: boolean;
   echo?: boolean;
@@ -121,7 +122,10 @@ export async function startFakeOpencode(options: FakeOpencodeOptions = {}): Prom
       send({ type: 'permission.asked', properties: { id: 'perm-1', sessionID: sessionId, title: 'run tests' } });
     }
     if (options.emitQuestion) {
-      send({ type: 'question.asked', properties: { id: 'q-1', sessionID: sessionId, text: 'which env?' } });
+      send({
+        type: 'question.asked',
+        properties: { id: 'q-1', sessionID: sessionId, text: 'which env?', fields: options.questionFields },
+      });
     }
     if (options.autoIdle !== false) {
       send({ type: 'session.idle', properties: { sessionID: sessionId } });

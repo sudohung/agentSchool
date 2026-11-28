@@ -7,13 +7,13 @@ import type { SessionManager } from '../session/sessionManager';
  */
 export type SessionCommand =
   | { type: 'session.create'; title?: string; tags?: string[]; channel?: 'web' | 'feishu' | 'peer' | 'api'; externalRef?: string; profileId?: string }
-  | { type: 'session.send'; sessionId?: string; text: string; target?: string; tags?: string[]; createTitle?: string; turnId?: string; promptId?: string }
+  | { type: 'session.send'; sessionId?: string; text: string; target?: string; tags?: string[]; createTitle?: string; turnId?: string; promptId?: string; mode?: 'queue' | 'append' }
   | { type: 'session.reply'; sessionId: string; text: string }
   | { type: 'session.abort'; sessionId: string }
   | { type: 'session.cancel'; sessionId: string }
   | { type: 'session.delete'; sessionId: string }
   | { type: 'interaction.approve'; sessionId: string; permissionId: string; response: 'once' | 'always' | 'reject' }
-  | { type: 'interaction.answer'; sessionId: string; questionId: string; text: string }
+  | { type: 'interaction.answer'; sessionId: string; questionId: string; text: string; answers?: Record<string, unknown> }
   | { type: 'interaction.respond'; sessionId: string; interactionId: string; input: Record<string, unknown> }
   | { type: 'ping' };
 
@@ -42,6 +42,7 @@ export function commandFromWebMessage(message: Record<string, unknown>): Session
         target: typeof message.target === 'string' ? message.target : undefined,
         tags: Array.isArray(message.tags) ? (message.tags as string[]) : undefined,
         createTitle: text.slice(0, 40),
+        mode: message.mode === 'append' ? 'append' : 'queue',
       };
     }
     case 'manual_reply': {
@@ -80,6 +81,9 @@ export function commandFromWebMessage(message: Record<string, unknown>): Session
         sessionId,
         questionId: String(message.questionId ?? ''),
         text: String(message.text ?? ''),
+        answers: message.answers && typeof message.answers === 'object'
+          ? (message.answers as Record<string, unknown>)
+          : undefined,
       };
     }
     case 'interaction.respond': {
@@ -133,6 +137,7 @@ export class WebSessionAdapter {
           tags: command.tags,
           turnId: command.turnId,
           promptId: command.promptId,
+          mode: command.mode,
         });
         return { replies, data: decision };
       }
@@ -154,7 +159,7 @@ export class WebSessionAdapter {
         await this.sessions.approve(command.sessionId, command.permissionId, command.response);
         return { replies: [] };
       case 'interaction.answer':
-        await this.sessions.answerQuestion(command.sessionId, command.questionId, command.text);
+        await this.sessions.answerQuestion(command.sessionId, command.questionId, command.text, command.answers);
         return { replies: [] };
       case 'interaction.respond': {
         const kind = command.input.kind === 'question' ? 'question' : 'permission';

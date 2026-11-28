@@ -308,6 +308,39 @@ describe('federation', () => {
     expect(nodeA.sessions.getSession(session.id)?.remoteSessionId).not.toBe(firstRemote);
   }, 30000);
 
+  it('appends a follow-up to the active remote turn', async () => {
+    const fakeA = await startFakeOpencode({ chunks: ['a'] });
+    const fakeB = await startFakeOpencode({ chunks: ['b'], autoIdle: false });
+    cleanups.push(() => fakeA.close(), () => fakeB.close());
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+    const nodeB = await createTestNode({
+      nodeId: 'x-append-b',
+      identity: identityB,
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['remote-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-append-a', url: 'ws://127.0.0.1:1/peer', publicKey: identityA.publicKey, direction: 'inbound', enabled: true }],
+    });
+    cleanups.push(() => nodeB.close());
+    const nodeA = await createTestNode({
+      nodeId: 'x-append-a',
+      identity: identityA,
+      agents: [],
+      peers: [{ id: 'x-append-b', url: `ws://127.0.0.1:${nodeB.port}/peer`, publicKey: identityB.publicKey, direction: 'outbound', enabled: true }],
+    });
+    cleanups.push(() => nodeA.close());
+    await waitFor(() => nodeA.registry.snapshot().some((entry) => entry.tags.includes('remote-only')), 8000, 'remote capability');
+    await waitFor(() => fakeB.eventClientCount() > 0, 5000, 'B event stream');
+    const session = nodeA.sessions.createSession({ title: 'remote append', tags: ['remote-only'] });
+    await nodeA.sessions.sendMessage(session.id, 'first');
+    await fakeB.waitForPrompts(1);
+    const turnsBefore = nodeA.store.turns.listBySession(session.id).length;
+    const decision = await nodeA.sessions.sendMessage(session.id, 'follow up', { mode: 'append' });
+    expect(decision.reason).toBe('append to current turn');
+    await fakeB.waitForPrompts(2, 5000);
+    expect(fakeB.prompts[1].sessionId).toBe(fakeB.prompts[0].sessionId);
+    expect(nodeA.store.turns.listBySession(session.id)).toHaveLength(turnsBefore);
+  }, 20000);
+
   it('times out an unresponsive remote turn and unlocks the queue', async () => {
     const fakeA = await startFakeOpencode({ chunks: ['a'] });
     const fakeB = await startFakeOpencode({ chunks: ['b'], autoIdle: false });

@@ -20,7 +20,7 @@ afterEach(async () => {
   }
 });
 
-async function startV2(): Promise<V2Fake> {
+async function startV2(formFields: Record<string, unknown>[] = [{ key: 'choice', type: 'select', options: [{ label: 'Yes', value: 'yes' }] }]): Promise<V2Fake> {
   const sse = new Set<ServerResponse>();
   const prompts: V2Fake['prompts'] = [];
   const sessions: unknown[] = [];
@@ -86,7 +86,7 @@ async function startV2(): Promise<V2Fake> {
     if (method === 'GET' && formMatch) {
       return json(res, 200, {
         data: {
-          fields: [{ key: 'choice', type: 'select', options: [{ label: 'Yes', value: 'yes' }] }],
+          fields: formFields,
         },
       });
     }
@@ -117,6 +117,30 @@ async function startV2(): Promise<V2Fake> {
 }
 
 describe('opencode v2 client', () => {
+  it('submits every field in a multi-field form reply', async () => {
+    const fake = await startV2([
+      { key: 'env', type: 'select', required: true, options: [{ label: 'Production', value: 'prod' }, { label: 'Staging', value: 'stage' }] },
+      { key: 'services', type: 'multiselect', options: [{ label: 'API', value: 'api' }, { label: 'Worker', value: 'worker' }] },
+      { key: 'notes', type: 'text', required: true },
+    ]);
+    cleanups.push(() => fake.close());
+    const client = new OpencodeClient({ baseUrl: fake.url, password: 'secret' });
+    await client.answerQuestion('v2-session-1', 'form-1', {
+      answers: {
+        env: 'Production',
+        services: ['API', 'Worker'],
+        notes: 'please continue',
+      },
+    });
+    expect(fake.formReplies[0]).toEqual({
+      answer: {
+        env: 'prod',
+        services: ['api', 'worker'],
+        notes: 'please continue',
+      },
+    });
+  });
+
   it('auto-detects v2, uses Basic auth, maps events and supports form/permission replies', async () => {
     const fake = await startV2();
     cleanups.push(() => fake.close());

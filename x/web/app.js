@@ -274,6 +274,8 @@ function applySessionMode() {
   $('newSession').classList.toggle('hidden', state.sessionScope === 'remote');
   $('abortBtn').disabled = frozen;
   $('cancelBtn').disabled = frozen;
+  const canAppend = !remote && !frozen && state.currentSession?.status === 'running';
+  $('appendBtn').disabled = !canAppend;
   $('input').disabled = frozen;
   const sendButton = document.querySelector('#composer button[type="submit"]');
   if (sendButton) sendButton.disabled = frozen;
@@ -556,9 +558,19 @@ function buildInteractionCard(item) {
     const fieldBox = document.createElement('div');
     fieldBox.className = 'i-fields';
     const controls = [];
+    const progress = document.createElement('div');
+    progress.className = 'i-progress';
+    const updateProgress = () => {
+      const filled = controls.filter(({ control }) => {
+        if (control.type === 'checkbox') return true;
+        if (control.multiple) return control.selectedOptions.length > 0;
+        return String(control.value || '').trim() !== '';
+      }).length;
+      progress.textContent = `已填写 ${filled}/${controls.length}`;
+    };
     for (const field of fields) {
       const label = document.createElement('label');
-      label.textContent = field.title || field.label || field.key || '回答';
+      label.textContent = `${field.title || field.label || field.key || '回答'}${field.required ? ' *' : ''}`;
       let control;
       if (field.type === 'select' || field.type === 'multiselect') {
         control = document.createElement('select');
@@ -570,6 +582,12 @@ function buildInteractionCard(item) {
           el.textContent = opt.label;
           control.appendChild(el);
         }
+      } else if (field.type === 'boolean') {
+        control = document.createElement('input');
+        control.type = 'checkbox';
+      } else if (field.type === 'number') {
+        control = document.createElement('input');
+        control.type = 'number';
       } else if (field.type === 'textarea') {
         control = document.createElement('textarea');
         control.rows = 2;
@@ -579,10 +597,15 @@ function buildInteractionCard(item) {
       }
       control.dataset.key = field.key || 'answer';
       control.dataset.type = field.type || 'text';
+      control.dataset.required = field.required ? '1' : '0';
+      control.addEventListener('input', updateProgress);
+      control.addEventListener('change', updateProgress);
       label.appendChild(control);
       fieldBox.appendChild(label);
-      controls.push(control);
+      controls.push({ control, field });
     }
+    fieldBox.appendChild(progress);
+    updateProgress();
     card.appendChild(fieldBox);
     const submit = document.createElement('button');
     submit.className = 'primary';
@@ -591,14 +614,26 @@ function buildInteractionCard(item) {
     submit.onclick = () => {
       const answers = {};
       let first = '';
-      for (const control of controls) {
+      for (const { control, field } of controls) {
         let value;
-        if (control.multiple) value = [...control.selectedOptions].map((option) => option.value);
-        else value = control.value.trim();
+        if (control.type === 'checkbox') {
+          value = control.checked;
+        } else if (control.multiple) {
+          value = [...control.selectedOptions].map((option) => option.value);
+        } else if (field.type === 'number') {
+          value = control.value === '' ? '' : Number(control.value);
+          if (value !== '' && !Number.isFinite(value)) return toast('请输入有效数字');
+        } else {
+          value = control.value.trim();
+        }
+        const empty = value === '' || value === null || value === undefined || (Array.isArray(value) && value.length === 0);
+        if (field.required && empty) return toast(`请填写：${field.title || field.key}`);
         answers[control.dataset.key] = value;
-        if (!first) first = Array.isArray(value) ? value[0] || '' : value;
+        if (!first && !empty) first = Array.isArray(value) ? value[0] || '' : String(value);
       }
-      if (!first) return toast('请填写回答');
+      if (!first && !controls.some(({ field }) => field.type === 'boolean' || field.required)) {
+        return toast('请填写回答');
+      }
       respondInteraction(item, { kind: 'question', text: first, answers });
     };
     actions.appendChild(submit);
@@ -699,7 +734,7 @@ function handleMessage(message) {
       const status = message.data?.status;
       if (state.currentSession && status) {
         state.currentSession.status = status;
-        if (status === 'frozen') applySessionMode();
+        applySessionMode();
       }
       setChatSub(status);
       if (status === 'done' || status === 'error' || status === 'frozen') refreshSessions();
@@ -863,8 +898,7 @@ $('cancelBtn').onclick = () => {
   send({ type: 'cancel', sessionId: state.currentSessionId });
 };
 
-$('composer').onsubmit = async (event) => {
-  event.preventDefault();
+async function submitMessage(mode = 'queue') {
   if (state.currentSession?.status === 'frozen') return toast('远端会话已删除，仅可删除本地副本');
   const input = $('input');
   const text = input.value.trim();
@@ -877,6 +911,7 @@ $('composer').onsubmit = async (event) => {
     return;
   }
   if (!sessionId) {
+    if (mode === 'append') return toast('当前没有执行中的轮次');
     try {
       const data = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ title: text.slice(0, 40) }) });
       sessionId = data.session.id;
@@ -886,25 +921,43 @@ $('composer').onsubmit = async (event) => {
       return;
     }
   }
+  if (mode === 'append' && state.currentSession?.status !== 'running') {
+    return toast('当前没有执行中的轮次');
+  }
   appendMessage('user', text);
   state.assistantEl = null;
   state.assistantText = '';
   $('routeCard').classList.add('hidden');
   const target = $('target').value.trim();
   state.targetBySession.set(sessionId, target);
-  send({ type: 'message', sessionId, text, target: target || undefined });
+  send({ type: 'message', sessionId, text, target: target || undefined, mode });
   input.value = '';
+}
+
+$('composer').onsubmit = async (event) => {
+  event.preventDefault();
+  await submitMessage('queue');
 };
 
-$('target').addEventListener('change', () => {
-  if (state.currentSessionId) state.targetBySession.set(state.currentSessionId, $('target').value.trim());
-});
+$('appendBtn').onclick = () => {
+  if ($('appendBtn').disabled) return;
+  void submitMessage('append');
+};
 
 $('input').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    if (!$('appendBtn').disabled) void submitMessage('append');
+    return;
+  }
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     $('composer').requestSubmit();
   }
+});
+
+$('target').addEventListener('change', () => {
+  if (state.currentSessionId) state.targetBySession.set(state.currentSessionId, $('target').value.trim());
 });
 
 async function boot() {

@@ -246,3 +246,62 @@
 - [x] FIX-023 peer 断开不覆盖历史终态会话
 - [x] FIX-024 v1 peer 不做 prompt 重试
 - [x] FIX-025 createXNode 真实路径启用 policy
+
+## Round 4（TurnAnchor / 多问题表单实现复查）
+
+### FIX-026: snapshot 完整文本被较短 SSE 最终段落覆盖
+
+**File**: `src/session/turnRuntime.ts` `applySnapshot/result`
+
+**Problem**: 当 SSE 已产生部分 text part、随后 snapshot 返回完整 stop message 时，`result()` 优先使用 `textForMessage(finalMessageId)`，可能把 1716 字最终正文截成 266 字；`applySnapshot` 也会把 `finalText` 覆盖成较短本地文本。
+
+**Fix**: 增加 `snapshotText`，`applySnapshot` 不缩短已有文本，`result()` 在 snapshot 文本更长时优先 snapshot。已完成。
+
+### FIX-027: inbound session 完成后丢失迟到结果恢复
+
+**File**: `src/session/sessionManager.ts` `handleOpencodeEvent`
+
+**Problem**: inbound execution 完成后 `completeInboundTurn` 将 `execution.turn` 置空但保留 execution；迟到 idle 进入 `handleOpencodeEvent` 后看到 `!turn` 直接返回，`recentTerminals` 恢复路径不生效。
+
+**Fix**: `turn` 为空时同样检查 `recentTerminals` 并触发 `recoverLateTerminal`。已完成。
+
+### FIX-028: 远端 cancel/timeout 后 streaming 草稿残留
+
+**File**: `src/session/sessionManager.ts` `finishTurn/abortInboundTurn`
+
+**Problem**: 取消或中断远端/inbound turn 时只改 session/turn 状态，assistant draft 可能永远保持 `streaming`，刷新页面后仍显示为生成中。
+
+**Fix**: `finishTurn` 对非 done 终态统一调用 `failAssistantDraft`；`abortInboundTurn` 显式标记 cancelled。已完成。
+
+### FIX-029: append 在终态 turn 后仍可发送，且 inbound 无 turn 时无法流式处理
+
+**File**: `src/session/sessionManager.ts` `appendToCurrentTurn/handleInboundPrompt`
+
+**Problem**: `remoteOutbound` 在 done 后仍保留，`append` 只检查 waiting，导致 done 后仍发送 append；inbound 收到 append 时若 `execution.turn` 已清空，prompt 不会关联 TurnRuntime，SSE 内容被丢弃。
+
+**Fix**: append 要求 session 处于 running；inbound append 在没有 active turn 时创建新的 TurnRuntime 并重新建立 anchor。已完成。
+
+### FIX-030: 进程重启后 streaming 消息永久残留
+
+**File**: `src/store/dao.ts`, `src/session/sessionManager.ts` `start`
+
+**Problem**: 启动时只把 running session 标为 interrupted，不处理 `messages.status='streaming'`，刷新页面会一直看到生成中。
+
+**Fix**: 新增 `MessageStore.markStreamingAsInterrupted()`，`SessionManager.start()` 调用并记录数量。已完成。
+
+### FIX-031: late recovery 过早标记 recovered
+
+**File**: `src/session/sessionManager.ts` `recoverLateTerminal`
+
+**Problem**: 收到迟到 `message.part.updated` 即标记 `recovered=true`，若 snapshot 仍 running，后续真正 idle 不再恢复；并发调用也可能重复写消息。
+
+**Fix**: 只对 terminal 类事件触发恢复；增加 `recovering` 防并发，只有确认 snapshot idle 且文本更长后才标记 recovered。已完成。
+
+### Round 4 清单
+
+- [x] FIX-026 snapshot 完整文本不被截断
+- [x] FIX-027 inbound 迟到结果恢复
+- [x] FIX-028 cancel 清理 streaming 草稿
+- [x] FIX-029 append 终态/无 turn 处理
+- [x] FIX-030 启动清理 streaming 消息
+- [x] FIX-031 late recovery 并发与过早标记

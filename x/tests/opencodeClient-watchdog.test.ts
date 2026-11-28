@@ -100,6 +100,122 @@ describe('opencode client stream resilience', () => {
     expect(snapshot).toEqual({ state: 'running' });
   });
 
+  it('does not treat the previous turn idle event as the current turn completion', async () => {
+    const now = Date.now();
+    const { url, server } = await startServer((req, res) => {
+      if (req.url?.startsWith('/api/session/s/message')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          data: [
+            { type: 'idle', time: { created: now - 1000 }, outcome: 'succeeded' },
+            { type: 'user', time: { created: now - 400 }, content: [{ type: 'text', text: 'next' }] },
+            { type: 'assistant', time: { created: now - 300, completed: now - 200 }, content: [{ type: 'text', text: 'tool step' }] },
+          ],
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(() => close(server));
+    const client = new OpencodeClient({ baseUrl: url, version: 'v2' });
+    const snapshot = await client.getSessionSnapshot('s', now - 500);
+    expect(snapshot).toEqual({ state: 'running' });
+  });
+
+  it('uses the latest user message anchor instead of a time window', async () => {
+    const now = Date.now();
+    const { url, server } = await startServer((req, res) => {
+      if (req.url?.startsWith('/api/session/s/message')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          data: [
+            { id: 'old-idle', type: 'idle', time: { created: now - 1000 }, outcome: 'succeeded' },
+            { id: 'old-user', type: 'user', time: { created: now - 900 }, content: [{ type: 'text', text: 'old' }] },
+            { id: 'old-assistant', type: 'assistant', finish: 'stop', time: { created: now - 800 }, content: [{ type: 'text', text: 'old answer' }] },
+            { id: 'new-user', type: 'user', time: { created: now - 500 }, content: [{ type: 'text', text: 'new' }] },
+            { id: 'new-idle', type: 'idle', time: { created: now - 300 }, outcome: 'succeeded' },
+            { id: 'new-assistant', type: 'assistant', finish: 'stop', time: { created: now - 200 }, content: [{ type: 'text', text: 'new answer' }] },
+          ],
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(() => close(server));
+    const client = new OpencodeClient({ baseUrl: url, version: 'v2' });
+    const snapshot = await client.getSessionSnapshot('s', now - 2000, {
+      baselineMessageIds: ['old-idle', 'old-user', 'old-assistant'],
+      userMessageId: 'new-user',
+    });
+    expect(snapshot).toMatchObject({
+      state: 'idle',
+      text: 'new answer',
+      reason: 'idle-stop',
+      finalMessageId: 'new-assistant',
+    });
+    expect(snapshot.messageIds).toContain('new-assistant');
+  });
+
+  it('does not complete on an idle that arrives after the new user message but before a stop message', async () => {
+    const now = Date.now();
+    const { url, server } = await startServer((req, res) => {
+      if (req.url?.startsWith('/api/session/s/message')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          data: [
+            { id: 'user-1', type: 'user', time: { created: now - 600 }, content: [{ type: 'text', text: 'new' }] },
+            { id: 'idle-old', type: 'idle', time: { created: now - 500 }, outcome: 'succeeded' },
+            { id: 'step-1', type: 'assistant', finish: 'tool-calls', time: { created: now - 400 }, content: [{ type: 'text', text: 'tool step' }] },
+          ],
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(() => close(server));
+    const client = new OpencodeClient({ baseUrl: url, version: 'v2' });
+    const snapshot = await client.getSessionSnapshot('s', now - 2000, {
+      baselineMessageIds: [],
+      userMessageId: 'user-1',
+    });
+    expect(snapshot).toMatchObject({ state: 'running', reason: 'tool-step' });
+  });
+
+  it('selects only the final stop assistant text for the turn', async () => {
+    const now = Date.now();
+    const { url, server } = await startServer((req, res) => {
+      if (req.url?.startsWith('/api/session/s/message')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          data: [
+            { id: 'user-1', type: 'user', time: { created: now - 1000 }, content: [{ type: 'text', text: 'go' }] },
+            { id: 'step-1', type: 'assistant', finish: 'tool-calls', time: { created: now - 800 }, content: [{ type: 'text', text: 'intermediate ' }] },
+            { id: 'final-1', type: 'assistant', finish: 'stop', time: { created: now - 600 }, content: [{ type: 'text', text: 'final ' }, { type: 'reasoning', text: 'thinking' }, { type: 'text', text: 'answer' }] },
+            { id: 'idle-1', type: 'idle', time: { created: now - 500 }, outcome: 'succeeded' },
+          ],
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(() => close(server));
+    const client = new OpencodeClient({ baseUrl: url, version: 'v2' });
+    const snapshot = await client.getSessionSnapshot('s', now - 2000, {
+      baselineMessageIds: [],
+      userMessageId: 'user-1',
+    });
+    expect(snapshot).toMatchObject({
+      state: 'idle',
+      text: 'final answer',
+      reasoning: 'thinking',
+      finalMessageId: 'final-1',
+    });
+  });
+
   it('reports a current-turn error', async () => {
     const now = Date.now();
     const { url, server } = await startServer((req, res) => {

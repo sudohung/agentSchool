@@ -4,34 +4,130 @@ export type TerminalSource = 'sse' | 'snapshot' | 'user';
 export interface TurnScope {
   readonly turnId: string;
   nextSeq(): number;
+  result(): TurnResult;
+}
+
+/**
+ * Identity of one logical turn. `startedAt` is diagnostics only; message ids
+ * are the source of truth for deciding which events belong to this turn.
+ */
+export interface TurnAnchor {
+  turnId: string;
+  promptId: string;
+  sessionId?: string;
+  startedAt: number;
+  baselineMessageIds: string[];
+  userMessageId?: string;
+  userMessageOrder?: number;
+  providerTurnId?: string;
+}
+
+export interface TurnSnapshotAnchor {
+  baselineMessageIds: string[];
+  userMessageId?: string;
+  userMessageOrder?: number;
+}
+
+export interface TurnPart {
+  messageId: string;
+  partId: string;
+  kind: 'text' | 'reasoning' | 'tool';
+  text?: string;
+  tool?: {
+    name: string;
+    state: 'running' | 'done' | 'error';
+    input?: unknown;
+    output?: unknown;
+  };
+}
+
+export interface ToolSummary {
+  toolId: string;
+  name: string;
+  state: 'running' | 'done' | 'error';
+  input?: unknown;
+  output?: unknown;
+}
+
+export interface TurnResult {
+  turnId: string;
+  text: string;
+  reasoning?: string;
+  toolSummary: ToolSummary[];
+  sourceMessageId?: string;
 }
 
 export interface TurnSnapshotObservation {
   state: 'running' | 'idle' | 'error' | 'missing' | 'unknown';
   text?: string;
+  reasoning?: string;
   error?: string;
   reason?: string;
+  finalMessageId?: string;
+  messageIds?: string[];
+  anchor?: TurnSnapshotAnchor;
 }
+
+export type TurnEvent =
+  | {
+      type: 'part';
+      turnId: string;
+      messageId: string;
+      partId: string;
+      kind: 'text' | 'reasoning' | 'tool';
+      payload: unknown;
+    }
+  | { type: 'permission'; turnId: string; permissionId: string; title: string; kind?: string }
+  | { type: 'question'; turnId: string; formId: string; fields: unknown[] }
+  | { type: 'idle'; turnId: string; messageId?: string }
+  | { type: 'error'; turnId: string; error: string; code?: string }
+  | { type: 'interrupted'; turnId: string; reason: string };
 
 export class TurnRuntime implements TurnScope {
   readonly turnId: string;
   readonly executionId: string;
   readonly promptId: string;
   readonly startedAt: number;
+  readonly anchor: TurnAnchor;
   lastSseAt: number;
   state: TurnState = 'running';
   terminalAt?: number;
   terminalSource?: TerminalSource;
   seq = 0;
   readonly partTexts = new Map<string, string>();
+  readonly messageParts = new Map<string, Map<string, TurnPart>>();
+  readonly messageFinishes = new Map<string, string>();
+  finalMessageId?: string;
   finalText = '';
+  snapshotText?: string;
+  reasoningText = '';
+  toolSummary: ToolSummary[] = [];
+  messageError?: string;
 
-  constructor(input: { turnId: string; executionId: string; promptId: string; startedAt?: number }) {
+  constructor(input: {
+    turnId: string;
+    executionId: string;
+    promptId: string;
+    sessionId?: string;
+    startedAt?: number;
+    baselineMessageIds?: string[];
+    userMessageId?: string;
+    userMessageOrder?: number;
+  }) {
     this.turnId = input.turnId;
     this.executionId = input.executionId;
     this.promptId = input.promptId;
     this.startedAt = input.startedAt ?? Date.now();
     this.lastSseAt = this.startedAt;
+    this.anchor = {
+      turnId: input.turnId,
+      promptId: input.promptId,
+      sessionId: input.sessionId,
+      startedAt: this.startedAt,
+      baselineMessageIds: [...(input.baselineMessageIds ?? [])],
+      userMessageId: input.userMessageId,
+      userMessageOrder: input.userMessageOrder,
+    };
   }
 
   nextSeq(): number {
@@ -41,6 +137,131 @@ export class TurnRuntime implements TurnScope {
 
   touch(now = Date.now()): void {
     this.lastSseAt = now;
+  }
+
+  setBaselineMessageIds(messageIds: string[]): void {
+    this.anchor.baselineMessageIds = [...messageIds];
+  }
+
+  setUserMessage(messageId: string | undefined, order?: number): void {
+    if (!messageId) return;
+    this.anchor.userMessageId = messageId;
+    if (order !== undefined) this.anchor.userMessageOrder = order;
+  }
+
+  setProviderTurnId(turnId: string | undefined): void {
+    if (turnId) this.anchor.providerTurnId = turnId;
+  }
+
+  snapshotAnchor(): TurnSnapshotAnchor {
+    return {
+      baselineMessageIds: [...this.anchor.baselineMessageIds],
+      userMessageId: this.anchor.userMessageId,
+      userMessageOrder: this.anchor.userMessageOrder,
+    };
+  }
+
+  isBaselineMessage(messageId: string | undefined): boolean {
+    return Boolean(messageId && this.anchor.baselineMessageIds.includes(messageId));
+  }
+
+  isCurrentMessage(messageId: string | undefined): boolean {
+    if (!messageId) return true;
+    return !this.isBaselineMessage(messageId);
+  }
+
+  hasOutput(): boolean {
+    return this.finalText.length > 0 || this.reasoningText.length > 0 || this.messageParts.size > 0;
+  }
+
+  /**
+   * Apply one streamed part. OpenCode v2 delta events carry only the delta,
+   * while v1/part snapshots carry the full text. Both forms converge here.
+   */
+  observePart(input: {
+    messageId: string;
+    partId: string;
+    kind: 'text' | 'reasoning' | 'tool';
+    text?: string;
+    tool?: ToolSummary;
+  }): string {
+    if (!this.isCurrentMessage(input.messageId)) return '';
+    if (input.kind === 'tool') {
+      if (input.tool) {
+        const index = this.toolSummary.findIndex((item) => item.toolId === input.tool!.toolId);
+        if (index >= 0) this.toolSummary[index] = input.tool;
+        else this.toolSummary.push(input.tool);
+      }
+      return '';
+    }
+    const full = input.text ?? '';
+    let parts = this.messageParts.get(input.messageId);
+    if (!parts) {
+      parts = new Map();
+      this.messageParts.set(input.messageId, parts);
+    }
+    const previous = parts.get(input.partId)?.text ?? this.partTexts.get(`${input.messageId}:${input.partId}`) ?? '';
+    const delta = full.startsWith(previous) ? full.slice(previous.length) : full;
+    if (!delta) return '';
+    const part: TurnPart = {
+      messageId: input.messageId,
+      partId: input.partId,
+      kind: input.kind,
+      text: full,
+    };
+    parts.set(input.partId, part);
+    this.partTexts.set(`${input.messageId}:${input.partId}`, full);
+    if (input.kind === 'reasoning') {
+      this.reasoningText += delta;
+    } else {
+      this.finalText += delta;
+    }
+    return delta;
+  }
+
+  observeMessageFinish(messageId: string, finish: string | undefined): void {
+    if (!messageId || !finish || !this.isCurrentMessage(messageId)) return;
+    this.messageFinishes.set(messageId, finish);
+    if (finish === 'stop') {
+      this.finalMessageId = messageId;
+    } else if (finish === 'error') {
+      this.messageError = `assistant message ${messageId} failed`;
+    }
+  }
+
+  textForMessage(messageId: string): string {
+    const parts = this.messageParts.get(messageId);
+    if (!parts) return '';
+    return [...parts.values()]
+      .filter((part) => part.kind === 'text')
+      .map((part) => part.text ?? '')
+      .join('');
+  }
+
+  applySnapshot(snapshot: TurnSnapshotObservation): void {
+    if (snapshot.finalMessageId) this.finalMessageId = snapshot.finalMessageId;
+    if (snapshot.text !== undefined) {
+      // The snapshot can be more complete than a partial SSE final part. Never
+      // let a shorter local reconstruction overwrite the authoritative text.
+      this.snapshotText = snapshot.text;
+      if (!this.finalText || snapshot.text.length >= this.finalText.length) {
+        this.finalText = snapshot.text;
+      }
+    }
+    if (snapshot.reasoning !== undefined) this.reasoningText = snapshot.reasoning;
+  }
+
+  result(): TurnResult {
+    const selected = this.finalMessageId ? this.textForMessage(this.finalMessageId) : '';
+    const snapshot = this.snapshotText ?? '';
+    const text = snapshot.length > selected.length ? snapshot : selected || this.finalText;
+    return {
+      turnId: this.turnId,
+      text,
+      reasoning: this.reasoningText || undefined,
+      toolSummary: this.toolSummary,
+      sourceMessageId: this.finalMessageId,
+    };
   }
 
   markTerminal(state: TurnState, source: TerminalSource, now = Date.now()): boolean {

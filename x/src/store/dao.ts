@@ -49,6 +49,7 @@ export interface TurnRecord {
   id: string;
   sessionId: string;
   promptId?: string;
+  anchorMessageId?: string;
   status: string;
   startedAt: number;
   finishedAt?: number;
@@ -62,6 +63,20 @@ export interface StoredMessage {
   role: string;
   content: string;
   traceId: string;
+  status: 'streaming' | 'done' | 'error' | 'cancelled';
+  turnId?: string;
+  sourceMessageId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TurnEventRecord {
+  id: string;
+  sessionId: string;
+  turnId: string;
+  seq: number;
+  type: string;
+  payload: unknown;
   createdAt: number;
 }
 
@@ -369,29 +384,33 @@ function mapSession(row: Record<string, unknown>): SessionRecord {
 export class TurnStore {
   constructor(private readonly db: Database) {}
 
-  create(input: { id: string; sessionId: string; promptId?: string; status?: string }): TurnRecord {
+  create(input: { id: string; sessionId: string; promptId?: string; status?: string; anchorMessageId?: string }): TurnRecord {
     const record: TurnRecord = {
       id: input.id,
       sessionId: input.sessionId,
       promptId: input.promptId,
+      anchorMessageId: input.anchorMessageId,
       status: input.status ?? 'queued',
       startedAt: Date.now(),
     };
     this.db
-      .prepare('INSERT INTO turns (id, session_id, prompt_id, status, started_at) VALUES (?, ?, ?, ?, ?)')
-      .run(record.id, record.sessionId, record.promptId ?? null, record.status, record.startedAt);
+      .prepare('INSERT INTO turns (id, session_id, prompt_id, anchor_message_id, status, started_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(record.id, record.sessionId, record.promptId ?? null, record.anchorMessageId ?? null, record.status, record.startedAt);
     return record;
   }
 
-  update(id: string, patch: Partial<Pick<TurnRecord, 'status' | 'errorCode' | 'finishedAt'>>): void {
+  update(
+    id: string,
+    patch: Partial<Pick<TurnRecord, 'status' | 'errorCode' | 'finishedAt' | 'anchorMessageId'>>,
+  ): void {
     const current = this.get(id);
     if (!current) {
       return;
     }
     const next = { ...current, ...patch };
     this.db
-      .prepare('UPDATE turns SET status=?, finished_at=?, error_code=? WHERE id = ?')
-      .run(next.status, next.finishedAt ?? null, next.errorCode ?? null, id);
+      .prepare('UPDATE turns SET status=?, finished_at=?, error_code=?, anchor_message_id=? WHERE id = ?')
+      .run(next.status, next.finishedAt ?? null, next.errorCode ?? null, next.anchorMessageId ?? null, id);
   }
 
   get(id: string): TurnRecord | undefined {
@@ -413,6 +432,7 @@ function mapTurn(row: Record<string, unknown>): TurnRecord {
     id: String(row.id),
     sessionId: String(row.session_id),
     promptId: row.prompt_id ? String(row.prompt_id) : undefined,
+    anchorMessageId: row.anchor_message_id ? String(row.anchor_message_id) : undefined,
     status: String(row.status),
     startedAt: Number(row.started_at),
     finishedAt: row.finished_at ? Number(row.finished_at) : undefined,
@@ -423,7 +443,17 @@ function mapTurn(row: Record<string, unknown>): TurnRecord {
 export class MessageStore {
   constructor(private readonly db: Database) {}
 
-  append(input: { sessionId: string; role: string; content: string; traceId: string; seq?: number }): StoredMessage {
+  append(input: {
+    sessionId: string;
+    role: string;
+    content: string;
+    traceId: string;
+    seq?: number;
+    status?: StoredMessage['status'];
+    turnId?: string;
+    sourceMessageId?: string;
+  }): StoredMessage {
+    const now = Date.now();
     const record: StoredMessage = {
       id: randomUUID(),
       sessionId: input.sessionId,
@@ -431,12 +461,68 @@ export class MessageStore {
       role: input.role,
       content: input.content,
       traceId: input.traceId,
-      createdAt: Date.now(),
+      status: input.status ?? 'done',
+      turnId: input.turnId,
+      sourceMessageId: input.sourceMessageId,
+      createdAt: now,
+      updatedAt: now,
     };
     this.db
-      .prepare('INSERT INTO messages (id, session_id, seq, role, content, trace_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(record.id, record.sessionId, record.seq, record.role, record.content, record.traceId, record.createdAt);
+      .prepare(
+        `INSERT INTO messages
+          (id, session_id, seq, role, content, trace_id, status, turn_id, source_message_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.id,
+        record.sessionId,
+        record.seq,
+        record.role,
+        record.content,
+        record.traceId,
+        record.status,
+        record.turnId ?? null,
+        record.sourceMessageId ?? null,
+        record.createdAt,
+        record.updatedAt,
+      );
     return record;
+  }
+
+  updateContent(
+    id: string,
+    patch: { content?: string; status?: StoredMessage['status']; sourceMessageId?: string },
+  ): void {
+    const current = this.get(id);
+    if (!current) return;
+    this.db
+      .prepare('UPDATE messages SET content=?, status=?, source_message_id=?, updated_at=? WHERE id=?')
+      .run(
+        patch.content ?? current.content,
+        patch.status ?? current.status,
+        patch.sourceMessageId ?? current.sourceMessageId ?? null,
+        Date.now(),
+        id,
+      );
+  }
+
+  get(id: string): StoredMessage | undefined {
+    const row = this.db.prepare('SELECT * FROM messages WHERE id=?').get(id) as Record<string, unknown> | undefined;
+    return row ? mapMessage(row) : undefined;
+  }
+
+  markStreamingAsInterrupted(): number {
+    const result = this.db
+      .prepare("UPDATE messages SET status='error', updated_at=? WHERE status='streaming'")
+      .run(Date.now());
+    return Number(result.changes ?? 0);
+  }
+
+  findAssistantByTurn(sessionId: string, turnId: string): StoredMessage | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM messages WHERE session_id=? AND turn_id=? AND role='assistant' ORDER BY seq DESC LIMIT 1")
+      .get(sessionId, turnId) as Record<string, unknown> | undefined;
+    return row ? mapMessage(row) : undefined;
   }
 
   nextSeq(sessionId: string): number {
@@ -448,29 +534,68 @@ export class MessageStore {
     const rows = this.db
       .prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?')
       .all(sessionId, limit) as Record<string, unknown>[];
-    return rows.reverse().map((row) => ({
-      id: String(row.id),
-      sessionId: String(row.session_id),
-      seq: Number(row.seq),
-      role: String(row.role),
-      content: String(row.content),
-      traceId: String(row.trace_id),
-      createdAt: Number(row.created_at),
-    }));
+    return rows.reverse().map(mapMessage);
   }
 
   list(sessionId: string, limit = 200): StoredMessage[] {
-    return (this.db.prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC LIMIT ?').all(sessionId, limit) as Record<string, unknown>[]).map(
-      (row) => ({
-        id: String(row.id),
-        sessionId: String(row.session_id),
-        seq: Number(row.seq),
-        role: String(row.role),
-        content: String(row.content),
-        traceId: String(row.trace_id),
-        createdAt: Number(row.created_at),
-      }),
-    );
+    return (
+      this.db.prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC LIMIT ?').all(sessionId, limit) as Record<string, unknown>[]
+    ).map(mapMessage);
+  }
+}
+
+function mapMessage(row: Record<string, unknown>): StoredMessage {
+  return {
+    id: String(row.id),
+    sessionId: String(row.session_id),
+    seq: Number(row.seq),
+    role: String(row.role),
+    content: String(row.content),
+    traceId: String(row.trace_id),
+    status: (row.status as StoredMessage['status'] | undefined) ?? 'done',
+    turnId: row.turn_id ? String(row.turn_id) : undefined,
+    sourceMessageId: row.source_message_id ? String(row.source_message_id) : undefined,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at ?? row.created_at),
+  };
+}
+
+export class TurnEventStore {
+  constructor(private readonly db: Database) {}
+
+  add(input: { sessionId: string; turnId: string; seq: number; type: string; payload?: unknown }): TurnEventRecord {
+    const record: TurnEventRecord = {
+      id: randomUUID(),
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      seq: input.seq,
+      type: input.type,
+      payload: input.payload ?? null,
+      createdAt: Date.now(),
+    };
+    this.db
+      .prepare('INSERT INTO turn_events (id, session_id, turn_id, seq, type, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(record.id, record.sessionId, record.turnId, record.seq, record.type, JSON.stringify(record.payload), record.createdAt);
+    return record;
+  }
+
+  list(sessionId: string, turnId?: string, limit = 500): TurnEventRecord[] {
+    const rows = turnId
+      ? this.db
+          .prepare('SELECT * FROM turn_events WHERE session_id=? AND turn_id=? ORDER BY seq ASC, created_at ASC LIMIT ?')
+          .all(sessionId, turnId, limit)
+      : this.db
+          .prepare('SELECT * FROM turn_events WHERE session_id=? ORDER BY created_at ASC LIMIT ?')
+          .all(sessionId, limit);
+    return (rows as Record<string, unknown>[]).map((row) => ({
+      id: String(row.id),
+      sessionId: String(row.session_id),
+      turnId: String(row.turn_id),
+      seq: Number(row.seq),
+      type: String(row.type),
+      payload: row.payload ? JSON.parse(String(row.payload)) : null,
+      createdAt: Number(row.created_at),
+    }));
   }
 }
 
@@ -931,6 +1056,7 @@ export class Store {
   readonly capabilities: CapabilityStore;
   readonly sessions: SessionStore;
   readonly turns: TurnStore;
+  readonly turnEvents: TurnEventStore;
   readonly messages: MessageStore;
   readonly pending: PendingEventStore;
   readonly outbox: PeerOutboxStore;
@@ -954,6 +1080,7 @@ export class Store {
         : this.db.prepare('DELETE FROM peer_inbound_seq WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM messages WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM turns WHERE session_id=?').run(id);
+      this.db.prepare('DELETE FROM turn_events WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM pending_events WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM pending_interactions WHERE session_id=?').run(id);
       const result = this.db.prepare('DELETE FROM sessions WHERE id=?').run(id);
@@ -973,6 +1100,7 @@ export class Store {
     this.capabilities = new CapabilityStore(db);
     this.sessions = new SessionStore(db);
     this.turns = new TurnStore(db);
+    this.turnEvents = new TurnEventStore(db);
     this.messages = new MessageStore(db);
     this.pending = new PendingEventStore(db);
     this.outbox = new PeerOutboxStore(db);

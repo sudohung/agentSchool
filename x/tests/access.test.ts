@@ -38,6 +38,63 @@ describe('access layer', () => {
     expect(body.sessions).toEqual([]);
   });
 
+  it('appends a follow-up to the active local turn without creating a new turn', async () => {
+    const fake = await startFakeOpencode({ chunks: ['ok'], autoIdle: false });
+    cleanups.push(() => fake.close());
+    const node = await createTestNode({
+      nodeId: 'x-append',
+      authToken: 'secret-token',
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local-only'], maxConcurrency: 1 }],
+    });
+    cleanups.push(() => node.close());
+    await waitFor(() => fake.eventClientCount() > 0, 5000, 'event stream');
+    const session = node.sessions.createSession({ title: 'append', tags: ['local-only'] });
+    await node.sessions.sendMessage(session.id, 'first', { tags: ['local-only'] });
+    await fake.waitForPrompts(1);
+    const turnsBefore = node.store.turns.listBySession(session.id).length;
+    const decision = await node.sessions.sendMessage(session.id, 'follow up', {
+      tags: ['local-only'],
+      mode: 'append',
+    });
+    expect(decision.reason).toBe('append to current turn');
+    await fake.waitForPrompts(2);
+    expect(fake.prompts[1].sessionId).toBe(fake.prompts[0].sessionId);
+    expect(node.store.turns.listBySession(session.id)).toHaveLength(turnsBefore);
+  });
+
+  it('persists streaming assistant text before the turn completes', async () => {
+    const fake = await startFakeOpencode({ chunks: ['partial', ' answer'], autoIdle: false, delayMs: 80 });
+    const node = await createTestNode({
+      nodeId: 'x-streaming',
+      authToken: 'secret-token',
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local-only'], maxConcurrency: 1 }],
+    });
+    cleanups.push(() => fake.close(), () => node.close());
+    await waitFor(() => fake.eventClientCount() > 0, 5000, 'event stream');
+    const base = `http://127.0.0.1:${node.port}`;
+    const headers = { authorization: 'Bearer secret-token', 'content-type': 'application/json' };
+    const created = await fetch(`${base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ title: 'streaming', tags: ['local-only'] }),
+    });
+    const { session } = (await created.json()) as { session: { id: string } };
+    await fetch(`${base}/api/sessions/${session.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'stream please' }),
+    });
+    await waitFor(
+      () => node.store.messages.list(session.id).some((message) => message.role === 'assistant'),
+      8000,
+      'streaming assistant draft',
+    );
+    const draft = node.store.messages.list(session.id).find((message) => message.role === 'assistant');
+    expect(draft).toMatchObject({ status: 'streaming', role: 'assistant' });
+    expect(draft?.content).toContain('partial');
+    await node.sessions.abortTurn(session.id);
+  }, 20000);
+
   it('persists and responds to interactions through the web API', async () => {
     const fake = await startFakeOpencode({ chunks: ['ok'], emitPermission: true, autoIdle: false });
     const node = await createTestNode({
@@ -83,6 +140,58 @@ describe('access layer', () => {
     expect(responseBody.interaction.status).toBe('resolved');
     expect(fake.permissions.at(-1)).toMatchObject({ permissionId: 'perm-1', response: 'once' });
     expect(node.sessions.getPendingInteractions(session.id)).toEqual([]);
+  }, 20000);
+
+  it('validates required form fields and submits every answer', async () => {
+    const fake = await startFakeOpencode({
+      chunks: ['ok'],
+      emitQuestion: true,
+      questionFields: [
+        { key: 'env', type: 'select', title: 'Env', required: true, options: [{ label: 'Prod', value: 'prod' }] },
+        { key: 'notes', type: 'text', title: 'Notes' },
+      ],
+      autoIdle: false,
+    });
+    const node = await createTestNode({
+      nodeId: 'x-form',
+      authToken: 'secret-token',
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local-only'], maxConcurrency: 1 }],
+    });
+    cleanups.push(() => fake.close(), () => node.close());
+    await waitFor(() => fake.eventClientCount() > 0, 5000, 'event stream');
+    const base = `http://127.0.0.1:${node.port}`;
+    const headers = { authorization: 'Bearer secret-token', 'content-type': 'application/json' };
+    const created = await fetch(`${base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ title: 'form', tags: ['local-only'] }),
+    });
+    const { session } = (await created.json()) as { session: { id: string } };
+    await fetch(`${base}/api/sessions/${session.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'ask me' }),
+    });
+    await waitFor(() => node.sessions.getPendingInteractions(session.id).length === 1, 8000, 'form interaction');
+    const interaction = node.sessions.getPendingInteractions(session.id)[0];
+    expect((interaction.payload as { fields: unknown[] }).fields).toEqual(
+      expect.arrayContaining([expect.objectContaining({ key: 'env', required: true })]),
+    );
+
+    const invalid = await fetch(`${base}/api/sessions/${session.id}/interactions/${interaction.id}/respond`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ kind: 'question', text: '', answers: { notes: 'hello' } }),
+    });
+    expect(invalid.status).toBe(400);
+
+    const valid = await fetch(`${base}/api/sessions/${session.id}/interactions/${interaction.id}/respond`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ kind: 'question', text: 'Prod', answers: { env: 'prod', notes: 'hello' } }),
+    });
+    expect(valid.status).toBe(202);
+    await node.sessions.abortTurn(session.id);
   }, 20000);
 
   it('exposes process and websocket resource metrics on the admin API', async () => {
@@ -151,6 +260,12 @@ describe('access layer', () => {
     const detailBody = (await detail.json()) as { session: { status: string }; messages: unknown[] };
     expect(detailBody.session.status).toBe('done');
     expect(detailBody.messages.at(-1)).toMatchObject({ role: 'assistant', content: 'web reply' });
+
+    const auditResponse = await fetch(`http://127.0.0.1:${node.port}/api/sessions/${session.id}/events`, {
+      headers: { authorization: 'Bearer secret-token' },
+    });
+    const eventBody = (await auditResponse.json()) as { events: { type: string }[] };
+    expect(eventBody.events.some((event) => event.type === 'session.idle')).toBe(true);
   }, 20000);
 
   it('creates channel sessions and exposes pending interactions', async () => {

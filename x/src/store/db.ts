@@ -52,12 +52,24 @@ CREATE TABLE IF NOT EXISTS turns (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
   prompt_id TEXT,
+  anchor_message_id TEXT,
   status TEXT NOT NULL,
   started_at INTEGER NOT NULL,
   finished_at INTEGER,
   error_code TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_turns_session ON turns (session_id, started_at);
+
+CREATE TABLE IF NOT EXISTS turn_events (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  payload TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turn_events_turn ON turn_events (session_id, turn_id, seq);
 
 CREATE TABLE IF NOT EXISTS peer_outbox (
   id TEXT PRIMARY KEY,
@@ -141,7 +153,11 @@ CREATE TABLE IF NOT EXISTS messages (
   role TEXT NOT NULL,
   content TEXT NOT NULL,
   trace_id TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  status TEXT NOT NULL DEFAULT 'done',
+  turn_id TEXT,
+  source_message_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages (session_id, seq);
 CREATE TABLE IF NOT EXISTS pending_events (
@@ -165,6 +181,8 @@ export function openDatabase(path: string): Database {
   ensureCapabilitiesSchema(db);
   ensureColumns(db);
   ensureInteractionSchema(db);
+  ensureMessageSchema(db);
+  ensureTurnSchema(db);
   return db;
 }
 
@@ -227,6 +245,33 @@ function ensureInteractionSchema(db: Database): void {
      )`,
   ).run();
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_interactions_unique ON pending_interactions (session_id, kind, external_id)');
+}
+
+function ensureMessageSchema(db: Database): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(messages)').all() as Record<string, unknown>[]).map((row) => String(row.name)),
+  );
+  const additions: [string, string][] = [
+    ['status', "TEXT NOT NULL DEFAULT 'done'"],
+    ['turn_id', 'TEXT'],
+    ['source_message_id', 'TEXT'],
+    ['updated_at', 'INTEGER'],
+  ];
+  for (const [name, definition] of additions) {
+    if (!columns.has(name)) {
+      db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${definition}`);
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_messages_turn ON messages (session_id, turn_id)');
+}
+
+function ensureTurnSchema(db: Database): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(turns)').all() as Record<string, unknown>[]).map((row) => String(row.name)),
+  );
+  if (!columns.has('anchor_message_id')) {
+    db.exec('ALTER TABLE turns ADD COLUMN anchor_message_id TEXT');
+  }
 }
 
 function ensureColumns(db: Database): void {

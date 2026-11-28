@@ -4,17 +4,25 @@ import { deriveProfiles } from '../config/config';
 import { createLogger, silentLogger, type Logger } from '../logger';
 import type { CapabilityEntry } from '../protocol/types';
 import { CircuitBreaker } from './circuitBreaker';
-import { OpencodeClient, type OpencodeEvent, type OpencodeSessionSnapshot } from './opencodeClient';
+import {
+  OpencodeClient,
+  type OpencodeEvent,
+  type OpencodeSessionSnapshot,
+  type OpencodeSnapshotAnchor,
+  type PromptReceipt,
+} from './opencodeClient';
 import { Semaphore } from './semaphore';
+
+export type { AgentProviderAdapter, ProviderSnapshotAnchor } from './providerAdapter';
 
 export interface AgentClient {
   health(): Promise<boolean>;
   createSession(input?: { title?: string; directory?: string; model?: string; agent?: string }): Promise<{ id: string }>;
-  prompt(sessionId: string, text: string, input?: { agent?: string; model?: string }): Promise<unknown>;
+  prompt(sessionId: string, text: string, input?: { agent?: string; model?: string }): Promise<PromptReceipt>;
   abort(sessionId: string): Promise<void>;
   replyPermission(sessionId: string, permissionId: string, response: 'once' | 'always' | 'reject'): Promise<void>;
-  answerQuestion(sessionId: string, questionId: string, text: string): Promise<void>;
-  getSessionSnapshot?(sessionId: string, startedAt?: number): Promise<OpencodeSessionSnapshot>;
+  answerQuestion(sessionId: string, questionId: string, input: string | { text?: string; answers?: Record<string, unknown> }): Promise<void>;
+  getSessionSnapshot?(sessionId: string, startedAt?: number, anchor?: OpencodeSnapshotAnchor): Promise<OpencodeSessionSnapshot>;
   onEvent(listener: (event: OpencodeEvent) => void): () => void;
   startEvents(): void;
   stopEvents(): void;

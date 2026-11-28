@@ -497,7 +497,8 @@ server {
 | `GET /api/sessions?scope=local\|remote` | 本机 / 远端接入会话列表 |
 | `POST /api/sessions` | 新建会话 `{title?, tags?}` |
 | `GET /api/sessions/:id` | 会话详情 + 消息历史 + 待处理 interactions |
-| `POST /api/sessions/:id/messages` | 发送消息 `{text, target?, tags?}`；入站 peer 会话拒绝，需用 `/reply` |
+| `GET /api/sessions/:id/events?turnId=` | 查询 turn 事件审计（idle/error/question/message.updated） |
+| `POST /api/sessions/:id/messages` | 发送消息 `{text, target?, tags?, mode?}`；`mode=append` 追加到当前活跃 turn，默认 `queue`；入站 peer 会话拒绝，需用 `/reply` |
 | `POST /api/sessions/:id/reply` | 入站 peer 会话人工回复，写入原远端会话 |
 | `DELETE /api/sessions/:id` | 删除会话及其消息；运行中会先中止并通知远端 |
 | `POST /api/sessions/:id/cancel` | 取消会话并清理远端绑定；历史保留，后续消息重新 open |
@@ -530,7 +531,7 @@ WebSocket（仅 Web 接入端）：`ws://<host>:8788/ws?token=<token>`
 
 - 服务端事件：`hello`、`interaction.snapshot`、`session_created`、`route`、`chunk`、`tool`、`question`、`permission`、`interaction.created`、`interaction.updated`、`interaction.resolved`、`interaction.expired`、`done`、`error`、`status`
 - 旧 `question` / `permission` 事件保留兼容；新 Web 端优先消费 interaction 事件
-- 客户端消息：`message`、`create_session`、`cancel`、`command`（`abort`）、`approve`、`answer`、`ping`；新回复走 HTTP `/interactions/:id/respond`
+- 客户端消息：`message`（支持 `mode=append`）、`create_session`、`cancel`、`command`（`abort`）、`approve`、`answer`、`ping`；新回复走 HTTP `/interactions/:id/respond`
 - 会话列表支持删除；删除运行中会话会先 abort，再清理本地消息/队列，并通知远端关闭。
 
 ---
