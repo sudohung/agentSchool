@@ -66,8 +66,10 @@ describe('local execution', () => {
     await node.sessions.sendMessage(session.id, 'run', { tags: ['local-only'] });
     const payload = await permission;
     expect(payload.permissionId).toBe('perm-1');
+    expect(node.store.interactions.listBySession(session.id)).toHaveLength(1);
     await node.sessions.approve(session.id, payload.permissionId, 'once');
     expect(fake.permissions.at(-1)).toMatchObject({ permissionId: 'perm-1', response: 'once' });
+    expect(node.store.interactions.listBySession(session.id)).toHaveLength(0);
   });
 });
 
@@ -120,6 +122,23 @@ describe('federation', () => {
       8000,
       'B capabilities on A',
     );
+    expect(nodeA.peers.getProtocol('x-b')).toBe(2);
+    expect(nodeB.peers.getProtocol('x-a')).toBe(2);
+    expect(nodeA.peers.getEpoch('x-b')).toBeTruthy();
+    expect(nodeA.peers.getEpoch('x-b')).toBe(nodeB.peers.getEpoch('x-a'));
+    expect(nodeA.peers.getFeatures('x-b')).toEqual(expect.arrayContaining(['ack', 'resume', 'close', 'batch', 'msgpack']));
+
+    const localSession = nodeA.sessions.createSession({ title: 'local-only-session' });
+    nodeB.peers.sendTo('x-a', 'done', {
+      sessionId: localSession.id,
+      turnId: 'evil-turn',
+      seq: 1,
+      text: 'injected by peer',
+    });
+    nodeB.peers.sendTo('x-a', 'cancel', { sessionId: localSession.id });
+    await sleep(150);
+    expect(nodeA.sessions.getSession(localSession.id)?.status).not.toBe('cancelled');
+    expect(nodeA.sessions.getMessages(localSession.id).some((message) => message.content.includes('injected'))).toBe(false);
 
     const session = nodeA.sessions.createSession({ title: 'remote task', tags: ['remote-only'] });
     const chunks: string[] = [];
@@ -142,13 +161,125 @@ describe('federation', () => {
     expect(nodeA.sessions.getSession(session.id)?.status).toBe('done');
     const messages = nodeA.sessions.getMessages(session.id);
     expect(messages.at(-1)).toMatchObject({ role: 'assistant', content: 'Hello remote world' });
+    await waitFor(() => nodeB.store.outbox.listPending('x-a').length === 0, 5000, 'outbox acked');
+    const outboxTypes = nodeB.store.outbox.listBySession('x-a', session.id).map((row) => row.type);
+    expect(outboxTypes).toContain('chunk.batch');
+    expect(outboxTypes).not.toContain('chunk');
+
+    const replaySession = nodeA.sessions.createSession({ title: 'replay' });
+    nodeA.store.sessions.update(replaySession.id, { peerId: 'x-b', status: 'running', channel: 'web' });
+    nodeB.store.outbox.add({
+      peerId: 'x-a',
+      sessionId: replaySession.id,
+      turnId: 'replay-turn',
+      seq: 1,
+      type: 'chunk',
+      payload: { sessionId: replaySession.id, turnId: 'replay-turn', seq: 1, kind: 'text', text: 'replayed' },
+    });
+    nodeB.sessions.onPeerActive('x-a');
+    await waitFor(() => nodeB.store.outbox.listPending('x-a').length === 0, 8000, 'replayed outbox acked');
 
     await nodeA.sessions.sendMessage(session.id, 'second remote turn');
     expect(await nodeA.sessions.waitForCompletion(session.id, 15000)).toBe('Hello remote world');
     await fakeB.waitForPrompts(2);
     expect(fakeB.prompts[1].sessionId).toBe(fakeB.prompts[0].sessionId);
     expect(fakeA.prompts).toHaveLength(0);
+
+    await nodeA.sessions.closeSession(session.id);
+    await waitFor(
+      () => nodeB.sessions.getSession(`x-a~${session.id}`)?.status === 'cancelled',
+      5000,
+      'remote session cancelled',
+    );
   }, 30000);
+
+  it('rejects an inbound session that exceeds call depth', async () => {
+    const fakeA = await startFakeOpencode({ chunks: ['a'] });
+    const fakeB = await startFakeOpencode({ chunks: ['b'] });
+    cleanups.push(() => fakeA.close(), () => fakeB.close());
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+    const nodeB = await createTestNode({
+      nodeId: 'x-b',
+      identity: identityB,
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['remote-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-a', url: 'ws://127.0.0.1:1/peer', publicKey: identityA.publicKey, direction: 'inbound', enabled: true }],
+    });
+    cleanups.push(() => nodeB.close());
+    const nodeA = await createTestNode({
+      nodeId: 'x-a',
+      identity: identityA,
+      agents: [{ id: 'oc-a', baseUrl: fakeA.url, tags: ['local-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-b', url: `ws://127.0.0.1:${nodeB.port}/peer`, publicKey: identityB.publicKey, direction: 'outbound', enabled: true }],
+    });
+    cleanups.push(() => nodeA.close());
+    await waitFor(() => nodeA.peers.isActive('x-b'), 8000, 'link');
+    await nodeB.sessions.handlePeerEnvelope(
+      {
+        v: 2,
+        id: 'loop-open',
+        type: 'session.open',
+        ts: Date.now(),
+        from: 'x-a',
+        to: 'x-b',
+        traceId: 'loop',
+        epoch: nodeB.peers.getEpoch('x-a'),
+        payload: {
+          sessionId: 'loop-session',
+          openId: 'loop-open-id',
+          context: [],
+          budgetTokens: 100,
+          tags: ['remote-only'],
+          origin: 'x-b',
+          depth: 3,
+        },
+      },
+      'x-a',
+    );
+    await sleep(200);
+    expect(nodeB.sessions.getSession('x-a~loop-session')).toBeUndefined();
+  }, 25000);
+
+  it('rejects inbound sessions blocked by peer policy', async () => {
+    const fakeA = await startFakeOpencode({ chunks: ['a'] });
+    const fakeB = await startFakeOpencode({ chunks: ['b'] });
+    cleanups.push(() => fakeA.close(), () => fakeB.close());
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+    const nodeB = await createTestNode({
+      nodeId: 'x-b',
+      identity: identityB,
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['remote-only'], maxConcurrency: 1 }],
+      peers: [
+        {
+          id: 'x-a',
+          url: 'ws://127.0.0.1:1/peer',
+          publicKey: identityA.publicKey,
+          direction: 'inbound',
+          enabled: true,
+          policy: { allowedTags: ['blocked-only'] },
+        },
+      ],
+    });
+    cleanups.push(() => nodeB.close());
+    const nodeA = await createTestNode({
+      nodeId: 'x-a',
+      identity: identityA,
+      agents: [{ id: 'oc-a', baseUrl: fakeA.url, tags: ['local-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-b', url: `ws://127.0.0.1:${nodeB.port}/peer`, publicKey: identityB.publicKey, direction: 'outbound', enabled: true }],
+    });
+    cleanups.push(() => nodeA.close());
+    await waitFor(() => nodeA.peers.isActive('x-b'), 8000, 'link');
+    await waitFor(
+      () => nodeA.registry.snapshot().some((entry) => entry.source === 'peer' && entry.tags.includes('remote-only')),
+      8000,
+      'capabilities',
+    );
+    const session = nodeA.sessions.createSession({ title: 'blocked', tags: ['remote-only'] });
+    await nodeA.sessions.sendMessage(session.id, 'do it', { tags: ['remote-only'] });
+    await waitFor(() => nodeA.sessions.getSession(session.id)?.status === 'error', 8000, 'policy rejection');
+    expect(fakeB.prompts).toHaveLength(0);
+  }, 25000);
 
   it('rejects a peer whose public key does not match the pinned fingerprint', async () => {
     const fakeB = await startFakeOpencode({ chunks: ['x'] });

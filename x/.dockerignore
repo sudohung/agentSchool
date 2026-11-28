@@ -1,0 +1,11 @@
+node_modules
+plugins
+dist
+data
+config/keys
+tests
+docs
+backups
+.git
+.gitignore
+*.log

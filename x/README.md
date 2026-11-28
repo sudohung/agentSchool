@@ -117,6 +117,30 @@ npx tsx src/main.ts identity --private
 
 环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_AUTH_TOKEN`、`X_WEB_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
 
+### 传输性能配置
+
+v0.3 默认启用传输优化，可按部署调整：
+
+```json
+"transport": {
+  "chunkBatch": { "enabled": true, "flushIntervalMs": 100, "maxBytes": 65536 },
+  "persistence": {
+    "enabled": true, "workerTickMs": 500, "flushEveryTicks": 1,
+    "criticalFlush": true, "synchronous": "NORMAL",
+    "ackedCleanupEveryTicks": 60, "ackedRetentionMs": 3600000,
+    "cleanupLimit": 5000, "walCheckpointEveryTicks": 60
+  },
+  "compression": { "perMessageDeflate": true, "threshold": 1024, "level": 6 },
+  "msgpack": { "enabled": true },
+  "compact": { "enabled": true }
+}
+```
+
+- `chunkBatch`：100ms 或 64KB 聚合；控制事件前强制 flush。
+- `persistence`：单 Worker 周期落盘；`done/error/closed` 立即持久化；acked 每 60 tick（30s）清理。
+- `msgpack`：数据帧使用 binary MessagePack；控制消息仍 JSON，peer 不支持时自动降级。
+- `compression`：permessage-deflate；对端不支持或小于 threshold 时不压缩。
+
 ### 2.4 启动
 
 开发/调试：

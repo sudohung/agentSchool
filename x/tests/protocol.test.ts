@@ -11,7 +11,7 @@ describe('envelope', () => {
       payload: { sessionId: 's1', text: 'hi' },
       corrId: 's1',
     });
-    expect(envelope.v).toBe(1);
+    expect(envelope.v).toBe(2);
     expect(envelope.id).toBeTruthy();
     const parsed = parseEnvelope(encodeEnvelope(envelope));
     expect(parsed.type).toBe('prompt');

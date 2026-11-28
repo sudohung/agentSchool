@@ -1,4 +1,5 @@
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+export const SUPPORTED_PROTOCOL_VERSIONS = [1, 2] as const;
 
 export const MESSAGE_TYPES = [
   'hello',
@@ -11,6 +12,7 @@ export const MESSAGE_TYPES = [
   'session.reject',
   'prompt',
   'chunk',
+  'chunk.batch',
   'tool',
   'question',
   'permission',
@@ -21,6 +23,15 @@ export const MESSAGE_TYPES = [
   'cancel',
   'ping',
   'pong',
+  'session.close',
+  'session.closed',
+  'prompt_ack',
+  'cancel_ack',
+  'chunk_ack',
+  'resume',
+  'resume.state',
+  'drain',
+  'bye',
 ] as const;
 
 export type MessageType = (typeof MESSAGE_TYPES)[number];
@@ -34,6 +45,9 @@ export interface Envelope<T = unknown> {
   to?: string;
   traceId: string;
   corrId?: string;
+  epoch?: string;
+  origin?: string;
+  depth?: number;
   payload: T;
 }
 
@@ -47,6 +61,8 @@ export interface CapabilityEntry {
   source: 'local' | 'peer';
   peerId?: string;
   version: number;
+  kind?: 'x' | 'agentbot' | 'other';
+  features?: string[];
 }
 
 export interface ChatMessage {
@@ -57,11 +73,17 @@ export interface ChatMessage {
 export interface HelloPayload {
   nodeId: string;
   protocol: number;
+  protocols?: number[];
+  kind?: string;
+  features?: string[];
 }
 
 export interface ChallengePayload {
   nonce: string;
   ttlMs: number;
+  protocol?: number;
+  kind?: string;
+  features?: string[];
 }
 
 export interface SealedPayload {
@@ -75,14 +97,22 @@ export interface CapabilityUpdatePayload {
 
 export interface SessionOpenPayload {
   sessionId: string;
+  openId?: string;
   title?: string;
   context: ChatMessage[];
   budgetTokens: number;
   tags?: string[];
+  agentId?: string;
+  origin?: string;
+  depth?: number;
+  features?: string[];
 }
 
 export interface SessionAcceptPayload {
   remoteSessionId: string;
+  profileId?: string;
+  features?: string[];
+  epoch?: string;
 }
 
 export interface SessionRejectPayload {
@@ -92,18 +122,38 @@ export interface SessionRejectPayload {
 export interface PromptPayload {
   sessionId: string;
   text: string;
+  promptId?: string;
+  turnId?: string;
+  origin?: string;
+  depth?: number;
 }
 
 export interface ChunkPayload {
   sessionId: string;
+  turnId?: string;
   seq: number;
   kind: 'text' | 'reasoning';
   text: string;
   partId?: string;
 }
 
+export interface ChunkBatchSegment {
+  kind: 'text' | 'reasoning';
+  text: string;
+  partId?: string;
+}
+
+export interface ChunkBatchPayload {
+  sessionId: string;
+  turnId: string;
+  seq: number;
+  segments: ChunkBatchSegment[];
+  bytes: number;
+}
+
 export interface ToolPayload {
   sessionId: string;
+  turnId?: string;
   seq: number;
   name: string;
   state: 'running' | 'done' | 'error';
@@ -113,6 +163,8 @@ export interface ToolPayload {
 
 export interface QuestionPayload {
   sessionId: string;
+  turnId?: string;
+  seq?: number;
   questionId: string;
   text: string;
   options?: string[];
@@ -120,6 +172,8 @@ export interface QuestionPayload {
 
 export interface PermissionPayload {
   sessionId: string;
+  turnId?: string;
+  seq?: number;
   permissionId: string;
   title: string;
   type?: string;
@@ -139,18 +193,83 @@ export interface PermissionReplyPayload {
 
 export interface DonePayload {
   sessionId: string;
+  turnId?: string;
+  seq?: number;
   text: string;
+  reason?: 'completed' | 'cancelled' | 'timeout';
   usage?: { input?: number; output?: number };
 }
 
 export interface ErrorPayload {
   sessionId?: string;
+  turnId?: string;
+  seq?: number;
   code?: string;
+  retryable?: boolean;
   message: string;
 }
 
 export interface CancelPayload {
   sessionId: string;
+  cancelId?: string;
+}
+
+export interface SessionClosePayload {
+  sessionId: string;
+  reason?: string;
+}
+
+export interface SessionClosedPayload {
+  sessionId: string;
+  reason?: string;
+}
+
+export interface PromptAckPayload {
+  sessionId: string;
+  promptId?: string;
+  turnId?: string;
+}
+
+export interface CancelAckPayload {
+  sessionId: string;
+  cancelId?: string;
+  state: 'cancelled' | 'already-done' | 'unknown';
+}
+
+export interface ChunkAckPayload {
+  sessionId: string;
+  turnId?: string;
+  seq: number;
+}
+
+export interface ResumeEntry {
+  sessionId: string;
+  turnId?: string;
+  lastAckedSeq: number;
+}
+
+export interface ResumePayload {
+  sessions: ResumeEntry[];
+}
+
+export interface ResumeStateEntry {
+  sessionId: string;
+  turnId?: string;
+  lastSeq: number;
+  status: string;
+  resumable: boolean;
+}
+
+export interface ResumeStatePayload {
+  sessions: ResumeStateEntry[];
+}
+
+export interface DrainPayload {
+  reason?: string;
+}
+
+export interface ByePayload {
+  reason?: string;
 }
 
 export interface HeartbeatPayload {
@@ -168,6 +287,7 @@ export interface PayloadByType {
   'session.reject': SessionRejectPayload;
   prompt: PromptPayload;
   chunk: ChunkPayload;
+  'chunk.batch': ChunkBatchPayload;
   tool: ToolPayload;
   question: QuestionPayload;
   permission: PermissionPayload;
@@ -178,4 +298,13 @@ export interface PayloadByType {
   cancel: CancelPayload;
   ping: HeartbeatPayload;
   pong: HeartbeatPayload;
+  'session.close': SessionClosePayload;
+  'session.closed': SessionClosedPayload;
+  prompt_ack: PromptAckPayload;
+  cancel_ack: CancelAckPayload;
+  chunk_ack: ChunkAckPayload;
+  resume: ResumePayload;
+  'resume.state': ResumeStatePayload;
+  drain: DrainPayload;
+  bye: ByePayload;
 }

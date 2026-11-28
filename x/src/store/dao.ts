@@ -2,6 +2,19 @@ import { randomUUID } from 'node:crypto';
 import type { CapabilityEntry } from '../protocol/types';
 import type { Database } from './db';
 
+export type SessionChannel = 'web' | 'feishu' | 'peer' | 'api';
+export type SessionStatus =
+  | 'opening'
+  | 'routing'
+  | 'queued'
+  | 'running'
+  | 'waiting'
+  | 'cancelling'
+  | 'done'
+  | 'error'
+  | 'cancelled'
+  | 'interrupted';
+
 export interface PeerRecord {
   id: string;
   baseUrl: string;
@@ -17,10 +30,28 @@ export interface SessionRecord {
   remoteSessionId?: string;
   title?: string;
   tags?: string[];
-  status: 'routing' | 'running' | 'waiting' | 'done' | 'error' | 'cancelled';
+  status: SessionStatus;
   contextState?: string;
+  channel: SessionChannel;
+  externalRef?: string;
+  profileId?: string;
+  agentSessionId?: string;
+  queueState: 'idle' | 'queued' | 'running';
+  turnId?: string;
+  origin?: string;
+  depth: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface TurnRecord {
+  id: string;
+  sessionId: string;
+  promptId?: string;
+  status: string;
+  startedAt: number;
+  finishedAt?: number;
+  errorCode?: string;
 }
 
 export interface StoredMessage {
@@ -40,6 +71,31 @@ export interface PendingEventRecord {
   payload: string;
   delivered: boolean;
   createdAt: number;
+}
+
+export interface OutboxRecord {
+  id: string;
+  peerId: string;
+  sessionId: string;
+  turnId: string;
+  seq: number;
+  type: string;
+  payload: string;
+  status: 'pending' | 'acked';
+  attempts: number;
+  createdAt: number;
+}
+
+export interface PendingInteractionRecord {
+  id: string;
+  sessionId: string;
+  channel: SessionChannel;
+  kind: 'question' | 'permission';
+  externalId: string;
+  payload: string;
+  status: 'pending' | 'resolved';
+  createdAt: number;
+  expiresAt?: number;
 }
 
 export class PeerStore {
@@ -84,15 +140,10 @@ export class CapabilityStore {
   constructor(private readonly db: Database) {}
 
   replaceSource(source: 'local' | 'peer', entries: CapabilityEntry[], peerId?: string): void {
-    const tx = this.db.prepare(
-      source === 'local'
-        ? 'DELETE FROM capabilities WHERE source = ?'
-        : 'DELETE FROM capabilities WHERE source = ? AND peer_id = ?',
-    );
     if (source === 'local') {
-      tx.run('local');
+      this.db.prepare('DELETE FROM capabilities WHERE source = ?').run('local');
     } else {
-      tx.run('peer', peerId ?? '');
+      this.db.prepare('DELETE FROM capabilities WHERE source = ? AND peer_id = ?').run('peer', peerId ?? '');
     }
     const insert = this.db.prepare(
       `INSERT INTO capabilities (agent_id, instance_id, tags, model, max_concurrency, status, source, peer_id, version)
@@ -132,19 +183,29 @@ export class CapabilityStore {
   }
 }
 
+export interface CreateSessionInput {
+  id?: string;
+  ownerNode: string;
+  peerId?: string;
+  remoteSessionId?: string;
+  title?: string;
+  tags?: string[];
+  status?: SessionStatus;
+  contextState?: string;
+  channel?: SessionChannel;
+  externalRef?: string;
+  profileId?: string;
+  agentSessionId?: string;
+  queueState?: SessionRecord['queueState'];
+  turnId?: string;
+  origin?: string;
+  depth?: number;
+}
+
 export class SessionStore {
   constructor(private readonly db: Database) {}
 
-  create(input: {
-    id?: string;
-    ownerNode: string;
-    peerId?: string;
-    remoteSessionId?: string;
-    title?: string;
-    tags?: string[];
-    status?: SessionRecord['status'];
-    contextState?: string;
-  }): SessionRecord {
+  create(input: CreateSessionInput): SessionRecord {
     const now = Date.now();
     const record: SessionRecord = {
       id: input.id ?? randomUUID(),
@@ -155,13 +216,24 @@ export class SessionStore {
       tags: input.tags,
       status: input.status ?? 'routing',
       contextState: input.contextState,
+      channel: input.channel ?? 'web',
+      externalRef: input.externalRef,
+      profileId: input.profileId,
+      agentSessionId: input.agentSessionId,
+      queueState: input.queueState ?? 'idle',
+      turnId: input.turnId,
+      origin: input.origin,
+      depth: input.depth ?? 0,
       createdAt: now,
       updatedAt: now,
     };
     this.db
       .prepare(
-        `INSERT INTO sessions (id, owner_node, peer_id, remote_session_id, title, tags, status, context_state, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (
+          id, owner_node, peer_id, remote_session_id, title, tags, status, context_state,
+          created_at, updated_at, channel, external_ref, profile_id, agent_session_id,
+          queue_state, turn_id, origin, depth
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.id,
@@ -174,6 +246,14 @@ export class SessionStore {
         record.contextState ?? null,
         record.createdAt,
         record.updatedAt,
+        record.channel,
+        record.externalRef ?? null,
+        record.profileId ?? null,
+        record.agentSessionId ?? null,
+        record.queueState,
+        record.turnId ?? null,
+        record.origin ?? null,
+        record.depth,
       );
     return record;
   }
@@ -186,7 +266,8 @@ export class SessionStore {
     const next: SessionRecord = { ...current, ...patch, id, createdAt: current.createdAt, updatedAt: Date.now() };
     this.db
       .prepare(
-        `UPDATE sessions SET peer_id=?, remote_session_id=?, title=?, tags=?, status=?, context_state=?, updated_at=?
+        `UPDATE sessions SET peer_id=?, remote_session_id=?, title=?, tags=?, status=?, context_state=?,
+          channel=?, external_ref=?, profile_id=?, agent_session_id=?, queue_state=?, turn_id=?, origin=?, depth=?, updated_at=?
          WHERE id = ?`,
       )
       .run(
@@ -196,6 +277,14 @@ export class SessionStore {
         next.tags ? JSON.stringify(next.tags) : null,
         next.status,
         next.contextState ?? null,
+        next.channel,
+        next.externalRef ?? null,
+        next.profileId ?? null,
+        next.agentSessionId ?? null,
+        next.queueState,
+        next.turnId ?? null,
+        next.origin ?? null,
+        next.depth,
         next.updatedAt,
         id,
       );
@@ -206,8 +295,33 @@ export class SessionStore {
     return row ? mapSession(row) : undefined;
   }
 
+  findByExternalRef(channel: SessionChannel, externalRef: string): SessionRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM sessions WHERE channel = ? AND external_ref = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(channel, externalRef) as Record<string, unknown> | undefined;
+    return row ? mapSession(row) : undefined;
+  }
+
   list(limit = 50): SessionRecord[] {
     return (this.db.prepare('SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map(mapSession);
+  }
+
+  listByChannel(channel: SessionChannel, limit = 50): SessionRecord[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM sessions WHERE channel = ? ORDER BY updated_at DESC LIMIT ?')
+        .all(channel, limit) as Record<string, unknown>[]
+    ).map(mapSession);
+  }
+
+  markRunningAsInterrupted(): number {
+    const result = this.db
+      .prepare(
+        `UPDATE sessions SET status='interrupted', queue_state='idle', updated_at=?
+         WHERE status IN ('running','waiting','opening','queued','routing')`,
+      )
+      .run(Date.now());
+    return Number(result.changes ?? 0);
   }
 }
 
@@ -219,10 +333,72 @@ function mapSession(row: Record<string, unknown>): SessionRecord {
     remoteSessionId: row.remote_session_id ? String(row.remote_session_id) : undefined,
     title: row.title ? String(row.title) : undefined,
     tags: row.tags ? (JSON.parse(String(row.tags)) as string[]) : undefined,
-    status: row.status as SessionRecord['status'],
+    status: row.status as SessionStatus,
     contextState: row.context_state ? String(row.context_state) : undefined,
+    channel: (row.channel as SessionChannel) ?? 'web',
+    externalRef: row.external_ref ? String(row.external_ref) : undefined,
+    profileId: row.profile_id ? String(row.profile_id) : undefined,
+    agentSessionId: row.agent_session_id ? String(row.agent_session_id) : undefined,
+    queueState: (row.queue_state as SessionRecord['queueState']) ?? 'idle',
+    turnId: row.turn_id ? String(row.turn_id) : undefined,
+    origin: row.origin ? String(row.origin) : undefined,
+    depth: Number(row.depth ?? 0),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
+  };
+}
+
+export class TurnStore {
+  constructor(private readonly db: Database) {}
+
+  create(input: { id: string; sessionId: string; promptId?: string; status?: string }): TurnRecord {
+    const record: TurnRecord = {
+      id: input.id,
+      sessionId: input.sessionId,
+      promptId: input.promptId,
+      status: input.status ?? 'queued',
+      startedAt: Date.now(),
+    };
+    this.db
+      .prepare('INSERT INTO turns (id, session_id, prompt_id, status, started_at) VALUES (?, ?, ?, ?, ?)')
+      .run(record.id, record.sessionId, record.promptId ?? null, record.status, record.startedAt);
+    return record;
+  }
+
+  update(id: string, patch: Partial<Pick<TurnRecord, 'status' | 'errorCode' | 'finishedAt'>>): void {
+    const current = this.get(id);
+    if (!current) {
+      return;
+    }
+    const next = { ...current, ...patch };
+    this.db
+      .prepare('UPDATE turns SET status=?, finished_at=?, error_code=? WHERE id = ?')
+      .run(next.status, next.finishedAt ?? null, next.errorCode ?? null, id);
+  }
+
+  get(id: string): TurnRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM turns WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? mapTurn(row) : undefined;
+  }
+
+  listBySession(sessionId: string, limit = 50): TurnRecord[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM turns WHERE session_id = ? ORDER BY started_at DESC LIMIT ?')
+        .all(sessionId, limit) as Record<string, unknown>[]
+    ).map(mapTurn);
+  }
+}
+
+function mapTurn(row: Record<string, unknown>): TurnRecord {
+  return {
+    id: String(row.id),
+    sessionId: String(row.session_id),
+    promptId: row.prompt_id ? String(row.prompt_id) : undefined,
+    status: String(row.status),
+    startedAt: Number(row.started_at),
+    finishedAt: row.finished_at ? Number(row.finished_at) : undefined,
+    errorCode: row.error_code ? String(row.error_code) : undefined,
   };
 }
 
@@ -296,18 +472,303 @@ export class PendingEventStore {
   }
 }
 
+export class PeerOutboxStore {
+  constructor(private readonly db: Database) {}
+
+  add(input: {
+    id?: string;
+    peerId: string;
+    sessionId: string;
+    turnId: string;
+    seq: number;
+    type: string;
+    payload: unknown;
+  }): string {
+    const id = input.id ?? randomUUID();
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO peer_outbox
+          (id, peer_id, session_id, turn_id, seq, type, payload, status, attempts, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)`,
+      )
+      .run(
+        id,
+        input.peerId,
+        input.sessionId,
+        input.turnId,
+        input.seq,
+        input.type,
+        JSON.stringify(input.payload),
+        Date.now(),
+      );
+    return id;
+  }
+
+  listPending(peerId?: string): OutboxRecord[] {
+    const sql = peerId
+      ? "SELECT * FROM peer_outbox WHERE status='pending' AND peer_id = ? ORDER BY created_at ASC, seq ASC"
+      : "SELECT * FROM peer_outbox WHERE status='pending' ORDER BY created_at ASC, seq ASC";
+    const rows = (peerId ? this.db.prepare(sql).all(peerId) : this.db.prepare(sql).all()) as Record<string, unknown>[];
+    return rows.map(mapOutbox);
+  }
+
+  markAcked(peerId: string, sessionId: string, turnId: string, seq: number): void {
+    this.db
+      .prepare(
+        `UPDATE peer_outbox SET status='acked', acked_at=? WHERE peer_id=? AND session_id=? AND turn_id=? AND seq<=?`,
+      )
+      .run(Date.now(), peerId, sessionId, turnId, seq);
+  }
+
+  markAckedUpTo(peerId: string, sessionId: string, turnId: string, seq: number): void {
+    this.markAcked(peerId, sessionId, turnId, seq);
+  }
+
+  markAckedExact(peerId: string, sessionId: string, turnId: string, seq: number): void {
+    this.db
+      .prepare(
+        "UPDATE peer_outbox SET status='acked', acked_at=? WHERE peer_id=? AND session_id=? AND turn_id=? AND seq=? AND status='pending'",
+      )
+      .run(Date.now(), peerId, sessionId, turnId, seq);
+  }
+
+  incrementAttempt(peerId: string, sessionId: string, turnId: string, seq: number): void {
+    this.db
+      .prepare(
+        'UPDATE peer_outbox SET attempts = attempts + 1 WHERE peer_id=? AND session_id=? AND turn_id=? AND seq=?',
+      )
+      .run(peerId, sessionId, turnId, seq);
+  }
+
+  pruneAcked(olderThanMs = 24 * 60 * 60 * 1000): number {
+    const result = this.db
+      .prepare("DELETE FROM peer_outbox WHERE status='acked' AND acked_at IS NOT NULL AND acked_at < ?")
+      .run(Date.now() - olderThanMs);
+    return Number(result.changes ?? 0);
+  }
+
+  listBySession(peerId: string, sessionId: string): OutboxRecord[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM peer_outbox WHERE peer_id=? AND session_id=? ORDER BY created_at ASC, seq ASC')
+        .all(peerId, sessionId) as Record<string, unknown>[]
+    ).map(mapOutbox);
+  }
+}
+
+function mapOutbox(row: Record<string, unknown>): OutboxRecord {
+  return {
+    id: String(row.id),
+    peerId: String(row.peer_id),
+    sessionId: String(row.session_id),
+    turnId: String(row.turn_id),
+    seq: Number(row.seq),
+    type: String(row.type),
+    payload: String(row.payload),
+    status: row.status as OutboxRecord['status'],
+    attempts: Number(row.attempts),
+    createdAt: Number(row.created_at),
+  };
+}
+
+export class PeerInboxStore {
+  constructor(private readonly db: Database) {}
+
+  get(peerId: string, kind: string, key: string): string | undefined {
+    const row = this.db
+      .prepare('SELECT result FROM peer_inbox WHERE peer_id=? AND kind=? AND key=?')
+      .get(peerId, kind, key) as { result?: string } | undefined;
+    return row?.result ?? undefined;
+  }
+
+  put(peerId: string, kind: string, key: string, result: unknown): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO peer_inbox (peer_id, kind, key, result, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(peerId, kind, key, JSON.stringify(result ?? null), Date.now());
+  }
+}
+
+export class PeerInboundSeqStore {
+  constructor(private readonly db: Database) {}
+
+  accept(peerId: string, sessionId: string, turnId: string, seq: number): boolean {
+    const row = this.db
+      .prepare('SELECT last_seq FROM peer_inbound_seq WHERE peer_id=? AND session_id=? AND turn_id=?')
+      .get(peerId, sessionId, turnId) as { last_seq: number } | undefined;
+    const last = row ? Number(row.last_seq) : 0;
+    if (seq <= last) {
+      return false;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO peer_inbound_seq (peer_id, session_id, turn_id, last_seq)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(peer_id, session_id, turn_id) DO UPDATE SET last_seq=excluded.last_seq`,
+      )
+      .run(peerId, sessionId, turnId, seq);
+    return true;
+  }
+
+  lastSeq(peerId: string, sessionId: string, turnId: string): number {
+    const row = this.db
+      .prepare('SELECT last_seq FROM peer_inbound_seq WHERE peer_id=? AND session_id=? AND turn_id=?')
+      .get(peerId, sessionId, turnId) as { last_seq: number } | undefined;
+    return row ? Number(row.last_seq) : 0;
+  }
+
+  list(peerId: string): { sessionId: string; turnId: string; lastSeq: number }[] {
+    return (
+      this.db.prepare('SELECT * FROM peer_inbound_seq WHERE peer_id=?').all(peerId) as Record<string, unknown>[]
+    ).map((row) => ({
+      sessionId: String(row.session_id),
+      turnId: String(row.turn_id),
+      lastSeq: Number(row.last_seq),
+    }));
+  }
+
+  listAll(): { peerId: string; sessionId: string; turnId: string; lastSeq: number }[] {
+    return (this.db.prepare('SELECT * FROM peer_inbound_seq').all() as Record<string, unknown>[]).map((row) => ({
+      peerId: String(row.peer_id),
+      sessionId: String(row.session_id),
+      turnId: String(row.turn_id),
+      lastSeq: Number(row.last_seq),
+    }));
+  }
+}
+
+export class PendingInteractionStore {
+  constructor(private readonly db: Database) {}
+
+  add(input: {
+    id?: string;
+    sessionId: string;
+    channel: SessionChannel;
+    kind: 'question' | 'permission';
+    externalId: string;
+    payload: unknown;
+    expiresAt?: number;
+  }): string {
+    const id = input.id ?? randomUUID();
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO pending_interactions
+          (id, session_id, channel, kind, external_id, payload, status, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(
+        id,
+        input.sessionId,
+        input.channel,
+        input.kind,
+        input.externalId,
+        JSON.stringify(input.payload),
+        Date.now(),
+        input.expiresAt ?? null,
+      );
+    return id;
+  }
+
+  listBySession(sessionId: string): PendingInteractionRecord[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM pending_interactions WHERE session_id=? AND status='pending' ORDER BY created_at ASC")
+        .all(sessionId) as Record<string, unknown>[]
+    ).map(mapInteraction);
+  }
+
+  resolve(sessionId: string, kind: 'question' | 'permission', externalId: string): void {
+    this.db
+      .prepare("UPDATE pending_interactions SET status='resolved' WHERE session_id=? AND kind=? AND external_id=?")
+      .run(sessionId, kind, externalId);
+  }
+
+  resolveAll(sessionId: string): void {
+    this.db.prepare("UPDATE pending_interactions SET status='resolved' WHERE session_id=?").run(sessionId);
+  }
+}
+
+function mapInteraction(row: Record<string, unknown>): PendingInteractionRecord {
+  return {
+    id: String(row.id),
+    sessionId: String(row.session_id),
+    channel: row.channel as SessionChannel,
+    kind: row.kind as 'question' | 'permission',
+    externalId: String(row.external_id),
+    payload: String(row.payload),
+    status: row.status as 'pending' | 'resolved',
+    createdAt: Number(row.created_at),
+    expiresAt: row.expires_at ? Number(row.expires_at) : undefined,
+  };
+}
+
+export class PeerAckWatermarkStore {
+  constructor(private readonly db: Database) {}
+
+  set(peerId: string, sessionId: string, turnId: string, seq: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO peer_ack_watermark (peer_id, session_id, turn_id, last_acked_seq)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(peer_id, session_id, turn_id) DO UPDATE SET last_acked_seq =
+           MAX(peer_ack_watermark.last_acked_seq, excluded.last_acked_seq)`,
+      )
+      .run(peerId, sessionId, turnId, seq);
+  }
+
+  get(peerId: string, sessionId: string, turnId: string): number {
+    const row = this.db
+      .prepare('SELECT last_acked_seq FROM peer_ack_watermark WHERE peer_id=? AND session_id=? AND turn_id=?')
+      .get(peerId, sessionId, turnId) as { last_acked_seq: number } | undefined;
+    return row ? Number(row.last_acked_seq) : 0;
+  }
+
+  list(peerId?: string): { peerId: string; sessionId: string; turnId: string; lastAckedSeq: number }[] {
+    const rows = peerId
+      ? this.db.prepare('SELECT * FROM peer_ack_watermark WHERE peer_id=?').all(peerId)
+      : this.db.prepare('SELECT * FROM peer_ack_watermark').all();
+    return (rows as Record<string, unknown>[]).map((row) => ({
+      peerId: String(row.peer_id),
+      sessionId: String(row.session_id),
+      turnId: String(row.turn_id),
+      lastAckedSeq: Number(row.last_acked_seq),
+    }));
+  }
+
+  pruneAcked(olderThanMs = 24 * 60 * 60 * 1000): number {
+    const result = this.db
+      .prepare("DELETE FROM peer_outbox WHERE status='acked' AND acked_at IS NOT NULL AND acked_at < ?")
+      .run(Date.now() - olderThanMs);
+    return Number(result.changes ?? 0);
+  }
+}
+
 export class Store {
   readonly peers: PeerStore;
   readonly capabilities: CapabilityStore;
   readonly sessions: SessionStore;
+  readonly turns: TurnStore;
   readonly messages: MessageStore;
   readonly pending: PendingEventStore;
+  readonly outbox: PeerOutboxStore;
+  readonly inbox: PeerInboxStore;
+  readonly inboundSeq: PeerInboundSeqStore;
+  readonly ackWatermark: PeerAckWatermarkStore;
+  readonly interactions: PendingInteractionStore;
 
   constructor(readonly db: Database) {
     this.peers = new PeerStore(db);
     this.capabilities = new CapabilityStore(db);
     this.sessions = new SessionStore(db);
+    this.turns = new TurnStore(db);
     this.messages = new MessageStore(db);
     this.pending = new PendingEventStore(db);
+    this.outbox = new PeerOutboxStore(db);
+    this.inbox = new PeerInboxStore(db);
+    this.inboundSeq = new PeerInboundSeqStore(db);
+    this.ackWatermark = new PeerAckWatermarkStore(db);
+    this.interactions = new PendingInteractionStore(db);
   }
 }

@@ -104,3 +104,30 @@ describe('agent pool', () => {
     expect(pool.status().find((s) => s.id === 'oc-1')?.breaker).toBe('closed');
   });
 });
+
+describe('agent profiles', () => {
+  it('represents multiple profiles on one instance', async () => {
+    const shared = new FakeClient();
+    const profiles = [
+      { id: 'p-fast', instanceId: 'i-1', baseUrl: 'http://a', tags: ['fast'], maxConcurrency: 1, enabled: true },
+      { id: 'p-smart', instanceId: 'i-1', baseUrl: 'http://a', tags: ['smart'], maxConcurrency: 2, enabled: true },
+    ];
+    const pool = new AgentPool({
+      profiles,
+      globalConcurrency: 4,
+      logger: silentLogger,
+      clientFactory: () => shared,
+      healthIntervalMs: 60000,
+    });
+    expect(pool.profileIds.sort()).toEqual(['p-fast', 'p-smart']);
+    expect(pool.choose({ tags: ['smart'] })?.config.id).toBe('p-smart');
+    expect(pool.status().find((entry) => entry.id === 'p-fast')?.instanceId).toBe('i-1');
+    const capabilities = pool.localCapabilities();
+    expect(capabilities.map((entry) => entry.agentId).sort()).toEqual(['p-fast', 'p-smart']);
+    const lease = await pool.acquire({ profileId: 'p-smart' });
+    expect(lease.profileId).toBe('p-smart');
+    expect(lease.instanceId).toBe('i-1');
+    expect(lease.client).toBe(shared);
+    lease.release();
+  });
+});

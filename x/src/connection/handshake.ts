@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { ChallengePayload, HelloPayload, SealedPayload } from '../protocol/types';
-import { PROTOCOL_VERSION } from '../protocol/types';
+import { PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '../protocol/types';
 import type { Identity } from '../config/config';
 import { CryptoError, fingerprintOfPublicKey, open, seal } from './crypto';
 import type { NonceStore } from './nonceStore';
@@ -40,6 +40,10 @@ export interface HandshakeResult {
 export class InitiatorHandshake {
   private nonceA = '';
   private nonceB = '';
+  private link = '';
+  remoteProtocol = 1;
+  remoteFeatures: string[] = [];
+  remoteKind?: string;
 
   constructor(
     private readonly identity: Identity,
@@ -56,12 +60,23 @@ export class InitiatorHandshake {
     }
     this.nonceA = payload.nonce;
     this.nonceB = randomBytes(24).toString('base64url');
+    this.remoteProtocol =
+      payload.protocol && (SUPPORTED_PROTOCOL_VERSIONS as readonly number[]).includes(payload.protocol)
+        ? payload.protocol
+        : 1;
+    this.remoteFeatures = payload.features ?? [];
+    this.remoteKind = payload.kind;
+    this.link = linkId(this.nonceA, this.nonceB);
     const message: ChallengeMessage = {
       nonceB: this.nonceB,
       publicKey: this.identity.publicKey,
       nonceA: this.nonceA,
     };
     return { sealed: seal(this.pinnedPeerPublicKey, JSON.stringify(message)) };
+  }
+
+  get linkId(): string {
+    return this.link;
   }
 
   handleAuthOk(payload: SealedPayload, pinnedPeerPublicKey = this.pinnedPeerPublicKey): HandshakeResult {
@@ -86,6 +101,10 @@ export class InitiatorHandshake {
 /** The side that accepts inbound connections. */
 export class ResponderHandshake {
   private nonceA = '';
+  private link = '';
+  remoteProtocol = 1;
+  remoteFeatures: string[] = [];
+  remoteKind?: string;
 
   constructor(
     private readonly identity: Identity,
@@ -97,12 +116,26 @@ export class ResponderHandshake {
     if (!hello || hello.nodeId !== expectedPeerId) {
       throw new HandshakeError('hello nodeId does not match configured peer', 'PEER_MISMATCH');
     }
-    if (hello.protocol !== PROTOCOL_VERSION) {
+    const offered = hello.protocols ?? [hello.protocol];
+    if (!offered.some((version) => (SUPPORTED_PROTOCOL_VERSIONS as readonly number[]).includes(version))) {
       throw new HandshakeError(`unsupported protocol version ${hello.protocol}`, 'PROTOCOL_MISMATCH');
     }
+    this.remoteProtocol = Math.max(...offered.filter((version) => (SUPPORTED_PROTOCOL_VERSIONS as readonly number[]).includes(version)));
+    this.remoteFeatures = hello.features ?? [];
+    this.remoteKind = hello.kind;
     const ttlMs = 30000;
     this.nonceA = this.nonceStore.issue(expectedPeerId, ttlMs);
-    return { nonce: this.nonceA, ttlMs };
+    return {
+      nonce: this.nonceA,
+      ttlMs,
+      protocol: PROTOCOL_VERSION,
+      kind: 'x',
+      features: [],
+    };
+  }
+
+  get linkId(): string {
+    return this.link;
   }
 
   handleAuth(payload: SealedPayload, peerId: string): SealedPayload {
@@ -118,6 +151,7 @@ export class ResponderHandshake {
       throw new HandshakeError('invalid, expired or replayed nonce', 'NONCE_INVALID');
     }
     this.nonceA = message.nonceA;
+    this.link = linkId(this.nonceA, message.nonceB);
     const actual = fingerprintOfPublicKey(message.publicKey);
     const expected = fingerprintOfPublicKey(this.pinnedPeerPublicKey);
     if (actual !== expected) {
@@ -126,6 +160,10 @@ export class ResponderHandshake {
     const reply: AuthOkMessage = { nonceA: this.nonceA, nonceB: message.nonceB };
     return { sealed: seal(message.publicKey, JSON.stringify(reply)) };
   }
+}
+
+export function linkId(nonceA: string, nonceB: string): string {
+  return createHash('sha256').update(`${nonceA}|${nonceB}`).digest('base64url').slice(0, 22);
 }
 
 export function assertSealedPayload(payload: unknown): SealedPayload {

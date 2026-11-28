@@ -8,6 +8,7 @@ export interface FakeOpencodeOptions {
   emitQuestion?: boolean;
   delayMs?: number;
   autoIdle?: boolean;
+  echo?: boolean;
 }
 
 export interface FakePromptRecord {
@@ -22,6 +23,7 @@ export interface FakeOpencode {
   aborted: string[];
   permissions: { sessionId: string; permissionId: string; response: string }[];
   answers: string[];
+  maxActivePrompts(): number;
   close(): Promise<void>;
   waitForPrompts(count: number, timeoutMs?: number): Promise<void>;
   eventClientCount(): number;
@@ -37,6 +39,8 @@ export async function startFakeOpencode(options: FakeOpencodeOptions = {}): Prom
   const reasoning = options.reasoning ?? [];
   const delay = options.delayMs ?? 5;
   let sessionCounter = 0;
+  let activePrompts = 0;
+  let maxActive = 0;
 
   const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -66,8 +70,10 @@ export async function startFakeOpencode(options: FakeOpencodeOptions = {}): Prom
       const sessionId = decodeURIComponent(messageMatch[1]);
       const text = extractText(body);
       prompts.push({ sessionId, text });
+      activePrompts += 1;
+      maxActive = Math.max(maxActive, activePrompts);
       json(res, 200, { info: { id: `msg-${randomUUID()}` } });
-      void emitSequence(sessionId);
+      void emitSequence(sessionId, options.echo ? [text] : undefined);
       return;
     }
     const abortMatch = url.pathname.match(/^\/session\/([^/]+)\/abort$/);
@@ -91,7 +97,8 @@ export async function startFakeOpencode(options: FakeOpencodeOptions = {}): Prom
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : 0;
 
-  async function emitSequence(sessionId: string): Promise<void> {
+  async function emitSequence(sessionId: string, overrideChunks?: string[]): Promise<void> {
+    const output = overrideChunks ?? chunks;
     let text = '';
     let reasoningText = '';
     for (const delta of reasoning) {
@@ -102,7 +109,7 @@ export async function startFakeOpencode(options: FakeOpencodeOptions = {}): Prom
       });
       await sleep(delay);
     }
-    for (const delta of chunks) {
+    for (const delta of output) {
       text += delta;
       send({
         type: 'message.part.updated',
@@ -118,6 +125,7 @@ export async function startFakeOpencode(options: FakeOpencodeOptions = {}): Prom
     }
     if (options.autoIdle !== false) {
       send({ type: 'session.idle', properties: { sessionID: sessionId } });
+      activePrompts = Math.max(0, activePrompts - 1);
     }
   }
 
@@ -139,6 +147,9 @@ export async function startFakeOpencode(options: FakeOpencodeOptions = {}): Prom
     aborted,
     permissions,
     answers,
+    maxActivePrompts() {
+      return maxActive;
+    },
     async close() {
       for (const client of clients) {
         try {

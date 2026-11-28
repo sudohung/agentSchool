@@ -8,5 +8,36 @@
   "contextBudgetTokens": 32000,
   "heartbeatMs": 15000,
   "handshakeNonceTtlMs": 30000,
-  "maxHop": 1
+  "maxHop": 1,
+  "maxDepth": 3,
+  "transport": {
+    "chunkBatch": {
+      "enabled": true,
+      "flushIntervalMs": 100,
+      "maxBytes": 65536,
+      "maxQueueBytes": 4194304
+    },
+    "persistence": {
+      "enabled": true,
+      "workerTickMs": 500,
+      "flushEveryTicks": 1,
+      "criticalFlush": true,
+      "synchronous": "NORMAL",
+      "ackedCleanupEveryTicks": 60,
+      "ackedRetentionMs": 3600000,
+      "cleanupLimit": 5000,
+      "walCheckpointEveryTicks": 60
+    },
+    "compression": {
+      "perMessageDeflate": true,
+      "threshold": 1024,
+      "level": 6
+    },
+    "msgpack": {
+      "enabled": true
+    },
+    "compact": {
+      "enabled": true
+    }
+  }
 }

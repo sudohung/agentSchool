@@ -22,6 +22,9 @@ export interface PeerManagerOptions {
   reconnectMaxMs?: number;
   maxHop?: number;
   dialTimeoutMs?: number;
+  kind?: string;
+  features?: string[];
+  perMessageDeflate?: boolean | Record<string, unknown>;
 }
 
 interface DialState {
@@ -102,6 +105,30 @@ export class PeerManager {
 
   isActive(peerId: string): boolean {
     return this.links.get(peerId)?.isActive ?? false;
+  }
+
+  getProtocol(peerId: string): number {
+    return this.links.get(peerId)?.protocolVersion ?? 1;
+  }
+
+  getFeatures(peerId: string): string[] {
+    return this.links.get(peerId)?.features ?? [];
+  }
+
+  supports(peerId: string, feature: string): boolean {
+    return this.getFeatures(peerId).includes(feature);
+  }
+
+  getEpoch(peerId: string): string | undefined {
+    return this.links.get(peerId)?.epoch;
+  }
+
+  getKind(peerId: string): string | undefined {
+    return this.links.get(peerId)?.peerKind;
+  }
+
+  getPolicy(peerId: string): PeerConfig['policy'] {
+    return this.peers.get(peerId)?.policy;
   }
 
   listPeers(): PeerStatus[] {
@@ -282,6 +309,10 @@ export class PeerManager {
         finish(new Error('hello sender does not match nodeId'));
         return;
       }
+      if (peer.policy?.requireWss && !isSecureRequest(request)) {
+        finish(new Error('peer requires wss'));
+        return;
+      }
       cleanup();
       const link = new PeerLink({
         role: 'responder',
@@ -293,6 +324,8 @@ export class PeerManager {
         nonceStore: this.options.nonceStore,
         heartbeatMs: this.options.heartbeatMs,
         logger: this.logger,
+        kind: this.options.kind,
+        features: this.options.features,
       });
       this.attach(link, false);
       link.start();
@@ -330,8 +363,15 @@ export class PeerManager {
     if (this.stopped) {
       return;
     }
+    if (peer.policy?.requireWss && !peer.url.startsWith('wss://')) {
+      this.logger.error('peer requires wss but url is not wss', { peerId: peer.id, url: peer.url });
+      return;
+    }
     const state = this.dials.get(peer.id);
-    const socket = new WebSocket(peer.url, { perMessageDeflate: false, handshakeTimeout: this.options.dialTimeoutMs ?? 10000 });
+    const socket = new WebSocket(peer.url, {
+      perMessageDeflate: this.options.perMessageDeflate ?? false,
+      handshakeTimeout: this.options.dialTimeoutMs ?? 10000,
+    });
     let opened = false;
 
     socket.on('open', () => {
@@ -346,6 +386,8 @@ export class PeerManager {
         nonceStore: this.options.nonceStore,
         heartbeatMs: this.options.heartbeatMs,
         logger: this.logger,
+        kind: this.options.kind,
+        features: this.options.features,
       });
       this.attach(link, true);
       link.start();
@@ -432,3 +474,10 @@ export class PeerManager {
   }
 }
 
+
+function isSecureRequest(request?: IncomingMessage): boolean {
+  if (!request) return false;
+  if ((request.socket as unknown as { encrypted?: boolean }).encrypted) return true;
+  const forwarded = String(request.headers['x-forwarded-proto'] ?? '').split(',')[0].trim();
+  return forwarded === 'https' || forwarded === 'wss';
+}

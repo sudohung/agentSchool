@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentInstanceConfig } from '../config/config';
+import type { AgentInstanceConfig, AgentProfileConfig } from '../config/config';
+import { deriveProfiles } from '../config/config';
 import { createLogger, silentLogger, type Logger } from '../logger';
 import type { CapabilityEntry } from '../protocol/types';
 import { CircuitBreaker } from './circuitBreaker';
@@ -25,24 +26,35 @@ export class NoAgentAvailableError extends Error {
   }
 }
 
-interface PoolEntry {
-  config: AgentInstanceConfig;
+interface InstanceRuntime {
+  instanceId: string;
+  baseUrl: string;
   client: AgentClient;
   breaker: CircuitBreaker;
-  semaphore: Semaphore;
   healthy: boolean;
+}
+
+interface ProfileEntry {
+  config: AgentProfileConfig;
+  runtime: InstanceRuntime;
+  semaphore: Semaphore;
   version: number;
 }
 
 export interface Lease {
   leaseId: string;
+  profileId: string;
   instanceId: string;
+  model?: string;
+  agent?: string;
   client: AgentClient;
   release: () => void;
 }
 
 export interface AcquireOptions {
   tags?: string[];
+  profileId?: string;
+  /** Compatibility alias for profileId. */
   instanceId?: string;
   sessionId?: string;
   timeoutMs?: number;
@@ -50,6 +62,7 @@ export interface AcquireOptions {
 
 export interface PoolStatus {
   id: string;
+  instanceId: string;
   tags: string[];
   model?: string;
   healthy: boolean;
@@ -60,17 +73,19 @@ export interface PoolStatus {
 }
 
 export interface AgentPoolOptions {
-  instances: AgentInstanceConfig[];
+  instances?: AgentInstanceConfig[];
+  profiles?: AgentProfileConfig[];
   globalConcurrency?: number;
   logger?: Logger;
-  clientFactory?: (config: AgentInstanceConfig, logger: Logger) => AgentClient;
+  clientFactory?: (profile: AgentProfileConfig, logger: Logger) => AgentClient;
   healthIntervalMs?: number;
   healthTimeoutMs?: number;
   acquireTimeoutMs?: number;
 }
 
 export class AgentPool {
-  private readonly entries = new Map<string, PoolEntry>();
+  private readonly profiles = new Map<string, ProfileEntry>();
+  private readonly runtimes = new Map<string, InstanceRuntime>();
   private readonly global: Semaphore;
   private readonly logger: Logger;
   private readonly sticky = new Map<string, string>();
@@ -86,30 +101,61 @@ export class AgentPool {
     this.healthIntervalMs = options.healthIntervalMs ?? 15000;
     this.healthTimeoutMs = options.healthTimeoutMs ?? 5000;
     this.acquireTimeoutMs = options.acquireTimeoutMs ?? 60000;
-    for (const config of options.instances) {
-      if (!config.enabled) {
+
+    const profiles = options.profiles ?? deriveProfiles(options.instances ?? []);
+    for (const profile of profiles) {
+      if (!profile.enabled) {
         continue;
       }
-      const client =
-        options.clientFactory?.(config, this.logger) ??
-        new OpencodeClient({ baseUrl: config.baseUrl, token: config.token, logger: this.logger });
-      this.entries.set(config.id, {
-        config,
-        client,
-        breaker: new CircuitBreaker(),
-        semaphore: new Semaphore(config.maxConcurrency),
-        healthy: true,
+      let runtime = this.runtimes.get(profile.instanceId);
+      if (!runtime) {
+        const client =
+          options.clientFactory?.(profile, this.logger) ??
+          new OpencodeClient({ baseUrl: profile.baseUrl, token: profile.token, logger: this.logger });
+        runtime = {
+          instanceId: profile.instanceId,
+          baseUrl: profile.baseUrl,
+          client,
+          breaker: new CircuitBreaker(),
+          healthy: true,
+        };
+        this.runtimes.set(profile.instanceId, runtime);
+      }
+      this.profiles.set(profile.id, {
+        config: profile,
+        runtime,
+        semaphore: new Semaphore(profile.maxConcurrency),
         version: 1,
       });
     }
   }
 
   get instanceIds(): string[] {
-    return [...this.entries.keys()];
+    return [...this.profiles.keys()];
   }
 
-  getClient(instanceId: string): AgentClient | undefined {
-    return this.entries.get(instanceId)?.client;
+  get profileIds(): string[] {
+    return [...this.profiles.keys()];
+  }
+
+  getClient(profileOrInstanceId: string): AgentClient | undefined {
+    return this.profiles.get(profileOrInstanceId)?.runtime.client ?? this.runtimes.get(profileOrInstanceId)?.client;
+  }
+
+  getClientForProfile(profileId: string): AgentClient | undefined {
+    return this.profiles.get(profileId)?.runtime.client;
+  }
+
+  getProfile(profileId: string): AgentProfileConfig | undefined {
+    return this.profiles.get(profileId)?.config;
+  }
+
+  getRuntime(instanceId: string): InstanceRuntime | undefined {
+    return this.runtimes.get(instanceId);
+  }
+
+  hasProfile(profileId: string): boolean {
+    return this.profiles.has(profileId);
   }
 
   start(): void {
@@ -117,8 +163,8 @@ export class AgentPool {
       return;
     }
     this.started = true;
-    for (const entry of this.entries.values()) {
-      entry.client.startEvents();
+    for (const runtime of this.runtimes.values()) {
+      runtime.client.startEvents();
     }
     this.healthTimer = setInterval(() => {
       void this.healthCheckOnce();
@@ -133,25 +179,39 @@ export class AgentPool {
       clearInterval(this.healthTimer);
       this.healthTimer = undefined;
     }
-    for (const entry of this.entries.values()) {
-      entry.client.stopEvents();
+    for (const runtime of this.runtimes.values()) {
+      runtime.client.stopEvents();
     }
   }
 
   onEvent(listener: (event: OpencodeEvent) => void): () => void {
-    const disposers = [...this.entries.values()].map((entry) => entry.client.onEvent(listener));
+    const seen = new Set<InstanceRuntime>();
+    const disposers: (() => void)[] = [];
+    for (const runtime of this.runtimes.values()) {
+      if (seen.has(runtime)) {
+        continue;
+      }
+      seen.add(runtime);
+      disposers.push(runtime.client.onEvent(listener));
+    }
     return () => disposers.forEach((dispose) => dispose());
   }
 
-  bindSession(sessionId: string, instanceId: string): void {
-    this.sticky.set(sessionId, instanceId);
+  bindSession(sessionId: string, profileId: string): void {
+    this.sticky.set(sessionId, profileId);
   }
 
-  choose(options: AcquireOptions = {}): PoolEntry | undefined {
-    const candidates = [...this.entries.values()].filter((entry) => entry.healthy && entry.breaker.allow());
-    if (options.instanceId) {
-      const exact = candidates.find((entry) => entry.config.id === options.instanceId);
-      return exact;
+  getStickyProfile(sessionId: string): string | undefined {
+    return this.sticky.get(sessionId);
+  }
+
+  choose(options: AcquireOptions = {}): ProfileEntry | undefined {
+    const candidates = [...this.profiles.values()].filter(
+      (entry) => entry.config.enabled && entry.runtime.healthy && entry.runtime.breaker.allow(),
+    );
+    const requested = options.profileId ?? options.instanceId;
+    if (requested) {
+      return candidates.find((entry) => entry.config.id === requested || entry.config.instanceId === requested);
     }
     if (options.sessionId) {
       const stickyId = this.sticky.get(options.sessionId);
@@ -171,7 +231,8 @@ export class AgentPool {
       return undefined;
     }
     return pool.sort((a, b) => {
-      const load = a.semaphore.activeCount + a.semaphore.queuedCount - (b.semaphore.activeCount + b.semaphore.queuedCount);
+      const load =
+        a.semaphore.activeCount + a.semaphore.queuedCount - (b.semaphore.activeCount + b.semaphore.queuedCount);
       if (load !== 0) {
         return load;
       }
@@ -183,14 +244,14 @@ export class AgentPool {
     const entry = this.choose(options);
     if (!entry) {
       throw new NoAgentAvailableError(
-        options.tags?.length ? `no agent matches tags [${options.tags.join(',')}]` : 'no healthy agent instance',
+        options.tags?.length ? `no agent matches tags [${options.tags.join(',')}]` : 'no healthy agent profile',
       );
     }
     const timeout = options.timeoutMs ?? this.acquireTimeoutMs;
     const releaseGlobal = await this.global.acquire(timeout);
-    let releaseInstance: () => void;
+    let releaseProfile: () => void;
     try {
-      releaseInstance = await entry.semaphore.acquire(timeout);
+      releaseProfile = await entry.semaphore.acquire(timeout);
     } catch (error) {
       releaseGlobal();
       throw error;
@@ -204,79 +265,107 @@ export class AgentPool {
         return;
       }
       released = true;
-      releaseInstance();
+      releaseProfile();
       releaseGlobal();
     };
-    return { leaseId: randomUUID(), instanceId: entry.config.id, client: entry.client, release };
+    return {
+      leaseId: randomUUID(),
+      profileId: entry.config.id,
+      instanceId: entry.config.instanceId,
+      model: entry.config.model,
+      agent: entry.config.agent,
+      client: entry.runtime.client,
+      release,
+    };
   }
 
   localCapabilities(): CapabilityEntry[] {
-    return [...this.entries.values()].map((entry) => ({
+    return [...this.profiles.values()].map((entry) => ({
       agentId: entry.config.id,
-      instanceId: entry.config.id,
+      instanceId: entry.config.instanceId,
       tags: entry.config.tags,
       model: entry.config.model,
       maxConcurrency: entry.config.maxConcurrency,
-      status: entry.healthy ? (entry.breaker.state === 'closed' ? 'healthy' : 'degraded') : 'down',
+      status: entry.runtime.healthy
+        ? entry.runtime.breaker.state === 'closed'
+          ? 'healthy'
+          : 'degraded'
+        : 'down',
       source: 'local',
       version: entry.version,
     }));
   }
 
   status(): PoolStatus[] {
-    return [...this.entries.values()].map((entry) => ({
+    return [...this.profiles.values()].map((entry) => ({
       id: entry.config.id,
+      instanceId: entry.config.instanceId,
       tags: entry.config.tags,
       model: entry.config.model,
-      healthy: entry.healthy,
+      healthy: entry.runtime.healthy,
       active: entry.semaphore.activeCount,
       queued: entry.semaphore.queuedCount,
-      breaker: entry.breaker.state,
+      breaker: entry.runtime.breaker.state,
       maxConcurrency: entry.config.maxConcurrency,
     }));
   }
 
   async healthCheckOnce(): Promise<void> {
     await Promise.all(
-      [...this.entries.values()].map(async (entry) => {
+      [...this.runtimes.values()].map(async (runtime) => {
         let ok = false;
         try {
-          ok = await withTimeout(entry.client.health(), this.healthTimeoutMs);
+          ok = await withTimeout(runtime.client.health(), this.healthTimeoutMs);
         } catch {
           ok = false;
         }
-        const wasHealthy = entry.healthy;
+        const wasHealthy = runtime.healthy;
         if (ok) {
-          entry.breaker.success();
-          entry.healthy = true;
+          runtime.breaker.success();
+          runtime.healthy = true;
         } else {
-          entry.breaker.failure();
-          entry.healthy = entry.breaker.allow();
+          runtime.breaker.failure();
+          runtime.healthy = runtime.breaker.allow();
         }
-        if (wasHealthy !== entry.healthy) {
-          entry.version += 1;
-          this.logger.warn('agent health changed', { instanceId: entry.config.id, healthy: entry.healthy, breaker: entry.breaker.state });
+        if (wasHealthy !== runtime.healthy) {
+          for (const profile of this.profiles.values()) {
+            if (profile.runtime === runtime) {
+              profile.version += 1;
+            }
+          }
+          this.logger.warn('agent instance health changed', {
+            instanceId: runtime.instanceId,
+            healthy: runtime.healthy,
+            breaker: runtime.breaker.state,
+          });
         }
       }),
     );
   }
 
-  recordFailure(instanceId: string): void {
-    const entry = this.entries.get(instanceId);
-    if (entry) {
-      entry.breaker.failure();
-      if (entry.breaker.state === 'open') {
-        entry.healthy = false;
+  recordFailure(profileOrInstanceId: string): void {
+    const runtime = this.profiles.get(profileOrInstanceId)?.runtime ?? this.runtimes.get(profileOrInstanceId);
+    if (!runtime) {
+      return;
+    }
+    runtime.breaker.failure();
+    if (runtime.breaker.state === 'open') {
+      runtime.healthy = false;
+      for (const profile of this.profiles.values()) {
+        if (profile.runtime === runtime) {
+          profile.version += 1;
+        }
       }
     }
   }
 
-  recordSuccess(instanceId: string): void {
-    const entry = this.entries.get(instanceId);
-    if (entry) {
-      entry.breaker.success();
-      entry.healthy = true;
+  recordSuccess(profileOrInstanceId: string): void {
+    const runtime = this.profiles.get(profileOrInstanceId)?.runtime ?? this.runtimes.get(profileOrInstanceId);
+    if (!runtime) {
+      return;
     }
+    runtime.breaker.success();
+    runtime.healthy = true;
   }
 }
 

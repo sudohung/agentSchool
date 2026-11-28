@@ -1,6 +1,6 @@
 {
   "name": "x-agent-net",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "X — cross-network agent collaboration node",
   "main": "dist/src/main.js",
@@ -8,7 +8,7 @@
     "x": "dist/src/main.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "tsx src/main.ts serve",
     "start": "node dist/src/main.js serve",
@@ -18,9 +18,11 @@
     "init": "tsx src/main.ts init",
     "plugin:install": "npm --prefix plugins/opencode install",
     "plugin:build": "npm --prefix plugins/opencode run build",
-    "plugin:typecheck": "npm --prefix plugins/opencode run typecheck"
+    "plugin:typecheck": "npm --prefix plugins/opencode run typecheck",
+    "build:test": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@msgpack/msgpack": "^3.1.3",
     "ws": "^8.18.0",
     "zod": "^3.24.1"
   },

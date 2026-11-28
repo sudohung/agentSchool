@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import WebSocket, { WebSocketServer } from 'ws';
-import { type PeerConfig, type XConfig } from '../config/config';
+import { resolveTransport, type PeerConfig, type PeerPolicy, type XConfig } from '../config/config';
 import { createLogger, type Logger } from '../logger';
 import type { AgentPool } from '../pool/pool';
 import type { CapabilityRegistry } from '../decision/registry';
@@ -62,8 +62,15 @@ export class AccessServer {
       });
     });
 
-    this.wsServer = new WebSocketServer({ noServer: true });
-    this.peerWsServer = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
+    const transport = this.options.config.transport ?? resolveTransport();
+    const perMessageDeflate = transport.compression.perMessageDeflate
+      ? {
+          threshold: transport.compression.threshold,
+          zlibDeflateOptions: { level: transport.compression.level },
+        }
+      : false;
+    this.wsServer = new WebSocketServer({ noServer: true, perMessageDeflate });
+    this.peerWsServer = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024, perMessageDeflate });
 
     this.server.on('upgrade', (req, socket, head) => {
       const url = new URL(req.url ?? '/', 'http://localhost');
@@ -229,13 +236,20 @@ export class AccessServer {
 
     try {
       if (method === 'GET' && url.pathname === '/api/sessions') {
-        return this.json(res, 200, { sessions: this.options.sessions.listSessions() });
+        const channel = url.searchParams.get('channel') as 'web' | 'feishu' | 'peer' | 'api' | null;
+        return this.json(res, 200, { sessions: this.options.sessions.listSessions(channel ?? undefined) });
       }
       if (method === 'POST' && url.pathname === '/api/sessions') {
         const body = await this.readJson(req);
         const session = this.options.sessions.createSession({
           title: typeof body.title === 'string' ? body.title : undefined,
           tags: Array.isArray(body.tags) ? (body.tags as string[]) : undefined,
+          channel:
+            body.channel === 'web' || body.channel === 'feishu' || body.channel === 'peer' || body.channel === 'api'
+              ? body.channel
+              : 'web',
+          externalRef: typeof body.externalRef === 'string' ? body.externalRef : undefined,
+          profileId: typeof body.profileId === 'string' ? body.profileId : undefined,
         });
         return this.json(res, 201, { session });
       }
@@ -315,6 +329,10 @@ export class AccessServer {
           uptimeSec: Math.round(process.uptime()),
           memory: { rss: memory.rss, heapUsed: memory.heapUsed },
           sessions: this.options.store.sessions.list(1000).length,
+          channels: ['web', 'feishu', 'peer', 'api'].reduce<Record<string, number>>((acc, channel) => {
+            acc[channel] = this.options.store.sessions.listByChannel(channel as never, 1000).length;
+            return acc;
+          }, {}),
           pool: this.options.pool.status(),
           peers: this.options.peers.getActivePeerIds(),
         });
@@ -327,7 +345,11 @@ export class AccessServer {
           if (!session) {
             return this.json(res, 404, { error: 'session not found' });
           }
-          return this.json(res, 200, { session, messages: this.options.sessions.getMessages(sessionId) });
+          return this.json(res, 200, {
+            session,
+            messages: this.options.sessions.getMessages(sessionId),
+            interactions: this.options.sessions.getPendingInteractions(sessionId),
+          });
         }
         if (method === 'GET' && parts.length === 3) {
           return this.json(res, 404, { error: 'not found' });
@@ -340,6 +362,8 @@ export class AccessServer {
           const decision = await this.options.sessions.sendMessage(sessionId, String(body.text ?? ''), {
             target: typeof body.target === 'string' ? body.target : undefined,
             tags: Array.isArray(body.tags) ? (body.tags as string[]) : undefined,
+            turnId: typeof body.turnId === 'string' ? body.turnId : undefined,
+            promptId: typeof body.promptId === 'string' ? body.promptId : undefined,
           });
           return this.json(res, 202, { decision });
         }
@@ -367,7 +391,11 @@ export class AccessServer {
         if (!session) {
           return this.json(res, 404, { error: 'session not found' });
         }
-        return this.json(res, 200, { session, messages: this.options.sessions.getMessages(session.id) });
+        return this.json(res, 200, {
+          session,
+          messages: this.options.sessions.getMessages(session.id),
+          interactions: this.options.sessions.getPendingInteractions(session.id),
+        });
       }
       return this.json(res, 404, { error: 'not found' });
     } catch (error) {
@@ -414,7 +442,29 @@ export class AccessServer {
     } catch {
       return { error: 'publicKey must be a valid PEM RSA public key' };
     }
-    return { peer: { id, url, publicKey, direction, enabled } };
+    let policy: PeerPolicy | undefined;
+    if (body.policy !== undefined) {
+      if (!body.policy || typeof body.policy !== 'object' || Array.isArray(body.policy)) {
+        return { error: 'policy must be an object' };
+      }
+      const raw = body.policy as Record<string, unknown>;
+      policy = {};
+      if (raw.canServe !== undefined) policy.canServe = Boolean(raw.canServe);
+      if (raw.canCall !== undefined) policy.canCall = Boolean(raw.canCall);
+      if (raw.requireWss !== undefined) policy.requireWss = Boolean(raw.requireWss);
+      if (Array.isArray(raw.allowedTags)) policy.allowedTags = raw.allowedTags.map(String);
+      if (Array.isArray(raw.allowedAgentIds)) policy.allowedAgentIds = raw.allowedAgentIds.map(String);
+      for (const key of ['maxSessions', 'maxConcurrency', 'sessionTtlMs'] as const) {
+        const value = raw[key];
+        if (value !== undefined) {
+          if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+            return { error: `policy.${key} must be a positive number` };
+          }
+          policy[key] = Math.floor(value);
+        }
+      }
+    }
+    return { peer: { id, url, publicKey, direction, enabled, policy } };
   }
 
   private authorized(req: IncomingMessage, url: URL): boolean {

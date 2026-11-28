@@ -13,13 +13,14 @@ import type {
   SealedPayload,
 } from '../protocol/types';
 import { PROTOCOL_VERSION } from '../protocol/types';
+import { decodeFrame, encodeAckFrame, encodeBatchFrame } from '../protocol/frames';
 import { InitiatorHandshake, ResponderHandshake, HandshakeError, assertSealedPayload } from './handshake';
 import type { NonceStore } from './nonceStore';
 import { LinkStateMachine, type LinkState } from './stateMachine';
 
 export interface SocketLike {
   readyState: number;
-  send(data: string): void;
+  send(data: string | Uint8Array): void;
   close(code?: number, reason?: string): void;
   on(event: string, listener: (...args: unknown[]) => void): unknown;
 }
@@ -37,11 +38,15 @@ export interface PeerLinkOptions {
   logger?: Logger;
   dedupe?: DeduplicatorOptions;
   now?: () => number;
+  kind?: string;
+  features?: string[];
 }
 
 export interface SendMeta {
   corrId?: string;
   traceId?: string;
+  origin?: string;
+  depth?: number;
 }
 
 export class PeerLink extends EventEmitter {
@@ -60,6 +65,12 @@ export class PeerLink extends EventEmitter {
   private heartbeatTimer?: NodeJS.Timeout;
   private lastPongAt = 0;
   private closedEmitted = false;
+  private linkEpoch = '';
+  private negotiatedProtocol = 1;
+  private negotiatedFeatures: string[] = [];
+  private remoteKind: string | undefined;
+  private readonly localFeatures: string[];
+  private readonly localKind: string;
 
   constructor(options: PeerLinkOptions) {
     super();
@@ -72,6 +83,8 @@ export class PeerLink extends EventEmitter {
     this.dedupe = new Deduplicator({ now: this.now, ...options.dedupe });
     this.heartbeatMs = options.heartbeatMs ?? 15000;
     this.missLimit = options.missLimit ?? 3;
+    this.localFeatures = options.features ?? ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'batch', 'compact', 'msgpack'];
+    this.localKind = options.kind ?? 'x';
     const onChange = (_from: LinkState, to: LinkState) => this.emit('state', to);
     this.fsm = new LinkStateMachine('CONNECTING', onChange);
 
@@ -81,7 +94,9 @@ export class PeerLink extends EventEmitter {
       this.responder = new ResponderHandshake(options.identity, options.peerPublicKey, options.nonceStore);
     }
 
-    this.socket.on('message', (data: unknown) => this.handleRaw(data as Buffer | string));
+    this.socket.on('message', (data: unknown, isBinary?: unknown) =>
+      this.handleRaw(data as Buffer | string, Boolean(isBinary)),
+    );
     this.socket.on('close', () => this.handleSocketClose('socket closed'));
     this.socket.on('error', (error: unknown) => {
       this.emit('linkError', error instanceof Error ? error : new Error(String(error)));
@@ -96,9 +111,35 @@ export class PeerLink extends EventEmitter {
     return this.fsm.state === 'ACTIVE';
   }
 
+  get epoch(): string {
+    return this.linkEpoch;
+  }
+
+  get protocolVersion(): number {
+    return this.negotiatedProtocol;
+  }
+
+  get features(): string[] {
+    return [...this.negotiatedFeatures];
+  }
+
+  get peerKind(): string | undefined {
+    return this.remoteKind;
+  }
+
+  supports(feature: string): boolean {
+    return this.negotiatedFeatures.includes(feature);
+  }
+
   start(): void {
     if (this.role === 'initiator') {
-      this.sendHandshake('hello', { nodeId: this.localId, protocol: PROTOCOL_VERSION });
+      this.sendHandshake('hello', {
+        nodeId: this.localId,
+        protocol: 1,
+        protocols: [1, PROTOCOL_VERSION],
+        kind: this.localKind,
+        features: this.localFeatures,
+      });
       this.fsm.transition('CHALLENGE_SENT');
     }
   }
@@ -112,6 +153,22 @@ export class PeerLink extends EventEmitter {
     if (!this.isActive) {
       throw new Error(`cannot send ${type}: link ${this.peerId} is ${this.fsm.state}`);
     }
+    if (type === 'chunk.batch' && this.supports('batch')) {
+      const mode = this.supports('msgpack') ? 'msgpack' : this.supports('compact') ? 'compact' : undefined;
+      if (mode) {
+        const data = encodeBatchFrame(payload as PayloadByType['chunk.batch'], this.linkEpoch, mode);
+        this.sendData(data, meta.traceId);
+        return;
+      }
+    }
+    if (type === 'chunk_ack' && this.supports('ack')) {
+      const mode = this.supports('msgpack') ? 'msgpack' : this.supports('compact') ? 'compact' : undefined;
+      if (mode) {
+        const data = encodeAckFrame(payload as PayloadByType['chunk_ack'], this.linkEpoch, mode);
+        this.sendData(data, meta.traceId);
+        return;
+      }
+    }
     this.sendRaw({
       v: PROTOCOL_VERSION,
       id: randomUUID(),
@@ -121,6 +178,9 @@ export class PeerLink extends EventEmitter {
       to: this.peerId,
       traceId: meta.traceId ?? randomUUID(),
       corrId: meta.corrId,
+      epoch: this.linkEpoch || undefined,
+      origin: meta.origin,
+      depth: meta.depth,
       payload,
     });
   }
@@ -160,13 +220,53 @@ export class PeerLink extends EventEmitter {
   }
 
   private sendRaw(envelope: Envelope): void {
+    if (!isHandshakeEnvelope(envelope)) {
+      envelope.v = this.negotiatedProtocol;
+    }
+    this.sendData(encodeEnvelope(envelope), envelope.traceId);
+  }
+
+  private sendData(data: string | Uint8Array, _traceId?: string): void {
     if (this.socket.readyState !== 1) {
       throw new Error(`socket for peer ${this.peerId} is not open`);
     }
-    this.socket.send(encodeEnvelope(envelope));
+    this.socket.send(data);
   }
 
-  private handleRaw(data: Buffer | string): void {
+  private handleRaw(data: Buffer | string, isBinary: boolean): void {
+    const size = typeof data === 'string' ? Buffer.byteLength(data) : data.length;
+    if (size > 1024 * 1024) {
+      this.fail(new ProtocolError('frame too large', 'FRAME_TOO_LARGE'));
+      return;
+    }
+    const frame = decodeFrame(data, isBinary);
+    if (frame) {
+      if (!this.isActive) {
+        return;
+      }
+      if (!frame.epoch || frame.epoch !== this.linkEpoch) {
+        this.emit('stale', frame);
+        return;
+      }
+      const id = `${frame.type}:${frame.payload.sessionId}:${frame.payload.turnId ?? ''}:${frame.payload.seq}`;
+      if (this.dedupe.seen(id)) {
+        return;
+      }
+      const envelope: Envelope = {
+        v: this.negotiatedProtocol,
+        id,
+        type: frame.type,
+        ts: this.now(),
+        from: this.peerId,
+        to: this.localId,
+        traceId: id,
+        corrId: frame.payload.sessionId,
+        epoch: frame.epoch,
+        payload: frame.payload,
+      };
+      this.emit('message', envelope);
+      return;
+    }
     let envelope: Envelope;
     try {
       envelope = parseEnvelope(data);
@@ -191,6 +291,17 @@ export class PeerLink extends EventEmitter {
       }
       if (!this.isActive) {
         throw new ProtocolError(`received ${envelope.type} before link is active`, 'NOT_ACTIVE');
+      }
+      if (this.negotiatedProtocol >= 2) {
+        if (!envelope.epoch || envelope.epoch !== this.linkEpoch) {
+          this.logger.debug('stale or missing epoch dropped', { peerId: this.peerId, epoch: envelope.epoch });
+          this.emit('stale', envelope);
+          return;
+        }
+      } else if (envelope.epoch && this.linkEpoch && envelope.epoch !== this.linkEpoch) {
+        this.logger.debug('stale epoch dropped', { peerId: this.peerId, epoch: envelope.epoch });
+        this.emit('stale', envelope);
+        return;
       }
       if (envelope.type === 'ping') {
         this.send('pong', { t: (envelope.payload as { t: number }).t }, { traceId: envelope.traceId });
@@ -220,7 +331,17 @@ export class PeerLink extends EventEmitter {
           throw new ProtocolError('hello received in wrong state', 'UNEXPECTED_HELLO');
         }
         const challenge = this.responder.handleHello(envelope.payload as HelloPayload, this.peerId);
-        this.sendHandshake('challenge', challenge);
+        const remoteProtocol = this.responder.remoteProtocol;
+        this.negotiatedProtocol = Math.min(PROTOCOL_VERSION, remoteProtocol);
+        this.remoteKind = this.responder.remoteKind;
+        const remoteFeatures = this.responder.remoteFeatures;
+        this.negotiatedFeatures = this.localFeatures.filter((feature) => remoteFeatures.includes(feature));
+        this.sendHandshake('challenge', {
+          ...challenge,
+          protocol: PROTOCOL_VERSION,
+          kind: this.localKind,
+          features: this.localFeatures,
+        });
         this.fsm.transition('CHALLENGE_SENT');
         return;
       }
@@ -231,7 +352,13 @@ export class PeerLink extends EventEmitter {
         if (this.fsm.state !== 'CHALLENGE_SENT') {
           throw new ProtocolError('challenge received in wrong state', 'UNEXPECTED_CHALLENGE');
         }
-        const auth = this.initiator.handleChallenge(envelope.payload as ChallengePayload);
+        const initiator = this.initiator;
+        const auth = initiator.handleChallenge(envelope.payload as ChallengePayload);
+        this.negotiatedProtocol = Math.min(PROTOCOL_VERSION, initiator.remoteProtocol);
+        this.remoteKind = initiator.remoteKind;
+        this.negotiatedFeatures = this.localFeatures.filter((feature) =>
+          initiator.remoteFeatures.includes(feature),
+        );
         this.sendHandshake('auth', auth);
         this.fsm.transition('AUTH_PENDING');
         return;
@@ -244,6 +371,7 @@ export class PeerLink extends EventEmitter {
           throw new ProtocolError('auth received in wrong state', 'UNEXPECTED_AUTH');
         }
         const reply = this.responder.handleAuth(assertSealedPayload(envelope.payload), this.peerId);
+        this.linkEpoch = this.responder.linkId;
         this.fsm.transition('AUTH_PENDING');
         this.sendHandshake('auth_ok', reply as SealedPayload);
         this.markActive();
@@ -257,6 +385,7 @@ export class PeerLink extends EventEmitter {
           throw new ProtocolError('auth_ok received in wrong state', 'UNEXPECTED_AUTH_OK');
         }
         this.initiator.handleAuthOk(assertSealedPayload(envelope.payload));
+        this.linkEpoch = this.initiator.linkId;
         this.markActive();
         return;
       }
@@ -266,6 +395,9 @@ export class PeerLink extends EventEmitter {
   }
 
   private markActive(): void {
+    if (!this.linkEpoch) {
+      this.linkEpoch = `${this.peerId}-${Date.now()}`;
+    }
     this.fsm.transition('ACTIVE');
     this.lastPongAt = this.now();
     this.heartbeatTimer = setInterval(() => this.heartbeatTick(), this.heartbeatMs);
@@ -327,6 +459,10 @@ export class PeerLink extends EventEmitter {
     this.logger.info('peer link closed', { reason });
     this.emit('closed', { peerId: this.peerId, reason });
   }
+}
+
+function isHandshakeEnvelope(envelope: Envelope): boolean {
+  return isHandshakeType(envelope.type);
 }
 
 export { HandshakeError };

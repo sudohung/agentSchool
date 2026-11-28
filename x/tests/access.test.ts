@@ -77,6 +77,32 @@ describe('access layer', () => {
     expect(detailBody.messages.at(-1)).toMatchObject({ role: 'assistant', content: 'web reply' });
   }, 20000);
 
+  it('creates channel sessions and exposes pending interactions', async () => {
+    const { node } = await setupNode();
+    const base = `http://127.0.0.1:${node.port}`;
+    const created = await fetch(`${base}/api/sessions`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer secret-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'feishu chat', tags: ['local-only'], channel: 'feishu', externalRef: 'bot:chat-1' }),
+    });
+    expect(created.status).toBe(201);
+    const { session } = (await created.json()) as { session: { id: string; channel: string } };
+    expect(session.channel).toBe('feishu');
+
+    const listed = await fetch(`${base}/api/sessions?channel=feishu`, {
+      headers: { authorization: 'Bearer secret-token' },
+    });
+    const body = (await listed.json()) as { sessions: { id: string }[] };
+    expect(body.sessions.map((entry) => entry.id)).toContain(session.id);
+
+    const detail = await fetch(`${base}/api/sessions/${session.id}`, {
+      headers: { authorization: 'Bearer secret-token' },
+    });
+    const detailBody = (await detail.json()) as { session: { externalRef: string }; interactions: unknown[] };
+    expect(detailBody.session.externalRef).toBe('bot:chat-1');
+    expect(detailBody.interactions).toEqual([]);
+  });
+
   it('rejects web socket connections without a valid token', async () => {
     const { node } = await setupNode();
     await new Promise<void>((resolve) => {

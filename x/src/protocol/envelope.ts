@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   MESSAGE_TYPES,
   PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS,
   type Envelope,
   type MessageType,
   type PayloadByType,
@@ -18,7 +19,7 @@ export class ProtocolError extends Error {
 }
 
 const envelopeSchema = z.object({
-  v: z.literal(PROTOCOL_VERSION),
+  v: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   id: z.string().min(1),
   type: z.enum(MESSAGE_TYPES),
   ts: z.number().int().nonnegative(),
@@ -26,6 +27,9 @@ const envelopeSchema = z.object({
   to: z.string().min(1).optional(),
   traceId: z.string().min(1),
   corrId: z.string().min(1).optional(),
+  epoch: z.string().min(1).optional(),
+  origin: z.string().min(1).optional(),
+  depth: z.number().int().min(0).optional(),
   payload: z.unknown(),
 });
 
@@ -36,6 +40,9 @@ export interface CreateEnvelopeInput<T extends MessageType> {
   payload: PayloadByType[T];
   corrId?: string;
   traceId?: string;
+  epoch?: string;
+  origin?: string;
+  depth?: number;
 }
 
 export function createEnvelope<T extends MessageType>(input: CreateEnvelopeInput<T>): Envelope<PayloadByType[T]> {
@@ -48,6 +55,9 @@ export function createEnvelope<T extends MessageType>(input: CreateEnvelopeInput
     to: input.to,
     traceId: input.traceId ?? randomUUID(),
     corrId: input.corrId,
+    epoch: input.epoch,
+    origin: input.origin,
+    depth: input.depth,
     payload: input.payload,
   };
 }
@@ -79,6 +89,10 @@ export function parseEnvelope(raw: string | Buffer, maxBytes = DEFAULT_MAX_ENVEL
 
 export function isHandshakeType(type: MessageType): boolean {
   return type === 'hello' || type === 'challenge' || type === 'auth' || type === 'auth_ok';
+}
+
+export function supportsProtocol(version: number): boolean {
+  return (SUPPORTED_PROTOCOL_VERSIONS as readonly number[]).includes(version);
 }
 
 export function isHeartbeatType(type: MessageType): boolean {

@@ -1,0 +1,24 @@
+{
+  "profiles": [
+    {
+      "id": "agent:qwen-max",
+      "instanceId": "oc-1",
+      "baseUrl": "http://127.0.0.1:4097",
+      "model": "qwen4-max",
+      "agent": "build",
+      "tags": ["default", "java"],
+      "maxConcurrency": 2,
+      "readOnly": false,
+      "enabled": true
+    },
+    {
+      "id": "agent:frontend",
+      "instanceId": "oc-1",
+      "baseUrl": "http://127.0.0.1:4097",
+      "model": "glm-5.3",
+      "tags": ["frontend"],
+      "maxConcurrency": 1,
+      "enabled": true
+    }
+  ]
+}

@@ -5,17 +5,11 @@ import { loadConfig, ensureRuntimeDirs, type PeerConfig } from './config/config'
 import { PeerConfigStore } from './config/peerConfigStore';
 import { createLogger } from './logger';
 import { generateIdentity, fingerprintOfPublicKey } from './connection/crypto';
-import { NonceStore } from './connection/nonceStore';
-import { PeerManager } from './connection/peerManager';
-import { AgentPool } from './pool/pool';
-import { CapabilityRegistry } from './decision/registry';
-import { Router } from './decision/router';
-import { OpenAiLlmDecider } from './decision/llm';
-import { SessionManager, type PeerTransport } from './session/sessionManager';
 import { AccessServer } from './access/server';
+import { createXNode } from './core/node';
+import { WorkerPersistence } from './persistence/worker';
 import { openDatabase, closeDatabase } from './store/db';
 import { Store } from './store/dao';
-import type { CapabilityEntry } from './protocol/types';
 
 function parseFlags(args: string[]): Record<string, string> {
   const flags: Record<string, string> = {};
@@ -144,6 +138,7 @@ function cmdInit(args: string[]): void {
       heartbeatMs: 15000,
       handshakeNonceTtlMs: 30000,
       maxHop: 1,
+      maxDepth: 3,
     });
   }
   const agentsPath = join(dir, 'agents.json');
@@ -178,123 +173,44 @@ async function cmdServe(): Promise<void> {
   ensureRuntimeDirs(config);
   const db = openDatabase(join(config.dataDir, 'x.db'));
   const store = new Store(db);
-  const pool = new AgentPool({
-    instances: config.agents,
-    globalConcurrency: config.maxGlobalConcurrency,
-    logger,
-  });
-  const registry = new CapabilityRegistry({ local: () => pool.localCapabilities() });
-
-  let peerManager: PeerManager | undefined;
-  const peers: PeerTransport = {
-    isActive: (peerId) => peerManager?.isActive(peerId) ?? false,
-    sendTo: (peerId, type, payload, meta) => {
-      if (!peerManager) {
-        throw new Error('peer manager not ready');
-      }
-      peerManager.sendTo(peerId, type, payload, meta);
-    },
-    getActivePeerIds: () => peerManager?.getActivePeerIds() ?? [],
-  };
-
-  const router = new Router({
-    registry,
-    logger,
-    isPeerActive: (peerId) => peers.isActive(peerId),
-    loadOf: (agentId) => pool.status().find((s) => s.id === agentId)?.active ?? 0,
-    decider: config.llm ? new OpenAiLlmDecider({ config: config.llm, logger }) : undefined,
-  });
-
-  const sessions = new SessionManager({
-    nodeId: config.nodeId,
-    store,
-    pool,
-    registry,
-    router,
-    peers,
-    contextBudgetTokens: config.contextBudgetTokens,
-    logger,
-  });
-
-  peerManager = new PeerManager({
-    nodeId: config.nodeId,
-    identity: config.identity,
-    peers: config.peers,
-    nonceStore: new NonceStore({ ttlMs: config.handshakeNonceTtlMs }),
-    heartbeatMs: config.heartbeatMs,
-    logger,
-    localCapabilities: () => pool.localCapabilities(),
-    onMessage: async (envelope, link) => {
-      if (envelope.type === 'capability.update') {
-        const payload = envelope.payload as { version: number; entries: CapabilityEntry[] };
-        registry.setPeer(link.peerId, payload.entries, payload.version);
-        store.capabilities.replaceSource('peer', payload.entries, link.peerId);
-        return;
-      }
-      await sessions.handlePeerEnvelope(envelope, link.peerId);
-    },
-    onPeerActive: (peerId) => {
-      const peer = config.peers.find((p) => p.id === peerId);
-      if (peer) {
-        store.peers.upsert({
-          id: peer.id,
-          baseUrl: peer.url,
-          publicKeyFp: fingerprintOfPublicKey(peer.publicKey),
-          status: 'active',
-          lastSeen: Date.now(),
-        });
-      }
-      logger.info('peer active', { peerId });
-    },
-    onPeerClosed: (peerId) => {
-      store.peers.setStatus(peerId, 'closed');
-      registry.removePeer(peerId);
-      logger.info('peer closed', { peerId });
-    },
-  });
-
+  const transport = config.transport!;
+  const persistence = transport.persistence.enabled
+    ? new WorkerPersistence({
+        store,
+        dbPath: join(config.dataDir, 'x.db'),
+        config: transport.persistence,
+        logger,
+      })
+    : undefined;
+  const node = createXNode(config, { store, logger, persistence });
   const webDir = resolve(process.env.X_WEB_DIR ?? resolve(process.cwd(), 'web'));
   const peerConfigs = new PeerConfigStore(join(config.configDir, 'peers.json'));
   const access = new AccessServer({
     config,
     store,
-    pool,
-    registry,
-    sessions,
-    peers: peerManager,
+    pool: node.pool,
+    registry: node.registry,
+    sessions: node.sessions,
+    peers: node.peers,
     peerConfigs,
     webDir,
     logger,
   });
 
-  pool.start();
-  sessions.start();
-  peerManager.start();
-  store.capabilities.replaceSource('local', pool.localCapabilities());
-  for (const peer of config.peers) {
-    store.peers.upsert({
-      id: peer.id,
-      baseUrl: peer.url,
-      publicKeyFp: fingerprintOfPublicKey(peer.publicKey),
-      status: 'unknown',
-      lastSeen: 0,
-    });
-  }
+  node.start();
   await access.start();
   logger.info('X node started', {
     nodeId: config.nodeId,
     port: config.port,
     fingerprint: config.identity.fingerprint,
-    agents: pool.instanceIds,
+    agents: node.pool.instanceIds,
     peers: config.peers.map((p) => p.id),
   });
 
   const shutdown = async (signal: string) => {
     logger.info('shutting down', { signal });
     await access.stop();
-    await peerManager?.stop();
-    sessions.stop();
-    await pool.stop();
+    await node.stop();
     closeDatabase(db);
     process.exit(0);
   };

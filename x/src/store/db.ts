@@ -34,8 +34,87 @@ CREATE TABLE IF NOT EXISTS sessions (
   status TEXT NOT NULL,
   context_state TEXT,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'web',
+  external_ref TEXT,
+  profile_id TEXT,
+  agent_session_id TEXT,
+  queue_state TEXT NOT NULL DEFAULT 'idle',
+  turn_id TEXT,
+  origin TEXT,
+  depth INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS idx_sessions_external ON sessions (channel, external_ref);
+CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions (status);
+
+CREATE TABLE IF NOT EXISTS turns (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  prompt_id TEXT,
+  status TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  error_code TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_turns_session ON turns (session_id, started_at);
+
+CREATE TABLE IF NOT EXISTS peer_outbox (
+  id TEXT PRIMARY KEY,
+  peer_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  acked_at INTEGER,
+  UNIQUE (peer_id, session_id, turn_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_peer_outbox_pending ON peer_outbox (peer_id, status, seq);
+
+CREATE TABLE IF NOT EXISTS peer_inbox (
+  peer_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  key TEXT NOT NULL,
+  result TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (peer_id, kind, key)
+);
+
+CREATE TABLE IF NOT EXISTS peer_ack_watermark (
+  peer_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  last_acked_seq INTEGER NOT NULL,
+  PRIMARY KEY (peer_id, session_id, turn_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_peer_outbox_ack ON peer_outbox (peer_id, session_id, turn_id, seq);
+CREATE INDEX IF NOT EXISTS idx_peer_outbox_pending_seq ON peer_outbox (peer_id, seq) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_peer_outbox_acked ON peer_outbox (status, acked_at);
+
+CREATE TABLE IF NOT EXISTS peer_inbound_seq (
+  peer_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  last_seq INTEGER NOT NULL,
+  PRIMARY KEY (peer_id, session_id, turn_id)
+);
+
+CREATE TABLE IF NOT EXISTS pending_interactions (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_pending_interactions_session ON pending_interactions (session_id, status);
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
@@ -60,9 +139,33 @@ CREATE INDEX IF NOT EXISTS idx_pending_session ON pending_events (session_id, de
 export function openDatabase(path: string): Database {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA synchronous = NORMAL;');
+  db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
+  ensureColumns(db);
   return db;
+}
+
+function ensureColumns(db: Database): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(sessions)').all() as Record<string, unknown>[]).map((row) => String(row.name)),
+  );
+  const additions: [string, string][] = [
+    ['channel', "TEXT NOT NULL DEFAULT 'web'"],
+    ['external_ref', 'TEXT'],
+    ['profile_id', 'TEXT'],
+    ['agent_session_id', 'TEXT'],
+    ['queue_state', "TEXT NOT NULL DEFAULT 'idle'"],
+    ['turn_id', 'TEXT'],
+    ['origin', 'TEXT'],
+    ['depth', 'INTEGER NOT NULL DEFAULT 0'],
+  ];
+  for (const [name, definition] of additions) {
+    if (!columns.has(name)) {
+      db.exec(`ALTER TABLE sessions ADD COLUMN ${name} ${definition}`);
+    }
+  }
 }
 
 export function closeDatabase(db: Database): void {

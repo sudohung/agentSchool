@@ -1,0 +1,248 @@
+# X v0.3 Code Review
+
+> 审查时间：2026-11-28 ｜ 范围：`agentSchool/x` 当前未提交的 v0.3 改造
+> 验证：`tsc --noEmit` 通过；`vitest` 16 文件 / 75 用例通过。
+> 状态：仅 Review，未修改业务代码。
+
+## P0
+
+### FIX-001: peer 可越权注入事件/取消本地会话
+
+**File**: `src/session/sessionManager.ts:477-553`, `557-616`
+
+**Problem**: `chunk/tool/question/permission/done/error` 只按 `payload.sessionId` 找会话，没有校验该 session 是否属于当前 peer；`cancel` 在找不到 `${peerId}~sessionId` 时会回退到 `this.cancel(payload.sessionId)`，`session.close` 也会处理任意 `remoteOutbound`。已握手的 peer 可以篡改或取消 Web/Feishu 的本地会话。
+
+**Fix**: 所有跨节点事件与取消先做归属校验：`remoteOutbound.get(sessionId)?.peerId === peerId`，或 `session.channel==='peer' && session.peerId===peerId`。不匹配直接拒绝并审计；禁止 peer 走本地会话的 cancel/close。
+
+### FIX-002: 链路断开时 peer 结果不落 outbox，结果会丢
+
+**File**: `src/session/sessionManager.ts:1394-1414`
+
+**Problem**: `sendReliable` 在 `!peers.isActive(peerId)` 时直接 `return`，此时 chunk/done/error 既没写 `peer_outbox`，也没发送。执行中链路一断，最终结果永久丢失，违反 v0.2/v0.3 的可靠投递目标。
+
+**Fix**: 先 `outbox.add(...)`，再尝试发送；发送失败保留 pending。重连时按 pending 补推。
+
+### FIX-003: 真实运行路径没有启用 peer policy
+
+**File**: `src/core/node.ts:48-56`
+
+**Problem**: `createXNode` 构造的 `PeerTransport` 没有 `getPolicy`，而 `SessionManager.handleSessionOpen` 通过 `peers.getPolicy?.()` 读取策略。结果是 `canServe / allowedTags / maxSessions` 只在 `tests/helpers/testNode.ts` 生效，实际 `main` 启动时不生效。
+
+**Fix**: 在 node.ts 的 transport 中补 `getPolicy: (peerId) => peerManager?.getPolicy(peerId)`；并补一条走 `createXNode` 的 policy 测试。
+
+### FIX-004: 队列满时错误地终止当前 turn
+
+**File**: `src/session/sessionManager.ts:743`
+
+**Problem**: `enqueue` 发现队列满时调用 `fail(sessionId)`，`finishTurn` 会使用 `queue.current` 结束**正在执行**的 turn，并 reject 当前 completion；新消息本身也没有把错误返回给调用方/对端。
+
+**Fix**: 只拒绝新 item：更新该 turn 为 error、给对端发送 `error(QUEUE_TIMEOUT)`（inbound 场景），不要动当前 turn。
+
+## P1
+
+### FIX-005: cancel 后会话状态可能仍为 running
+
+**File**: `src/session/sessionManager.ts:826-829`
+
+**Problem**: `finishTurn(..., 'cancelled')` 只 emit status，不更新 `sessions.status`。远端取消或 cancel_ack 路径没有其他代码兜底时，DB 中状态会停留在 running。
+
+**Fix**: 在 `finishTurn` 内统一落库：done/error/cancelled/interrupted 都写对应 session.status；避免依赖 sink 各分支。
+
+### FIX-006: resume.state 查错会话方向
+
+**File**: `src/session/sessionManager.ts:623-636`
+
+**Problem**: resume 请求里的 `entry.sessionId` 是**对端持有的本端 outbound 会话 id**，查找却固定拼成 `${peerId}~${sessionId}`（inbound 命名）。导致返回 `unknown/lastSeq=0`，对端只能全量重放，resume 的收敛价值失效。
+
+**Fix**: 同时查 `sessions.get(entry.sessionId)`（outbound）和 `${peerId}~...`（inbound），按实际方向返回 lastSeq/resumable。
+
+### FIX-007: resume 无响应时 outbox 永不重放
+
+**File**: `src/session/sessionManager.ts` `onPeerActive` / `replayOutbox`
+
+**Problem**: 有 pending 且对端声明 resume 时，只发送 `resume` 后 return；若 resume.state 丢失或对端实现不完整，pending 永久阻塞。
+
+**Fix**: 为 resume 设置超时，超时后直接 replay；或先 replay 再接受重复（接收端有 inbound seq 去重）。
+
+### FIX-008: 入站会话断线未清理队列，可能触发空 execution
+
+**File**: `src/session/sessionManager.ts:672-700`, `790`
+
+**Problem**: `onPeerClosed` 对 `channel==='peer'` 只 finishExecution/改 interrupted，没有清空该 session 的 `queue.items`；`finishTurn` 会 `setImmediate(startNext)`，下一条 inbound prompt 启动时 execution 已被删除，`startNext` 的 `executionsByXSession.get(sessionId)!` 可能抛错。
+
+**Fix**: peer 关闭时先清 queue.items/current，再 finishExecution；`startNext` inbound 分支对 execution 缺失做显式失败并通知对端，不要用 `!`。
+
+### FIX-009: inbound prompt 先 ack 后入队，队列满时对端不知情
+
+**File**: `src/session/sessionManager.ts` `handleInboundPrompt`
+
+**Problem**: `prompt_ack` 在 `enqueue` 前发送；队列满或入队失败后仅本地报错，对端会认为任务已受理。
+
+**Fix**: 入队成功后再发 prompt_ack；失败发送 `error(QUEUE_TIMEOUT, retryable=true)`。
+
+### FIX-010: prompt 没有超时/重试，open 后 prompt 丢失会悬挂
+
+**File**: `src/session/sessionManager.ts` `runRemote` / `prompt_ack` 处理
+
+**Problem**: 发送 prompt 后不等待 prompt_ack，链路在 open 成功、prompt 丢失时会话悬挂；重连也不会重发未确认 prompt。
+
+**Fix**: 记录 pending prompt（turnId/promptId），prompt_ack 清除；重连时重发未确认 prompt（对端 promptId 幂等）。
+
+### FIX-011: outbox 无清理、无重试、attempts 不增长
+
+**File**: `src/store/dao.ts` `PeerOutboxStore`
+
+**Problem**: acked 行永久保留；发送失败时仅靠重连触发重放；`attempts` 从未更新，无法做退避/告警。
+
+**Fix**: 增加定期 prune（保留最近 N 天/N 条）、失败计数、退避扫描与最大重试；管理台暴露 pending 数。
+
+### FIX-012: 部分 peer policy 字段未生效
+
+**File**: `src/config/config.ts`, `src/session/sessionManager.ts`, `src/connection/peerLink.ts`
+
+**Problem**: `canCall / maxConcurrency / sessionTtlMs / requireWss` 只解析不使用；admin `parsePeerInput` 也不接收 `policy`，通过管理台新增的 peer 会丢策略。
+
+**Fix**: 路由器跳过 `canCall=false` 的 peer；限制 peer 并发与 TTL；`requireWss` 在接入时校验；admin 支持 policy 读写。
+
+### FIX-013: v2 消息未强制 epoch
+
+**File**: `src/connection/peerLink.ts:235-239`
+
+**Problem**: 只在双方都有 epoch 且不相等时丢弃；v2 链路收到不带 epoch 的消息仍会处理，旧链路消息可绕过隔离。
+
+**Fix**: `protocolVersion>=2` 的 ACTIVE 阶段要求 `envelope.epoch` 必须存在且匹配，否则丢弃并计数。
+
+## P2
+
+### FIX-014: sendMessage 在 queue 运行中返回 kind=user 时状态错乱
+
+**File**: `src/session/sessionManager.ts:278-297`
+
+**Problem**: 上一 turn 仍在跑时，新消息若路由为 user，会直接 `status=waiting` 并返回，绕过队列；`queueState` 仍是 running，后续状态不一致。
+
+**Fix**: user 决策也作为队列项（或被明确拒绝），不要并行改 session 状态。
+
+### FIX-015: finishTurn 未统一更新 session 状态
+
+**File**: `src/session/sessionManager.ts:815-835`
+
+**Problem**: done/error/cancelled 的状态主要依赖各 sink 写入，容易出现某条路径忘记落库（同 FIX-005）。中断路径才在 finishTurn 内写。
+
+**Fix**: finishTurn 作为唯一状态落库点，sink 只负责消息/事件。
+
+### FIX-016: 本地 turnId/promptId 重入会主键冲突
+
+**File**: `src/session/sessionManager.ts` `sendMessage`, `src/store/dao.ts` `TurnStore.create`
+
+**Problem**: 调用方传入重复 turnId 会 `turns` 主键冲突；本地 prompt 没有幂等表，只有 inbound 有 `peer_inbox`。
+
+**Fix**: turnId 冲突时返回已有结果或拒绝；promptId 本地也做去重记录。
+
+### FIX-017: pending interactions 不在终态统一清理
+
+**File**: `src/session/sessionManager.ts` local/peer sink
+
+**Problem**: 会话 done/error 时未 resolve 未处理的 question/permission；只有 approve/answer/cancel 会处理，历史 pending 会残留。
+
+**Fix**: finishTurn 终态时 `interactions.resolveAll(sessionId)`（或按过期时间清理）。
+
+### FIX-018: capability kind/features 未持久化
+
+**File**: `src/store/dao.ts` `CapabilityStore`
+
+**Problem**: v0.3 的 `kind/features` 只存在内存，重启后 registry/store 中的 peer 能力丢失这些字段，管理台无法区分 X/agentBot。
+
+**Fix**: capabilities 表加列并读写，迁移兼容旧表。
+
+### FIX-019: event log 只记录带 seq 的事件
+
+**File**: `src/session/sessionManager.ts` `emit`
+
+**Problem**: route/status/session/message 无 seq，不进入 replay；adapter 断线重连只能重建部分视图。
+
+**Fix**: 为所有 session 事件分配 seq（turn 外事件用独立 seq），或把 route/status 持久化。
+
+### FIX-020: 测试覆盖缺口
+
+**File**: `tests/*`
+
+**Problem**: 缺少 v1 peer 兼容、真实 `createXNode` policy、prompt 幂等、本地 agentSession 重启复用、resume 超时、epoch 缺失、queue 满、越权注入等用例；75 个用例通过不能覆盖以上 P0/P1。
+
+**Fix**: 按上述 FIX 增加回归用例，尤其 FIX-001/002/003/004。
+
+## Round 2（修复后复查新增）
+
+### FIX-021: queue 排队时把 session status 覆盖为 queued
+
+**File**: `src/session/sessionManager.ts` `enqueue`
+
+**Problem**: 当前 turn 仍在 running，仅因新消息入队就把 session.status 改成 queued，导致 API/UI 误判。测试 `queue.test` 暴露。
+
+**Fix**: 只更新 `queueState=queued`，status 保持 running；已完成。
+
+### FIX-022: stop 后 setImmediate 仍启动 next turn，DB 已关闭
+
+**File**: `src/session/sessionManager.ts` `stop/startNext/finishTurn/fail`
+
+**Problem**: `stop()` 清空后，之前调度的 `setImmediate(startNext)` 仍可能执行并访问已关闭的 SQLite，队列限流测试出现 `ERR_INVALID_STATE`。
+
+**Fix**: 增加 `stopping` 标志；startNext/enqueue/fail/next 调度检查；已完成。
+
+### FIX-023: peer 断开把历史已完成 inbound 会话改成 interrupted
+
+**File**: `src/session/sessionManager.ts` `onPeerClosed`
+
+**Problem**: channel=peer 分支无条件修改所有该 peer 会话，done/cancelled 历史也会被覆盖。
+
+**Fix**: 只处理 opening/routing/queued/running/waiting/cancelling 状态；已完成。
+
+### FIX-024: v1 peer 被 prompt 重试导致重复执行
+
+**File**: `src/session/sessionManager.ts` `runRemote/trackPrompt`
+
+**Problem**: v1 peer 不支持 prompt_ack，但本地仍启动 5s 重试，最多重复 3 次。
+
+**Fix**: 仅当 peer 协商出 `ack` 特性时跟踪/重试 prompt；已完成。
+
+### FIX-025: createXNode 真实路径启用 policy
+
+**File**: `src/core/node.ts`
+
+**Problem**: 已补 `getPolicy` 到 PeerTransport；`testNode` 已改为使用 `createXNode`，所有联邦测试都走真实装配路径。
+
+**Fix**: 已完成，policy 测试通过。
+
+## 建议修复顺序
+
+1. FIX-001 / 002 / 003 / 004（安全与结果丢失）
+2. FIX-005 / 006 / 007 / 008 / 009 / 010（会话生命周期与恢复）
+3. FIX-012 / 013（治理与链路隔离）
+4. P2 与测试补齐
+
+### Review 清单
+
+- [x] FIX-001 跨 peer 会话归属校验
+- [x] FIX-002 先落 outbox 再发送
+- [x] FIX-003 createXNode 启用 peer policy
+- [x] FIX-004 队列满只拒绝新 turn
+- [x] FIX-005 finishTurn 统一落状态
+- [x] FIX-006 resume.state 双向查找
+- [x] FIX-007 resume 超时回退重放
+- [x] FIX-008 peer 关闭清理 inbound 队列
+- [x] FIX-009 inbound 先入队后 ack
+- [x] FIX-010 prompt ack/重发
+- [x] FIX-011 outbox 清理/重试
+- [x] FIX-012 policy 字段生效 + admin 读写
+- [x] FIX-013 v2 强制 epoch
+- [ ] FIX-014 user 决策与队列
+- [ ] FIX-015 finishTurn 统一状态
+- [ ] FIX-016 本地 prompt 幂等
+- [ ] FIX-017 终态清理 pending interactions
+- [ ] FIX-018 capability kind/features 持久化
+- [ ] FIX-019 全事件 seq/replay
+- [ ] FIX-020 回归测试补齐
+- [x] FIX-021 queue 状态保持 running
+- [x] FIX-022 stop 后不再启动 next turn
+- [x] FIX-023 peer 断开不覆盖历史终态会话
+- [x] FIX-024 v1 peer 不做 prompt 重试
+- [x] FIX-025 createXNode 真实路径启用 policy

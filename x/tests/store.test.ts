@@ -43,6 +43,26 @@ describe('store', () => {
     expect(store.capabilities.list().filter((c) => c.source === 'peer')).toHaveLength(0);
   });
 
+  it('creates sessions with channel and external reference', () => {
+    const session = store.sessions.create({
+      ownerNode: 'x-a',
+      title: 't',
+      tags: ['x'],
+      status: 'routing',
+      channel: 'feishu',
+      externalRef: 'bot:chat',
+      profileId: 'p1',
+      origin: 'x-a',
+      depth: 1,
+    });
+    expect(store.sessions.findByExternalRef('feishu', 'bot:chat')?.id).toBe(session.id);
+    store.sessions.update(session.id, { agentSessionId: 'oc-s', queueState: 'running' });
+    const updated = store.sessions.get(session.id)!;
+    expect(updated.channel).toBe('feishu');
+    expect(updated.agentSessionId).toBe('oc-s');
+    expect(updated.queueState).toBe('running');
+  });
+
   it('creates sessions and updates them', () => {
     const session = store.sessions.create({ ownerNode: 'x-a', title: 't', tags: ['x'], status: 'routing' });
     expect(store.sessions.get(session.id)?.status).toBe('routing');
@@ -61,6 +81,33 @@ describe('store', () => {
     expect(first.seq).toBe(1);
     expect(second.seq).toBe(2);
     expect(store.messages.list(session.id).map((m) => m.content)).toEqual(['hi', 'hello']);
+  });
+
+  it('stores turns, outbox, inbound seq and pending interactions', () => {
+    const session = store.sessions.create({ ownerNode: 'x-b', channel: 'peer', peerId: 'x-a' });
+    store.turns.create({ id: 'turn-1', sessionId: session.id, promptId: 'p1' });
+    store.turns.update('turn-1', { status: 'done', finishedAt: 123 });
+    expect(store.turns.get('turn-1')?.status).toBe('done');
+
+    store.outbox.add({ peerId: 'x-a', sessionId: session.id, turnId: 'turn-1', seq: 1, type: 'chunk', payload: { a: 1 } });
+    expect(store.outbox.listPending('x-a')).toHaveLength(1);
+    store.outbox.markAcked('x-a', session.id, 'turn-1', 1);
+    expect(store.outbox.listPending('x-a')).toHaveLength(0);
+
+    expect(store.inboundSeq.accept('x-a', session.id, 'turn-1', 1)).toBe(true);
+    expect(store.inboundSeq.accept('x-a', session.id, 'turn-1', 1)).toBe(false);
+    expect(store.inboundSeq.lastSeq('x-a', session.id, 'turn-1')).toBe(1);
+
+    store.interactions.add({
+      sessionId: session.id,
+      channel: 'peer',
+      kind: 'question',
+      externalId: 'q1',
+      payload: { text: 'which?' },
+    });
+    expect(store.interactions.listBySession(session.id)).toHaveLength(1);
+    store.interactions.resolve(session.id, 'question', 'q1');
+    expect(store.interactions.listBySession(session.id)).toHaveLength(0);
   });
 
   it('tracks pending events until delivered', () => {
