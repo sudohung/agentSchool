@@ -93,6 +93,8 @@ interface Execution {
   timer?: NodeJS.Timeout;
   idleTimer?: NodeJS.Timeout;
   finished: boolean;
+  lastCompletedTurnId?: string;
+  reconciling?: boolean;
 }
 
 interface PendingRemoteOpen {
@@ -155,6 +157,7 @@ export class SessionManager {
     { peerId: string; payload: PayloadByType['prompt']; meta: SendMeta; attempts: number; timer?: NodeJS.Timeout }
   >();
   private outboxTimer?: NodeJS.Timeout;
+  private reconcileTimer?: NodeJS.Timeout;
   private readonly executionTimeoutMs: number;
   private readonly openTimeoutMs: number;
   private readonly sessionIdleTtlMs: number;
@@ -176,6 +179,13 @@ export class SessionManager {
     this.maxQueuePerSession = options.maxQueuePerSession ?? 16;
     this.transport = options.transport ?? resolveTransport();
     this.persistence = options.persistence ?? new InlinePersistence(options.store);
+    this.options.pool.onClientReconnect?.((profileId, client) => {
+      for (const execution of this.executions.values()) {
+        if (!execution.finished && execution.profileId === profileId && execution.client === client) {
+          void this.reconcileExecution(execution);
+        }
+      }
+    });
   }
 
   start(): void {
@@ -191,6 +201,10 @@ export class SessionManager {
     this.persistence.pruneAcked?.();
     this.outboxTimer = setInterval(() => this.retryOutbox(), 10000);
     this.outboxTimer.unref?.();
+    this.reconcileTimer = setInterval(() => {
+      void this.reconcileActiveExecutions();
+    }, 15000);
+    this.reconcileTimer.unref?.();
   }
 
   stop(): void {
@@ -199,6 +213,10 @@ export class SessionManager {
     if (this.outboxTimer) {
       clearInterval(this.outboxTimer);
       this.outboxTimer = undefined;
+    }
+    if (this.reconcileTimer) {
+      clearInterval(this.reconcileTimer);
+      this.reconcileTimer = undefined;
     }
     for (const batcher of this.batches.values()) batcher.close();
     this.batches.clear();
@@ -1787,6 +1805,7 @@ export class SessionManager {
     }
     execution.turnId = item.turnId;
     execution.promptId = item.promptId;
+    execution.lastCompletedTurnId = undefined;
     execution.finalText = '';
     execution.partTexts.clear();
     execution.seq = 0;
@@ -2052,6 +2071,42 @@ export class SessionManager {
     return execution;
   }
 
+  private async reconcileActiveExecutions(): Promise<void> {
+    await Promise.all([...this.executions.values()].map((execution) => this.reconcileExecution(execution)));
+  }
+
+  private async reconcileExecution(execution: Execution): Promise<void> {
+    if (execution.finished || execution.reconciling) return;
+    const snapshot = execution.client.getSessionSnapshot;
+    if (!snapshot) return;
+    execution.reconciling = true;
+    try {
+      const state = await snapshot(execution.ocSessionId, execution.startedAt);
+      if (state.state === 'idle') {
+        if (state.text && !execution.finalText) {
+          execution.finalText = state.text;
+        }
+        if (execution.kind === 'inbound') {
+          this.completeInboundTurn(execution);
+        } else {
+          this.completeExecution(execution);
+        }
+      } else if (state.state === 'error') {
+        this.finishExecution(execution, new Error(state.error ?? 'opencode execution failed'));
+      } else if (state.state === 'missing') {
+        this.finishExecution(execution, new Error('opencode session is missing'));
+      }
+    } catch (error) {
+      this.log.warn('execution reconcile failed', {
+        sessionId: execution.xSessionId,
+        ocSessionId: execution.ocSessionId,
+        error: (error as Error).message,
+      });
+    } finally {
+      execution.reconciling = false;
+    }
+  }
+
   private handleOpencodeEvent(event: OpencodeEvent): void {
     const props = event.properties ?? {};
     const ocSessionId = extractSessionId(props);
@@ -2132,6 +2187,10 @@ export class SessionManager {
     if (execution.finished) {
       return;
     }
+    if (execution.lastCompletedTurnId && execution.lastCompletedTurnId === execution.turnId) {
+      return;
+    }
+    execution.lastCompletedTurnId = execution.turnId;
     if (execution.timer) {
       clearTimeout(execution.timer);
     }

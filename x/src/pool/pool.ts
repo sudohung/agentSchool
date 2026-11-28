@@ -4,7 +4,7 @@ import { deriveProfiles } from '../config/config';
 import { createLogger, silentLogger, type Logger } from '../logger';
 import type { CapabilityEntry } from '../protocol/types';
 import { CircuitBreaker } from './circuitBreaker';
-import { OpencodeClient, type OpencodeEvent } from './opencodeClient';
+import { OpencodeClient, type OpencodeEvent, type OpencodeSessionSnapshot } from './opencodeClient';
 import { Semaphore } from './semaphore';
 
 export interface AgentClient {
@@ -14,6 +14,7 @@ export interface AgentClient {
   abort(sessionId: string): Promise<void>;
   replyPermission(sessionId: string, permissionId: string, response: 'once' | 'always' | 'reject'): Promise<void>;
   answerQuestion(sessionId: string, questionId: string, text: string): Promise<void>;
+  getSessionSnapshot?(sessionId: string, startedAt?: number): Promise<OpencodeSessionSnapshot>;
   onEvent(listener: (event: OpencodeEvent) => void): () => void;
   startEvents(): void;
   stopEvents(): void;
@@ -35,6 +36,7 @@ interface InstanceRuntime {
   client: AgentClient;
   breaker: CircuitBreaker;
   healthy: boolean;
+  streamHealthy: boolean;
 }
 
 interface ProfileEntry {
@@ -69,6 +71,7 @@ export interface ProfileConfigView extends Omit<AgentProfileConfig, 'token' | 'p
   configured: boolean;
   builtin?: boolean;
   healthy?: boolean;
+  streamHealthy?: boolean;
   active?: number;
   queued?: number;
   breaker?: string;
@@ -92,6 +95,7 @@ export interface PoolStatus {
   internal?: boolean;
   model?: string;
   healthy: boolean;
+  streamHealthy?: boolean;
   active: number;
   queued: number;
   breaker: string;
@@ -122,6 +126,7 @@ export class AgentPool {
   private readonly acquireTimeoutMs: number;
   private readonly maxQueueSize: number;
   private readonly waiters: PoolWaiter[] = [];
+  private readonly reconnectListeners = new Set<(profileId: string, client: AgentClient) => void>();
   private healthTimer?: NodeJS.Timeout;
   private started = false;
 
@@ -160,15 +165,21 @@ export class AgentPool {
       runtime = undefined;
     }
     if (!runtime) {
-      const client =
-        this.options.clientFactory?.(profile, this.logger) ??
-        new OpencodeClient({
+      let client: AgentClient;
+      if (this.options.clientFactory) {
+        client = this.options.clientFactory(profile, this.logger);
+      } else {
+        client = new OpencodeClient({
           baseUrl: profile.baseUrl,
           token: profile.token,
           password: profile.password,
           version: profile.version,
           logger: this.logger,
+          onStreamOpen: () => this.recordStreamOpen(profile.id),
+          onStreamFailure: (error) => this.recordStreamFailure(profile.id, error),
+          onReconnect: () => this.notifyReconnect(profile.id, client),
         });
+      }
       runtime = {
         instanceId: profile.instanceId,
         baseUrl: profile.baseUrl,
@@ -178,6 +189,7 @@ export class AgentPool {
         client,
         breaker: new CircuitBreaker(),
         healthy: true,
+        streamHealthy: true,
       };
       this.runtimes.set(profile.instanceId, runtime);
       previousRuntime?.client.stopEvents();
@@ -217,6 +229,7 @@ export class AgentPool {
         configured: true,
         builtin: isBuiltinDecisionProfile(profile.id),
         healthy: entry?.runtime.healthy,
+        streamHealthy: entry?.runtime.streamHealthy,
         active: entry?.semaphore.activeCount,
         queued: entry ? this.queuedFor(entry) : undefined,
         breaker: entry?.runtime.breaker.state,
@@ -355,6 +368,42 @@ export class AgentPool {
     return [...this.profiles.keys()];
   }
 
+  onClientReconnect(listener: (profileId: string, client: AgentClient) => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => this.reconnectListeners.delete(listener);
+  }
+
+  private notifyReconnect(profileId: string, client: AgentClient): void {
+    for (const listener of this.reconnectListeners) {
+      try {
+        listener(profileId, client);
+      } catch (error) {
+        this.logger.warn('reconnect listener failed', { profileId, error: (error as Error).message });
+      }
+    }
+  }
+
+  private recordStreamOpen(profileId: string): void {
+    const entry = this.profiles.get(profileId);
+    if (!entry) return;
+    entry.runtime.streamHealthy = true;
+    entry.runtime.breaker.success();
+  }
+
+  private recordStreamFailure(profileId: string, error: Error): void {
+    const entry = this.profiles.get(profileId);
+    if (!entry) return;
+    entry.runtime.streamHealthy = false;
+    entry.runtime.breaker.failure();
+    entry.runtime.healthy = entry.runtime.breaker.allow();
+    entry.version += 1;
+    this.logger.warn('agent event stream unhealthy', {
+      profileId,
+      error: error.message,
+      breaker: entry.runtime.breaker.state,
+    });
+  }
+
   getClient(profileOrInstanceId: string): AgentClient | undefined {
     return this.profiles.get(profileOrInstanceId)?.runtime.client ?? this.runtimes.get(profileOrInstanceId)?.client;
   }
@@ -428,6 +477,7 @@ export class AgentPool {
         entry.config.enabled &&
         (options.includeInternal === true || !entry.config.internal) &&
         entry.runtime.healthy &&
+        entry.runtime.streamHealthy &&
         entry.runtime.breaker.allow(),
     );
     const requested = options.profileId ?? options.instanceId;
@@ -593,7 +643,7 @@ export class AgentPool {
       tags: entry.config.tags,
       model: entry.config.model,
       maxConcurrency: entry.config.maxConcurrency,
-      status: entry.runtime.healthy
+      status: entry.runtime.healthy && entry.runtime.streamHealthy
         ? entry.runtime.breaker.state === 'closed'
           ? 'healthy'
           : 'degraded'
@@ -611,6 +661,7 @@ export class AgentPool {
       internal: entry.config.internal ?? false,
       model: entry.config.model,
       healthy: entry.runtime.healthy,
+      streamHealthy: entry.runtime.streamHealthy,
       active: entry.semaphore.activeCount,
       queued: this.queuedFor(entry),
       breaker: entry.runtime.breaker.state,
