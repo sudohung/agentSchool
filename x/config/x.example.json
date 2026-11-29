@@ -44,6 +44,8 @@
     }
   },
   "agentFile": "xagent.md",
+  "peerPsk": "w7sTsk8LF5NvrqgfU7HOJmnaXAerkGVkGDGaTOYOHHY",
+  "peerPskId": "x-net-ea0d3ea5",
   "routing": {
     "peerSelection": {
       "provider": "agent-pool",
