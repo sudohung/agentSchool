@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { createLogger, silentLogger, type Logger } from '../logger';
+import { createLogger, errorFields, silentLogger, type Logger } from '../logger';
 import type { OpencodeVersion } from '../config/config';
 import type { QuestionField } from '../protocol/types';
 
@@ -124,7 +124,8 @@ export class OpencodeClient {
       const version = await this.ensureVersion();
       const response = await this.request('GET', version === 'v2' ? '/api/info' : '/session?limit=1', undefined, version);
       return response.ok;
-    } catch {
+    } catch (error) {
+      this.log.debug('opencode health check failed', { ...errorFields(error), baseUrl: this.baseUrl });
       return false;
     }
   }
@@ -353,8 +354,9 @@ export class OpencodeClient {
       }
       // 400/401/403 describe an unusable or unauthenticated endpoint, not v1.
       return 'v1';
-    } catch {
+    } catch (error) {
       // Probe timeout/network errors are not cached; retry on the next use.
+      this.log.debug('opencode version probe failed', { ...errorFields(error), baseUrl: this.baseUrl });
       return 'v1';
     } finally {
       clearTimeout(timer);
@@ -474,8 +476,12 @@ export class OpencodeClient {
       if (event && typeof event.type === 'string') {
         this.emitter.emit('event', event);
       }
-    } catch {
-      // ignore malformed frames
+    } catch (error) {
+      this.log.debug('opencode malformed event frame ignored', {
+        ...errorFields(error),
+        baseUrl: this.baseUrl,
+        bytes: Buffer.byteLength(raw),
+      });
     }
   }
 
@@ -499,7 +505,13 @@ export class OpencodeClient {
       const response = await this.request('GET', path, undefined, version);
       if (!response.ok) return undefined;
       return await response.json().catch(() => undefined);
-    } catch {
+    } catch (error) {
+      this.log.debug('opencode optional request failed', {
+        ...errorFields(error),
+        baseUrl: this.baseUrl,
+        path,
+        version,
+      });
       return undefined;
     }
   }

@@ -274,7 +274,15 @@ export class PeerManager {
   sendTo<T extends MessageType>(peerId: string, type: T, payload: PayloadByType[T], meta: SendMeta = {}): void {
     const link = this.links.get(peerId);
     if (!link || !link.isActive) {
-      throw new Error(`peer ${peerId} is not connected`);
+      const error = new Error(`peer ${peerId} is not connected`);
+      this.logger.warn('peer send failed', {
+        ...errorFields(error),
+        peerId,
+        type,
+        state: link?.state ?? 'missing',
+        traceId: meta.traceId,
+      });
+      throw error;
     }
     link.send(type, payload, meta);
   }
@@ -288,7 +296,7 @@ export class PeerManager {
       try {
         link.send('capability.update', { version: Date.now(), entries });
       } catch (error) {
-        this.logger.warn('failed to push capabilities', { peerId: link.peerId, error: (error as Error).message });
+        this.logger.warn('failed to push capabilities', { peerId: link.peerId, ...errorFields(error) });
       }
     }
   }
@@ -314,11 +322,11 @@ export class PeerManager {
       }
       cleanup();
       if (error) {
-        this.logger.warn('inbound peer rejected', { remote, error: error.message });
+        this.logger.warn('inbound peer rejected', { remote, ...errorFields(error) });
         try {
           socket.close(1008, error.message.slice(0, 100));
-        } catch {
-          // ignore
+        } catch (closeError) {
+          this.logger.debug('inbound peer close failed', { remote, ...errorFields(closeError) });
         }
       }
     };
@@ -440,12 +448,23 @@ export class PeerManager {
     });
 
     socket.on('error', (error) => {
-      if (!opened) {
-        this.logger.warn('dial failed', { peerId: peer.id, error: error.message });
-      }
+      this.logger.warn(opened ? 'peer socket error' : 'dial failed', {
+        ...errorFields(error),
+        peerId: peer.id,
+        url: peer.url,
+        opened,
+        readyState: socket.readyState,
+      });
     });
 
-    socket.on('close', () => {
+    socket.on('close', (code?: unknown, reason?: unknown) => {
+      this.logger.debug('peer socket closed', {
+        peerId: peer.id,
+        code: typeof code === 'number' ? code : undefined,
+        reason: typeof reason === 'string' ? reason : undefined,
+        opened,
+        readyState: socket.readyState,
+      });
       if (!opened) {
         this.backoff(peer);
       }
@@ -478,7 +497,7 @@ export class PeerManager {
       link.send('peer.describe', descriptor);
       state.attempts += 1;
     } catch (error) {
-      this.logger.warn('failed to send peer descriptor', { peerId: link.peerId, error: (error as Error).message });
+      this.logger.warn('failed to send peer descriptor', { peerId: link.peerId, ...errorFields(error) });
     }
     if (state.timer) clearTimeout(state.timer);
     const timeout = this.options.describeTimeoutMs ?? 5000;
@@ -505,7 +524,7 @@ export class PeerManager {
         link.send('capability.update', { version: Date.now(), entries: this.options.localCapabilities() });
         state.capabilitySent = true;
       } catch (error) {
-        this.logger.warn('failed to send capabilities', { peerId: link.peerId, error: (error as Error).message });
+        this.logger.warn('failed to send capabilities', { peerId: link.peerId, ...errorFields(error) });
       }
     }
     this.options.onPeerReady?.(link.peerId);
@@ -521,8 +540,8 @@ export class PeerManager {
         this.logger.warn('invalid peer descriptor', { peerId: link.peerId, error });
         try {
           link.send('peer.describe.ack', { hash: '', accepted: false });
-        } catch {
-          // ignore
+        } catch (sendError) {
+          this.logger.debug('failed to send invalid-descriptor ack', { peerId: link.peerId, ...errorFields(sendError) });
         }
         return true;
       }
@@ -535,8 +554,8 @@ export class PeerManager {
       this.options.onDescriptor?.(link.peerId, descriptor);
       try {
         link.send('peer.describe.ack', { hash: descriptor.hash, accepted: true });
-      } catch {
-        // ignore
+      } catch (error) {
+        this.logger.debug('failed to send descriptor ack', { peerId: link.peerId, ...errorFields(error) });
       }
       this.markReady(link, state);
       return true;
@@ -547,14 +566,14 @@ export class PeerManager {
       if (local && payload.knownHash === local.hash) {
         try {
           link.send('peer.describe.ack', { hash: local.hash, accepted: true });
-        } catch {
-          // ignore
+        } catch (error) {
+          this.logger.debug('failed to send descriptor ack', { peerId: link.peerId, ...errorFields(error) });
         }
       } else if (local) {
         try {
           link.send('peer.describe', local);
-        } catch {
-          // ignore
+        } catch (error) {
+          this.logger.debug('failed to send descriptor', { peerId: link.peerId, ...errorFields(error) });
         }
       }
       return true;
@@ -603,7 +622,12 @@ export class PeerManager {
     });
 
     link.on('linkError', (error: Error) => {
-      this.logger.warn('peer link error', { peerId: link.peerId, error: error.message });
+      this.logger.warn('peer link error', {
+        ...errorFields(error),
+        peerId: link.peerId,
+        state: link.state,
+        epoch: link.epoch || undefined,
+      });
     });
 
     link.on('closed', () => {

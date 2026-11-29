@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { Identity } from '../config/config';
-import { createLogger, type Logger } from '../logger';
+import { createLogger, errorFields, type Logger } from '../logger';
 import { Deduplicator, type DeduplicatorOptions } from '../protocol/dedupe';
 import { encodeEnvelope, parseEnvelope, isHandshakeType, ProtocolError } from '../protocol/envelope';
 import type {
@@ -121,9 +121,22 @@ export class PeerLink extends EventEmitter {
     this.socket.on('message', (data: unknown, isBinary?: unknown) =>
       this.handleRaw(data as Buffer | string, Boolean(isBinary)),
     );
-    this.socket.on('close', () => this.handleSocketClose('socket closed'));
+    this.socket.on('close', (code?: unknown, reason?: unknown) => {
+      this.handleSocketClose(
+        typeof reason === 'string' && reason
+          ? `socket closed (${String(code ?? '')}): ${reason}`
+          : `socket closed${code === undefined ? '' : ` (${String(code)})`}`,
+      );
+    });
     this.socket.on('error', (error: unknown) => {
-      this.emit('linkError', error instanceof Error ? error : new Error(String(error)));
+      const normalized = error instanceof Error ? error : new Error(String(error));
+      this.logger.warn('peer socket error', {
+        ...errorFields(normalized),
+        state: this.fsm.state,
+        epoch: this.linkEpoch || undefined,
+        readyState: this.socket.readyState,
+      });
+      this.emit('linkError', normalized);
     });
   }
 
@@ -176,6 +189,13 @@ export class PeerLink extends EventEmitter {
 
   send<T extends MessageType>(type: T, payload: PayloadByType[T], meta: SendMeta = {}): void {
     if (!this.isActive) {
+      this.logger.debug('peer send skipped: link not active', {
+        type,
+        state: this.fsm.state,
+        epoch: this.linkEpoch || undefined,
+        readyState: this.socket.readyState,
+        traceId: meta.traceId,
+      });
       throw new Error(`cannot send ${type}: link ${this.peerId} is ${this.fsm.state}`);
     }
     if (type === 'chunk.batch' && this.supports('batch')) {
@@ -219,14 +239,23 @@ export class PeerLink extends EventEmitter {
         this.fsm.transition('DRAINING');
       }
       this.fsm.transition('CLOSED');
-    } catch {
-      // ignore illegal transition during teardown
+    } catch (error) {
+      this.logger.debug('peer link state transition during close failed', {
+        ...errorFields(error),
+        state: this.fsm.state,
+        epoch: this.linkEpoch || undefined,
+      });
     }
     this.stopHeartbeat();
     try {
       this.socket.close(1000, reason);
-    } catch {
-      // ignore
+    } catch (error) {
+      this.logger.debug('peer socket close failed', {
+        ...errorFields(error),
+        state: this.fsm.state,
+        epoch: this.linkEpoch || undefined,
+        readyState: this.socket.readyState,
+      });
     }
     this.emitClosed(reason);
   }
@@ -260,11 +289,30 @@ export class PeerLink extends EventEmitter {
     this.sendData(data, traceId);
   }
 
-  private sendData(data: string | Uint8Array, _traceId?: string): void {
+  private sendData(data: string | Uint8Array, traceId?: string): void {
     if (this.socket.readyState !== 1) {
-      throw new Error(`socket for peer ${this.peerId} is not open`);
+      const error = new Error(`socket for peer ${this.peerId} is not open`);
+      this.logger.warn('peer send failed: socket not open', {
+        ...errorFields(error),
+        state: this.fsm.state,
+        epoch: this.linkEpoch || undefined,
+        readyState: this.socket.readyState,
+        traceId,
+      });
+      throw error;
     }
-    this.socket.send(data);
+    try {
+      this.socket.send(data);
+    } catch (error) {
+      this.logger.warn('peer send failed', {
+        ...errorFields(error),
+        state: this.fsm.state,
+        epoch: this.linkEpoch || undefined,
+        readyState: this.socket.readyState,
+        traceId,
+      });
+      throw error;
+    }
   }
 
   private handleRaw(rawData: Buffer | string, rawIsBinary: boolean): void {
@@ -291,14 +339,25 @@ export class PeerLink extends EventEmitter {
     }
     if (frame) {
       if (!this.isActive) {
+        this.logger.debug('framed message dropped: link not active', {
+          type: frame.type,
+          state: this.fsm.state,
+          epoch: frame.epoch,
+        });
         return;
       }
       if (!frame.epoch || frame.epoch !== this.linkEpoch) {
+        this.logger.debug('stale frame dropped', {
+          type: frame.type,
+          frameEpoch: frame.epoch,
+          epoch: this.linkEpoch || undefined,
+        });
         this.emit('stale', frame);
         return;
       }
       const id = `${frame.type}:${frame.payload.sessionId}:${frame.payload.turnId ?? ''}:${frame.payload.seq}`;
       if (this.dedupe.seen(id)) {
+        this.logger.debug('duplicate frame dropped', { id, type: frame.type });
         return;
       }
       const envelope: Envelope = {
@@ -494,8 +553,13 @@ export class PeerLink extends EventEmitter {
     }
     try {
       this.send('ping', { t: this.now() });
-    } catch {
-      // closed underneath us; close handler will clean up
+    } catch (error) {
+      this.logger.debug('peer heartbeat send failed', {
+        ...errorFields(error),
+        state: this.fsm.state,
+        epoch: this.linkEpoch || undefined,
+        readyState: this.socket.readyState,
+      });
     }
   }
 
@@ -507,7 +571,13 @@ export class PeerLink extends EventEmitter {
   }
 
   private fail(error: Error): void {
-    this.logger.warn('peer link failure', { error: error.message });
+    this.logger.warn('peer link failure', {
+      ...errorFields(error),
+      code: error instanceof ProtocolError ? error.code : undefined,
+      state: this.fsm.state,
+      epoch: this.linkEpoch || undefined,
+      readyState: this.socket.readyState,
+    });
     this.emit('linkError', error);
     this.close(error.message);
   }
@@ -521,9 +591,19 @@ export class PeerLink extends EventEmitter {
       if (this.fsm.state !== 'CLOSED') {
         this.fsm.transition('CLOSED');
       }
-    } catch {
-      // ignore
+    } catch (error) {
+      this.logger.debug('peer link close transition failed', {
+        ...errorFields(error),
+        state: this.fsm.state,
+        epoch: this.linkEpoch || undefined,
+      });
     }
+    this.logger.info('peer socket closed', {
+      reason,
+      state: this.fsm.state,
+      epoch: this.linkEpoch || undefined,
+      readyState: this.socket.readyState,
+    });
     this.emitClosed(reason);
   }
 

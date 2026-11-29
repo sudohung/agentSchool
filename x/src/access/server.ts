@@ -107,6 +107,16 @@ export class AccessServer {
     this.adminServer = createServer((req, res) => {
       void this.handleHttp(req, res, 'admin').catch((error) => this.failHttp(res, error));
     });
+    this.server.on('clientError', (error, socket) => {
+      this.log.warn('http client error', { ...errorFields(error), scope: 'web' });
+      if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+      else socket.destroy();
+    });
+    this.adminServer.on('clientError', (error, socket) => {
+      this.log.warn('http client error', { ...errorFields(error), scope: 'admin' });
+      if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+      else socket.destroy();
+    });
 
     const transport = this.options.config.transport ?? resolveTransport();
     const perMessageDeflate = transport.compression.perMessageDeflate
@@ -128,6 +138,7 @@ export class AccessServer {
       }
       if (url.pathname === '/ws') {
         if (!this.authorized(req, url)) {
+          this.log.warn('websocket auth rejected', { path: url.pathname, remoteAddress: req.socket.remoteAddress });
           socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();
           return;
@@ -135,6 +146,7 @@ export class AccessServer {
         this.wsServer?.handleUpgrade(req, socket, head, (ws) => this.onWebClient(ws, req));
         return;
       }
+      this.log.debug('websocket upgrade rejected: unknown path', { path: url.pathname });
       socket.destroy();
     });
 
@@ -188,7 +200,25 @@ export class AccessServer {
       bytesOut: 0,
       lastSeenAt: Date.now(),
     });
-    ws.on('close', () => this.clients.delete(ws));
+    ws.on('error', (error) => {
+      const metrics = this.clients.get(ws);
+      this.log.warn('websocket client error', {
+        ...errorFields(error),
+        clientId: metrics?.id,
+        remoteAddress: metrics?.remoteAddress,
+        readyState: ws.readyState,
+      });
+    });
+    ws.on('close', (code, reason) => {
+      const metrics = this.clients.get(ws);
+      this.log.debug('websocket client closed', {
+        clientId: metrics?.id,
+        remoteAddress: metrics?.remoteAddress,
+        code,
+        reason: reason?.toString() || undefined,
+      });
+      this.clients.delete(ws);
+    });
     let messageChain = Promise.resolve();
     ws.on('message', (raw) => {
       const metrics = this.clients.get(ws);
