@@ -168,10 +168,20 @@ describe('admin console API', () => {
     expect(health.status).toBe(200);
     await sleep(400);
     const list = await fetch(`${apiBase(node)}/api/admin/peers`, { headers: authHeaders() });
-    const body = (await list.json()) as { peers: { id: string; active: boolean; attempts: number }[] };
+    const body = (await list.json()) as {
+      peers: {
+        id: string;
+        active: boolean;
+        attempts: number;
+        lastError?: { message: string; source: string; at: number };
+      }[];
+    };
     const peer = body.peers.find((p) => p.id === 'x-down');
     expect(peer?.active).toBe(false);
     expect(peer?.attempts).toBeGreaterThan(0);
+    expect(peer?.lastError).toMatchObject({ source: 'dial' });
+    expect(peer?.lastError?.message).toBeTruthy();
+    expect(peer?.lastError?.at).toBeTypeOf('number');
   });
 });
 

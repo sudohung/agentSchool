@@ -38,6 +38,9 @@ document.getElementById('loginForm').onsubmit = async (event) => {
 };
 async function boot() {
   await loadGateConfig();
+  if (new URLSearchParams(location.search).get('expired') === '1') {
+    showError('管理会话已过期，请重新登录');
+  }
   const adminToken = localStorage.getItem('x-admin-token') || '';
   if (!adminToken) return;
   try {

@@ -289,6 +289,11 @@ export class AccessServer {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
 
+    if (scope === 'web' && path === '/index.html') {
+      res.writeHead(302, { location: '/chat.html', 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
     if (path === '/api/health') {
       return this.json(res, 200, {
         ok: true,
@@ -847,7 +852,12 @@ export class AccessServer {
     }
     try {
       const data = await readFile(file);
-      res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
+      const ext = extname(file);
+      const noStore = ext === '.html' || ext === '.js' || ext === '.css';
+      res.writeHead(200, {
+        'content-type': MIME[ext] ?? 'application/octet-stream',
+        'cache-control': noStore ? 'no-store, no-cache, must-revalidate' : 'public, max-age=3600',
+      });
       res.end(data);
     } catch {
       this.json(res, 404, { error: 'not found' });

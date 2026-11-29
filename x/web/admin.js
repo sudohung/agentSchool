@@ -1,6 +1,7 @@
 const state = {
   token: localStorage.getItem('x-admin-token') || '',
   editingAgentId: null,
+  expired: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -17,7 +18,19 @@ function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function forceAdminLogout() {
+  if (state.expired) return;
+  state.expired = true;
+  state.token = '';
+  localStorage.removeItem('x-admin-token');
+  document.body.classList.add('admin-expired');
+  const content = $('adminContent');
+  if (content) content.classList.add('hidden');
+  location.replace('/?expired=1');
+}
+
 async function api(path, options = {}) {
+  if (state.expired) throw new Error('管理会话已过期');
   const response = await fetch(path, {
     ...options,
     headers: {
@@ -27,6 +40,10 @@ async function api(path, options = {}) {
     },
   });
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401) {
+    forceAdminLogout();
+    throw new Error(data.error || '管理会话已过期，请重新登录');
+  }
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   return data;
 }
@@ -338,13 +355,17 @@ function renderPeers(peers) {
   tbody.innerHTML = '';
   for (const peer of peers) {
     const row = document.createElement('tr');
-    const statusText = peer.active ? '已连接' : peer.manualDisconnected ? '已断开' : peer.state;
-    const badgeClass = peer.active ? 'ok' : peer.manualDisconnected ? 'off' : 'idle';
+    const error = peer.lastError;
+    const statusText = peer.active ? '已连接' : error ? '连接异常' : peer.manualDisconnected ? '已断开' : peer.state;
+    const badgeClass = peer.active ? 'ok' : error || peer.manualDisconnected ? 'off' : 'idle';
+    const errorHtml = error
+      ? `<div class="peer-error" title="${escapeHtml(new Date(error.at).toLocaleString())}">${escapeHtml(error.source || 'error')} · ${escapeHtml(error.message || '')}${error.code ? ` [${escapeHtml(error.code)}]` : ''}<span>${escapeHtml(formatTime(error.at))}</span></div>`
+      : '';
     row.innerHTML = `
       <td class="mono">${escapeHtml(peer.id)}</td>
       <td class="mono">${escapeHtml(peer.url)}</td>
       <td>${escapeHtml(peer.direction)}</td>
-      <td><span class="badge ${badgeClass}">${escapeHtml(statusText)}</span></td>
+      <td><span class="badge ${badgeClass}">${escapeHtml(statusText)}</span>${errorHtml}</td>
       <td>${peer.attempts}</td>
       <td class="peer-actions"></td>`;
     const actions = row.querySelector('.peer-actions');
@@ -680,6 +701,12 @@ $('confirmTotp').onclick = () => confirmTotp();
 $('copyTotpSecret').onclick = () => copyText($('totpSecret').textContent.trim(), '密钥');
 $('copyTotpUri').onclick = () => copyText($('totpUri').value.trim(), 'URI');
 
+document.addEventListener('click', (event) => {
+  if (!state.expired) return;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+
 $('logoutBtn').onclick = () => {
   localStorage.removeItem('x-admin-token');
   state.token = '';
@@ -702,6 +729,13 @@ async function boot() {
     location.replace('/');
   }
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && state.token && !state.expired) loadAdmin().catch(() => {});
+});
+window.addEventListener('focus', () => {
+  if (state.token && !state.expired) loadAdmin().catch(() => {});
+});
 
 void boot();
 

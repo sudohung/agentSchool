@@ -72,10 +72,16 @@ export class Router {
           decisionSource: 'rule',
         };
       }
-      this.log.warn('explicit target not found or not ready, falling back', {
+      this.log.warn('explicit target not found or not ready', {
         target: input.target,
         traceId: input.traceId,
       });
+      return {
+        ...base,
+        kind: 'user',
+        reason: `explicit target "${input.target}" is not available`,
+        decisionSource: 'fallback',
+      };
     }
 
     const localMatch = this.pickByTags(entries.filter((entry) => entry.source === 'local'), input.tags);

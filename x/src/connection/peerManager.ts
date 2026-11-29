@@ -49,6 +49,15 @@ interface DescribeState {
   timer?: NodeJS.Timeout;
 }
 
+export type PeerErrorSource = 'dial' | 'socket' | 'link' | 'handshake' | 'describe' | 'closed' | 'send' | 'policy';
+
+export interface PeerConnectionError {
+  message: string;
+  at: number;
+  source: PeerErrorSource;
+  code?: string;
+}
+
 export interface PeerStatus {
   id: string;
   url: string;
@@ -59,6 +68,7 @@ export interface PeerStatus {
   state: 'idle' | 'disconnected' | string;
   attempts: number;
   manualDisconnected: boolean;
+  lastError?: PeerConnectionError;
 }
 
 export class PeerManager {
@@ -66,6 +76,7 @@ export class PeerManager {
   private readonly links = new Map<string, PeerLink>();
   private readonly dials = new Map<string, DialState>();
   private readonly describeStates = new Map<string, DescribeState>();
+  private readonly peerErrors = new Map<string, PeerConnectionError>();
   private readonly logger: Logger;
   private readonly options: PeerManagerOptions;
   private readonly manualStop = new Set<string>();
@@ -209,6 +220,7 @@ export class PeerManager {
     this.manualStop.delete(peerId);
     this.dials.delete(peerId);
     this.peers.delete(peerId);
+    this.peerErrors.delete(peerId);
     this.links.get(peerId)?.close('peer removed');
   }
 
@@ -260,7 +272,21 @@ export class PeerManager {
       state: link?.state ?? (manual ? 'disconnected' : 'idle'),
       attempts: dial?.attempts ?? 0,
       manualDisconnected: manual,
+      lastError: this.peerErrors.get(peer.id),
     };
+  }
+
+  private recordPeerError(peerId: string, error: unknown, source: PeerErrorSource): void {
+    if (!this.peers.has(peerId)) return;
+    const normalized = error instanceof Error ? error : new Error(String(error));
+    this.peerErrors.set(peerId, {
+      message: normalized.message,
+      at: Date.now(),
+      source,
+      code: typeof (normalized as { code?: unknown }).code === 'string'
+        ? String((normalized as { code?: string }).code)
+        : undefined,
+    });
   }
 
   private clearDial(peerId: string): void {
@@ -296,6 +322,7 @@ export class PeerManager {
       try {
         link.send('capability.update', { version: Date.now(), entries });
       } catch (error) {
+        this.recordPeerError(link.peerId, error, 'send');
         this.logger.warn('failed to push capabilities', { peerId: link.peerId, ...errorFields(error) });
       }
     }
@@ -305,6 +332,7 @@ export class PeerManager {
   accept(socket: WebSocket, request?: IncomingMessage): void {
     const remote = request?.socket?.remoteAddress ?? 'unknown';
     let settled = false;
+    let errorPeerId: string | undefined;
     const timeout = setTimeout(() => finish(new Error('inbound handshake timeout')), 10000);
     timeout.unref?.();
 
@@ -322,7 +350,8 @@ export class PeerManager {
       }
       cleanup();
       if (error) {
-        this.logger.warn('inbound peer rejected', { remote, ...errorFields(error) });
+        if (errorPeerId) this.recordPeerError(errorPeerId, error, 'handshake');
+        this.logger.warn('inbound peer rejected', { remote, peerId: errorPeerId, ...errorFields(error) });
         try {
           socket.close(1008, error.message.slice(0, 100));
         } catch (closeError) {
@@ -353,6 +382,7 @@ export class PeerManager {
         finish(new Error(`unknown peer ${peerId}`));
         return;
       }
+      errorPeerId = peerId;
       if (envelope.from !== peerId) {
         finish(new Error('hello sender does not match nodeId'));
         return;
@@ -455,6 +485,7 @@ export class PeerManager {
         opened,
         readyState: socket.readyState,
       });
+      this.recordPeerError(peer.id, error, opened ? 'socket' : 'dial');
     });
 
     socket.on('close', (code?: unknown, reason?: unknown) => {
@@ -506,6 +537,7 @@ export class PeerManager {
       if (state.attempts < 3) {
         this.sendDescriptor(link, state);
       } else {
+        this.recordPeerError(link.peerId, new Error('peer describe timeout'), 'describe');
         this.logger.warn('peer describe timeout', { peerId: link.peerId });
       }
     }, timeout);
@@ -537,6 +569,7 @@ export class PeerManager {
       if (!state) return true;
       const error = validateDescriptor(descriptor);
       if (error) {
+        this.recordPeerError(link.peerId, new Error(error), 'describe');
         this.logger.warn('invalid peer descriptor', { peerId: link.peerId, error });
         try {
           link.send('peer.describe.ack', { hash: '', accepted: false });
@@ -597,6 +630,7 @@ export class PeerManager {
       if (state) {
         state.attempts = 0;
       }
+      this.peerErrors.delete(link.peerId);
       this.logger.info('peer connected', { peerId: link.peerId });
       const describe: DescribeState = { ready: false, described: false, capabilitySent: false, attempts: 0 };
       this.describeStates.set(link.peerId, describe);
@@ -622,6 +656,7 @@ export class PeerManager {
     });
 
     link.on('linkError', (error: Error) => {
+      this.recordPeerError(link.peerId, error, 'link');
       this.logger.warn('peer link error', {
         ...errorFields(error),
         peerId: link.peerId,
@@ -630,7 +665,10 @@ export class PeerManager {
       });
     });
 
-    link.on('closed', () => {
+    link.on('closed', (payload?: { reason?: string }) => {
+      if (payload?.reason && !['manually disconnected', 'peer removed', 'peer configuration changed', 'manager stopped'].includes(payload.reason)) {
+        this.recordPeerError(link.peerId, new Error(payload.reason), 'closed');
+      }
       const describe = this.describeStates.get(link.peerId);
       if (describe?.timer) clearTimeout(describe.timer);
       this.describeStates.delete(link.peerId);

@@ -453,6 +453,9 @@ describe('web/admin port separation', () => {
     expect(adminUi).toContain('id="adminContent"');
     expect((await fetch(`${webBase}/admin.html`)).status).toBe(404);
     expect((await fetch(`${webBase}/admin-login.html`)).status).toBe(404);
+    const legacyIndex = await fetch(`${webBase}/index.html`, { redirect: 'manual' });
+    expect(legacyIndex.status).toBe(302);
+    expect(legacyIndex.headers.get('location')).toBe('/chat.html');
   });
 });
 

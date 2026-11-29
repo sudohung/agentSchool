@@ -1,7 +1,24 @@
+function loadTargetBySession() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('x-targets') || '{}');
+    return new Map(Object.entries(raw && typeof raw === 'object' ? raw : {}));
+  } catch {
+    return new Map();
+  }
+}
+
+function persistTargets() {
+  try {
+    localStorage.setItem('x-targets', JSON.stringify(Object.fromEntries(state.targetBySession)));
+  } catch {
+    // localStorage may be unavailable in private modes
+  }
+}
+
 const state = {
   token: localStorage.getItem('x-token') || '',
   interactions: new Map(),
-  targetBySession: new Map(),
+  targetBySession: loadTargetBySession(),
   ws: null,
   currentSessionId: null,
   currentSession: null,
@@ -270,6 +287,7 @@ function wsUrl() {
 
 function connect() {
   state.manualClose = false;
+  clearTimeout(state.reconnectTimer);
   if (state.ws) {
     try { state.ws.close(); } catch {}
   }
@@ -277,11 +295,14 @@ function connect() {
   state.ws = ws;
   $('connectBtn').textContent = '连接中…';
   ws.onopen = () => {
+    if (state.ws !== ws) return;
     $('connectBtn').textContent = '已连接';
     setChatSub('connected');
     refreshSessions();
+    if (state.currentSessionId) void selectSession(state.currentSessionId);
   };
   ws.onclose = (event) => {
+    if (state.ws !== ws) return;
     $('connectBtn').textContent = '连接';
     $('nodeInfo').textContent = '未连接';
     if (event.code === 4001) {
@@ -295,7 +316,9 @@ function connect() {
       state.reconnectTimer = setTimeout(connect, 3000);
     }
   };
-  ws.onerror = () => {};
+  ws.onerror = () => {
+    if (state.ws === ws) toast('WebSocket 连接异常，正在重试');
+  };
   ws.onmessage = (event) => {
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
@@ -353,8 +376,10 @@ function setChatSub(text) {
 function applySessionMode() {
   const remote = state.currentSession?.channel === 'peer';
   const frozen = state.currentSession?.status === 'frozen';
+  const running = state.currentSession?.status === 'running';
   $('target').classList.toggle('hidden', remote);
-  $('target').disabled = remote || frozen;
+  $('target').disabled = remote || frozen || running;
+  $('target').title = running ? '当前轮执行中，结束后可切换执行者' : '选择执行者';
   $('remoteSessionBadge').classList.toggle('hidden', !remote);
   $('remoteSessionBadge').textContent = frozen ? '远端已删除 · 已冻结' : '远端会话';
   $('newSession').classList.toggle('hidden', state.sessionScope === 'remote');
@@ -967,12 +992,14 @@ function renderTargetOptions(entries) {
       : `${entry.peerId} · ${(entry.tags || []).join(', ') || 'remote'}`;
     select.appendChild(option);
   }
-  if (preferred && seen.has(preferred)) {
-    select.value = preferred;
-  } else {
-    select.value = '';
-    if (preferred && state.currentSessionId) state.targetBySession.delete(state.currentSessionId);
+  if (preferred && !seen.has(preferred)) {
+    const option = document.createElement('option');
+    option.value = preferred;
+    option.textContent = `${preferred} · 当前不可用`;
+    select.appendChild(option);
+    seen.add(preferred);
   }
+  select.value = preferred || '';
 }
 
 function renderCapabilities(entries) {
@@ -1097,6 +1124,19 @@ async function submitMessage(mode = 'queue') {
   const turnId = effectiveMode === 'append'
     ? state.currentSession?.turnId || crypto.randomUUID()
     : crypto.randomUUID();
+  const target = $('target').value.trim();
+  if (target) state.targetBySession.set(sessionId, target);
+  else state.targetBySession.delete(sessionId);
+  persistTargets();
+  const sent = send({
+    type: 'message',
+    sessionId,
+    text,
+    target: target || undefined,
+    mode: effectiveMode,
+    turnId,
+  });
+  if (!sent) return;
   appendMessage('user', text, {
     turnId,
     status: effectiveMode === 'append' ? '已追加到当前轮' : '已提交',
@@ -1104,9 +1144,6 @@ async function submitMessage(mode = 'queue') {
   state.assistantEl = null;
   state.assistantText = '';
   $('routeCard').classList.add('hidden');
-  const target = $('target').value.trim();
-  state.targetBySession.set(sessionId, target);
-  send({ type: 'message', sessionId, text, target: target || undefined, mode: effectiveMode, turnId });
   input.value = '';
 }
 
@@ -1133,7 +1170,11 @@ $('input').addEventListener('keydown', (event) => {
 });
 
 $('target').addEventListener('change', () => {
-  if (state.currentSessionId) state.targetBySession.set(state.currentSessionId, $('target').value.trim());
+  if (!state.currentSessionId) return;
+  const target = $('target').value.trim();
+  if (target) state.targetBySession.set(state.currentSessionId, target);
+  else state.targetBySession.delete(state.currentSessionId);
+  persistTargets();
 });
 
 async function boot() {

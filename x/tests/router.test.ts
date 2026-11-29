@@ -78,6 +78,13 @@ describe('router', () => {
     expect(decision.agentId).toBe('oc-2');
   });
 
+  it('does not silently reroute an unavailable explicit target even when tags match', async () => {
+    const { router } = setup();
+    const decision = await router.route({ text: 'x', traceId: 't', target: 'local:missing', tags: ['java'] });
+    expect(decision.kind).toBe('user');
+    expect(decision.reason).toContain('explicit target');
+  });
+
   it('routes explicitly to a ready peer', async () => {
     const { router } = setup();
     const decision = await router.route({ text: 'x', traceId: 't', target: 'peer:x-b' });
