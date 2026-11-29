@@ -407,7 +407,13 @@ export class SessionManager {
     const traceId = options.traceId ?? randomUUID();
     const promptId = options.promptId ?? randomUUID();
     const currentTurnId = remote?.turnId ?? execution?.turn?.turnId;
-    this.options.store.messages.append({ sessionId: session.id, role: 'user', content: text, traceId });
+    this.options.store.messages.append({
+      sessionId: session.id,
+      role: 'user',
+      content: text,
+      traceId,
+      turnId: currentTurnId,
+    });
     this.emit({
       type: 'message',
       sessionId: session.id,
@@ -561,7 +567,7 @@ export class SessionManager {
         role: message.role === 'assistant' ? 'assistant' as const : 'user' as const,
         content: message.content,
       }));
-    this.options.store.messages.append({ sessionId, role: 'user', content: text, traceId });
+    this.options.store.messages.append({ sessionId, role: 'user', content: text, traceId, turnId });
     this.emit({ type: 'message', sessionId, turnId, at: Date.now(), data: { role: 'user', content: text } });
 
     const decision = activeTarget
@@ -683,7 +689,9 @@ export class SessionManager {
       pending.reject(new Error('session deleted'));
     }
     this.queues.delete(sessionId);
-    this.localSessions.delete(sessionId);
+    for (const key of [...this.localSessions.keys()]) {
+      if (key.startsWith(`${sessionId}:`)) this.localSessions.delete(key);
+    }
     this.eventLog.delete(sessionId);
     this.lastOutcome.delete(sessionId);
     this.clearRemoteTimeout(sessionId);
@@ -2018,7 +2026,15 @@ export class SessionManager {
         break;
       }
     }
-    const historyMessages = (currentIndex >= 0 ? messages.slice(0, currentIndex) : messages).slice(-100);
+    const failedTurns = new Set(
+      this.options.store.turns
+        .listBySession(sessionId, 1000)
+        .filter((turn) => ['error', 'cancelled', 'interrupted'].includes(turn.status))
+        .map((turn) => turn.id),
+    );
+    const historyMessages = (currentIndex >= 0 ? messages.slice(0, currentIndex) : messages)
+      .filter((message) => !message.turnId || !failedTurns.has(message.turnId))
+      .slice(-100);
     if (historyMessages.length === 0) return currentText;
     const history = historyMessages
       .map((message) => `${message.role}: ${message.content}`)
@@ -2028,12 +2044,9 @@ export class SessionManager {
 
   private async runLocal(sessionId: string, item: QueueItem): Promise<void> {
     const session = this.options.store.sessions.get(sessionId);
-    const cached = this.localSessions.get(sessionId);
-    const desiredProfile =
-      item.decision?.agentId ??
-      cached?.profileId ??
-      session?.profileId ??
-      undefined;
+    const desiredProfile = item.decision?.agentId ?? session?.profileId ?? undefined;
+    const targetKey = desiredProfile ? `local:${desiredProfile}` : undefined;
+    const cached = targetKey ? this.localSessions.get(`${sessionId}:${targetKey}`) : undefined;
     const persistedSession =
       session?.agentSessionId && (!desiredProfile || !session.profileId || session.profileId === desiredProfile)
         ? session.agentSessionId
@@ -2070,7 +2083,7 @@ export class SessionManager {
           agent: lease.agent,
           directory: lease.workdir,
         });
-        this.localSessions.set(sessionId, { profileId: lease.profileId, ocSessionId: created.id });
+        this.localSessions.set(`${sessionId}:local:${lease.profileId}`, { profileId: lease.profileId, ocSessionId: created.id });
         this.options.store.sessions.update(sessionId, {
           agentSessionId: created.id,
           profileId: lease.profileId,
@@ -2103,7 +2116,7 @@ export class SessionManager {
         ocSessionId = await ensureExisting(cached.ocSessionId);
       } else if (persistedSession && (!session?.profileId || session.profileId === lease.profileId)) {
         ocSessionId = await ensureExisting(persistedSession);
-        this.localSessions.set(sessionId, { profileId: lease.profileId, ocSessionId });
+        this.localSessions.set(`${sessionId}:local:${lease.profileId}`, { profileId: lease.profileId, ocSessionId });
       } else {
         ocSessionId = await createOcSession();
       }
@@ -2112,6 +2125,10 @@ export class SessionManager {
       this.fail(sessionId, (error as Error).message);
       return;
     }
+    this.options.store.sessions.update(sessionId, {
+      agentSessionId: ocSessionId,
+      profileId: lease.profileId,
+    });
     this.options.pool.bindSession(sessionId, lease.profileId);
 
     const seq = { value: 0 };
@@ -3392,7 +3409,7 @@ export class SessionManager {
       this.executions.delete(oldSessionId);
       execution.ocSessionId = created.id;
       this.executions.set(created.id, execution);
-      this.localSessions.set(execution.xSessionId, {
+      this.localSessions.set(`${execution.xSessionId}:local:${execution.profileId}`, {
         profileId: execution.profileId,
         ocSessionId: created.id,
       });
@@ -3561,9 +3578,6 @@ export class SessionManager {
     }
     if (execution.idleTimer) {
       clearTimeout(execution.idleTimer);
-    }
-    if (execution.kind === 'local') {
-      this.localSessions.delete(execution.xSessionId);
     }
     const batcher = this.batches.get(execution.xSessionId);
     if (batcher) {
