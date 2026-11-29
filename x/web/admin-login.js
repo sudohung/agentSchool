@@ -23,6 +23,8 @@ async function verify(token, code) {
     if (!response.ok) throw new Error(data.error || (response.status === 401 ? 'Token 或验证码错误' : `验证失败（HTTP ${response.status}）`));
     if (!data.adminToken) throw new Error('服务端未返回管理会话');
     localStorage.setItem('x-admin-token', data.adminToken);
+    if (data.expiresAt) localStorage.setItem('x-admin-token-expires', String(data.expiresAt));
+    else localStorage.removeItem('x-admin-token-expires');
     location.replace('/admin.html');
   } catch (error) {
     localStorage.removeItem('x-admin-token'); showError(error.message); setLoading(false); tokenInput.focus();
@@ -48,5 +50,6 @@ async function boot() {
     if (response.ok) { location.replace('/admin.html'); return; }
   } catch {}
   localStorage.removeItem('x-admin-token');
+  localStorage.removeItem('x-admin-token-expires');
 }
 void boot();

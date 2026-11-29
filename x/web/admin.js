@@ -23,6 +23,7 @@ function forceAdminLogout() {
   state.expired = true;
   state.token = '';
   localStorage.removeItem('x-admin-token');
+  localStorage.removeItem('x-admin-token-expires');
   document.body.classList.add('admin-expired');
   const content = $('adminContent');
   if (content) content.classList.add('hidden');
@@ -709,15 +710,38 @@ document.addEventListener('click', (event) => {
 
 $('logoutBtn').onclick = () => {
   localStorage.removeItem('x-admin-token');
+  localStorage.removeItem('x-admin-token-expires');
   state.token = '';
   location.replace('/');
 };
+
+let adminExpiryTimer = null;
+function scheduleAdminExpiry() {
+  if (adminExpiryTimer) clearTimeout(adminExpiryTimer);
+  const expiresAt = Number(localStorage.getItem('x-admin-token-expires') || 0);
+  if (!expiresAt) return;
+  const delay = expiresAt - Date.now();
+  if (delay <= 0) {
+    forceAdminLogout();
+    return;
+  }
+  adminExpiryTimer = setTimeout(() => {
+    adminExpiryTimer = null;
+    const currentExpiry = Number(localStorage.getItem('x-admin-token-expires') || 0);
+    if (currentExpiry > Date.now()) {
+      scheduleAdminExpiry();
+      return;
+    }
+    forceAdminLogout();
+  }, Math.min(delay, 2_147_000_000));
+}
 
 async function boot() {
   if (!state.token) {
     location.replace('/');
     return;
   }
+  scheduleAdminExpiry();
   try {
     await api('/api/admin/identity');
     $('adminContent').classList.remove('hidden');
