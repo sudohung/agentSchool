@@ -310,6 +310,9 @@ function ensureTurnSchema(db: Database): void {
   if (!columns.has('anchor_message_id')) {
     db.exec('ALTER TABLE turns ADD COLUMN anchor_message_id TEXT');
   }
+  if (!columns.has('agent_id')) {
+    db.exec('ALTER TABLE turns ADD COLUMN agent_id TEXT');
+  }
 }
 
 function ensureColumns(db: Database): void {
@@ -319,6 +322,9 @@ function ensureColumns(db: Database): void {
   const additions: [string, string][] = [
     ['channel', "TEXT NOT NULL DEFAULT 'web'"],
     ['external_ref', 'TEXT'],
+    ['remote_agent_id', 'TEXT'],
+    ['remote_instance_id', 'TEXT'],
+    ['remote_profile_id', 'TEXT'],
     ['profile_id', 'TEXT'],
     ['provider', 'TEXT'],
     ['agent_session_id', 'TEXT'],

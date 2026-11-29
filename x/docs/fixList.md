@@ -393,3 +393,61 @@
 - [x] FIX-037 短最终消息不覆盖全轮文本
 - [x] FIX-038 TurnOutput parts/物化表
 - [x] FIX-039 复用持久化 worker 延迟清理
+
+## Round 8（peer agent 粒度路由）
+
+### FIX-040: peer target 丢失 agent 粒度
+
+**File**: `web/app.js`, `src/decision/router.ts`, `src/decision/target.ts`
+
+**Problem**: target 只能表达 `peer:<peerId>`，UI 按 peer 去重，LLM/显式 target 不携带具体 agent，远端只能按 instanceId 字典序猜。
+
+**Fix**: 新增 `peer:<peerId>/<agentId>` target；UI 每个能力 entry 单独渲染；Router 对 peer 目标解析 agent，LLM 选 peer 后执行显式 agent 选择策略。已修复。
+
+### FIX-041: 远端缺失 agentId 时隐式选择
+
+**File**: `src/session/sessionManager.ts`
+
+**Problem**: `pickInboundProfile()` 在 agentId 缺失/未命中时按 instanceId 字典序兜底，导致 UI 与执行不一致。
+
+**Fix**: agentId 指定但未命中 -> `AGENT_NOT_FOUND`；未指定 agentId 且候选不唯一 -> `AGENT_REQUIRED`；仅唯一候选兼容。已修复。
+
+### FIX-042: 本地 profileId 被远端 accept 覆盖
+
+**File**: `src/session/sessionManager.ts`, `src/store/dao.ts`
+
+**Problem**: `session.accept` 把远端实际 profileId 写入本地 `profileId`，覆盖本地 target 语义。
+
+**Fix**: session 新增 `remoteAgentId/remoteInstanceId/remoteProfileId`；accept 只更新 remote 字段。已修复。
+
+### Round 8 清单
+
+- [x] FIX-040 peer target 支持 agent 粒度
+- [x] FIX-041 远端 agent 选择 fail closed
+- [x] FIX-042 本地/远端 profile 字段拆分
+
+### FIX-043: duplicate link 触发重连抖动
+
+**File**: `src/connection/peerManager.ts`
+
+**Problem**: 双向同时建链时，后来 link 被判 duplicate 并关闭；其 closed 回调只要 `outbound=true` 就无条件 backoff，即使已有活跃 link，导致重复重连和链路抖动。
+
+**Fix**: link 关闭后先检查是否仍存在 active link；只有无活跃 link 且 `shouldDial(peer)` 为真才 backoff。duplicate link 在存活链路存在期间不再触发重连。已修复。
+
+### Round 8 补充清单
+
+- [x] FIX-043 duplicate link 不再触发重连风暴
+
+## Round 9（turn 内按最后更新时间排序）
+
+### FIX-044: turn 内展示顺序改为 last updated time
+
+**File**: `src/store/dao.ts`, `web/app.js`
+
+**Problem**: 角色优先排序会让“assistant 已 finalize 后到达的 user 消息”排到 assistant 前面，和实际更新时间顺序不一致。
+
+**Fix**: `listForDisplay()` 在同一 turn 内按 `COALESCE(updated_at, created_at), seq` 排序；前端 append 不再强制插到 assistant 前，done 时把最终 assistant 气泡移动到末尾。已修复。
+
+### Round 9 清单
+
+- [x] FIX-044 turn 内按 last updated time 展示

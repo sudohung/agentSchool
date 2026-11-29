@@ -84,19 +84,33 @@ describe('store', () => {
     expect(store.messages.list(session.id).map((m) => m.content)).toEqual(['hi', 'hello']);
   });
 
-  it('orders display messages by turn start with users before assistant', async () => {
+  it('orders display messages by turn start and final update time', async () => {
     const session = store.sessions.create({ ownerNode: 'x-a' });
     const first = store.turns.create({ id: 'turn-1', sessionId: session.id });
     store.messages.append({ sessionId: session.id, role: 'user', content: 'u1', traceId: 't', turnId: first.id });
-    store.messages.append({ sessionId: session.id, role: 'assistant', content: 'a1', traceId: 't', turnId: first.id, status: 'streaming' });
+    const assistant = store.messages.append({ sessionId: session.id, role: 'assistant', content: 'a1', traceId: 't', turnId: first.id, status: 'streaming' });
     store.messages.append({ sessionId: session.id, role: 'user', content: 'u2', traceId: 't', turnId: first.id });
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    store.messages.updateContent(assistant.id, { status: 'done' });
     await new Promise((resolve) => setTimeout(resolve, 2));
     const second = store.turns.create({ id: 'turn-2', sessionId: session.id });
     store.messages.append({ sessionId: session.id, role: 'user', content: 'u3', traceId: 't', turnId: second.id });
-    store.messages.append({ sessionId: session.id, role: 'assistant', content: 'a2', traceId: 't', turnId: second.id });
+    const secondAssistant = store.messages.append({ sessionId: session.id, role: 'assistant', content: 'a2', traceId: 't', turnId: second.id });
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    store.messages.updateContent(secondAssistant.id, { status: 'done' });
 
     expect(store.messages.list(session.id).map((message) => message.content)).toEqual(['u1', 'a1', 'u2', 'u3', 'a2']);
     expect(store.messages.listForDisplay(session.id).map((message) => message.content)).toEqual(['u1', 'u2', 'a1', 'u3', 'a2']);
+  });
+
+  it('keeps assistant before a later appended user when assistant was finalized first', async () => {
+    const session = store.sessions.create({ ownerNode: 'x-a' });
+    const turn = store.turns.create({ id: 'turn-final-before-append', sessionId: session.id });
+    store.messages.append({ sessionId: session.id, role: 'user', content: 'u1', traceId: 't', turnId: turn.id });
+    store.messages.append({ sessionId: session.id, role: 'assistant', content: 'a1', traceId: 't', turnId: turn.id, status: 'done' });
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    store.messages.append({ sessionId: session.id, role: 'user', content: 'u2', traceId: 't', turnId: turn.id });
+    expect(store.messages.listForDisplay(session.id).map((message) => message.content)).toEqual(['u1', 'a1', 'u2']);
   });
 
   it('keeps the longest turn output and clears parts only explicitly', () => {

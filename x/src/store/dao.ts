@@ -30,6 +30,9 @@ export interface SessionRecord {
   ownerNode: string;
   peerId?: string;
   remoteSessionId?: string;
+  remoteAgentId?: string;
+  remoteInstanceId?: string;
+  remoteProfileId?: string;
   title?: string;
   tags?: string[];
   status: SessionStatus;
@@ -51,6 +54,7 @@ export interface TurnRecord {
   id: string;
   sessionId: string;
   promptId?: string;
+  agentId?: string;
   anchorMessageId?: string;
   status: string;
   startedAt: number;
@@ -67,6 +71,7 @@ export interface StoredMessage {
   traceId: string;
   status: 'streaming' | 'done' | 'error' | 'cancelled';
   turnId?: string;
+  agentId?: string;
   sourceMessageId?: string;
   createdAt: number;
   updatedAt: number;
@@ -223,6 +228,9 @@ export interface CreateSessionInput {
   ownerNode: string;
   peerId?: string;
   remoteSessionId?: string;
+  remoteAgentId?: string;
+  remoteInstanceId?: string;
+  remoteProfileId?: string;
   title?: string;
   tags?: string[];
   status?: SessionStatus;
@@ -248,6 +256,9 @@ export class SessionStore {
       ownerNode: input.ownerNode,
       peerId: input.peerId,
       remoteSessionId: input.remoteSessionId,
+      remoteAgentId: input.remoteAgentId,
+      remoteInstanceId: input.remoteInstanceId,
+      remoteProfileId: input.remoteProfileId,
       title: input.title,
       tags: input.tags,
       status: input.status ?? 'routing',
@@ -267,16 +278,19 @@ export class SessionStore {
     this.db
       .prepare(
         `INSERT INTO sessions (
-          id, owner_node, peer_id, remote_session_id, title, tags, status, context_state,
+          id, owner_node, peer_id, remote_session_id, remote_agent_id, remote_instance_id, remote_profile_id, title, tags, status, context_state,
           created_at, updated_at, channel, external_ref, profile_id, provider, agent_session_id,
           queue_state, turn_id, origin, depth
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.id,
         record.ownerNode,
         record.peerId ?? null,
         record.remoteSessionId ?? null,
+        record.remoteAgentId ?? null,
+        record.remoteInstanceId ?? null,
+        record.remoteProfileId ?? null,
         record.title ?? null,
         record.tags ? JSON.stringify(record.tags) : null,
         record.status,
@@ -304,13 +318,16 @@ export class SessionStore {
     const next: SessionRecord = { ...current, ...patch, id, createdAt: current.createdAt, updatedAt: Date.now() };
     this.db
       .prepare(
-        `UPDATE sessions SET peer_id=?, remote_session_id=?, title=?, tags=?, status=?, context_state=?,
+        `UPDATE sessions SET peer_id=?, remote_session_id=?, remote_agent_id=?, remote_instance_id=?, remote_profile_id=?, title=?, tags=?, status=?, context_state=?,
           channel=?, external_ref=?, profile_id=?, provider=?, agent_session_id=?, queue_state=?, turn_id=?, origin=?, depth=?, updated_at=?
          WHERE id = ?`,
       )
       .run(
         next.peerId ?? null,
         next.remoteSessionId ?? null,
+        next.remoteAgentId ?? null,
+        next.remoteInstanceId ?? null,
+        next.remoteProfileId ?? null,
         next.title ?? null,
         next.tags ? JSON.stringify(next.tags) : null,
         next.status,
@@ -370,6 +387,9 @@ function mapSession(row: Record<string, unknown>): SessionRecord {
     ownerNode: String(row.owner_node),
     peerId: row.peer_id ? String(row.peer_id) : undefined,
     remoteSessionId: row.remote_session_id ? String(row.remote_session_id) : undefined,
+    remoteAgentId: row.remote_agent_id ? String(row.remote_agent_id) : undefined,
+    remoteInstanceId: row.remote_instance_id ? String(row.remote_instance_id) : undefined,
+    remoteProfileId: row.remote_profile_id ? String(row.remote_profile_id) : undefined,
     title: row.title ? String(row.title) : undefined,
     tags: row.tags ? (JSON.parse(String(row.tags)) as string[]) : undefined,
     status: row.status as SessionStatus,
@@ -391,24 +411,25 @@ function mapSession(row: Record<string, unknown>): SessionRecord {
 export class TurnStore {
   constructor(private readonly db: Database) {}
 
-  create(input: { id: string; sessionId: string; promptId?: string; status?: string; anchorMessageId?: string }): TurnRecord {
+  create(input: { id: string; sessionId: string; promptId?: string; agentId?: string; status?: string; anchorMessageId?: string }): TurnRecord {
     const record: TurnRecord = {
       id: input.id,
       sessionId: input.sessionId,
       promptId: input.promptId,
+      agentId: input.agentId,
       anchorMessageId: input.anchorMessageId,
       status: input.status ?? 'queued',
       startedAt: Date.now(),
     };
     this.db
-      .prepare('INSERT INTO turns (id, session_id, prompt_id, anchor_message_id, status, started_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(record.id, record.sessionId, record.promptId ?? null, record.anchorMessageId ?? null, record.status, record.startedAt);
+      .prepare('INSERT INTO turns (id, session_id, prompt_id, agent_id, anchor_message_id, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(record.id, record.sessionId, record.promptId ?? null, record.agentId ?? null, record.anchorMessageId ?? null, record.status, record.startedAt);
     return record;
   }
 
   update(
     id: string,
-    patch: Partial<Pick<TurnRecord, 'status' | 'errorCode' | 'finishedAt' | 'anchorMessageId'>>,
+    patch: Partial<Pick<TurnRecord, 'status' | 'errorCode' | 'finishedAt' | 'anchorMessageId' | 'agentId'>>,
   ): void {
     const current = this.get(id);
     if (!current) {
@@ -416,8 +437,8 @@ export class TurnStore {
     }
     const next = { ...current, ...patch };
     this.db
-      .prepare('UPDATE turns SET status=?, finished_at=?, error_code=?, anchor_message_id=? WHERE id = ?')
-      .run(next.status, next.finishedAt ?? null, next.errorCode ?? null, next.anchorMessageId ?? null, id);
+      .prepare('UPDATE turns SET status=?, finished_at=?, error_code=?, anchor_message_id=?, agent_id=? WHERE id = ?')
+      .run(next.status, next.finishedAt ?? null, next.errorCode ?? null, next.anchorMessageId ?? null, next.agentId ?? null, id);
   }
 
   get(id: string): TurnRecord | undefined {
@@ -439,6 +460,7 @@ function mapTurn(row: Record<string, unknown>): TurnRecord {
     id: String(row.id),
     sessionId: String(row.session_id),
     promptId: row.prompt_id ? String(row.prompt_id) : undefined,
+    agentId: row.agent_id ? String(row.agent_id) : undefined,
     anchorMessageId: row.anchor_message_id ? String(row.anchor_message_id) : undefined,
     status: String(row.status),
     startedAt: Number(row.started_at),
@@ -554,14 +576,14 @@ export class MessageStore {
     return (
       this.db
         .prepare(
-          `SELECT m.*
+          `SELECT m.*, t.agent_id AS turn_agent_id
            FROM messages m
            LEFT JOIN turns t ON t.id = m.turn_id
            WHERE m.session_id = ?
            ORDER BY
              COALESCE(t.started_at, m.created_at) ASC,
              COALESCE(t.id, m.turn_id, '') ASC,
-             CASE WHEN m.role = 'assistant' THEN 1 ELSE 0 END ASC,
+             COALESCE(m.updated_at, m.created_at) ASC,
              m.seq ASC
            LIMIT ?`,
         )
@@ -580,6 +602,7 @@ function mapMessage(row: Record<string, unknown>): StoredMessage {
     traceId: String(row.trace_id),
     status: (row.status as StoredMessage['status'] | undefined) ?? 'done',
     turnId: row.turn_id ? String(row.turn_id) : undefined,
+    agentId: row.turn_agent_id ? String(row.turn_agent_id) : undefined,
     sourceMessageId: row.source_message_id ? String(row.source_message_id) : undefined,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at ?? row.created_at),

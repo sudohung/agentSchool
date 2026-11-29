@@ -677,11 +677,15 @@ export class PeerManager {
         this.links.delete(link.peerId);
         this.options.onPeerClosed?.(link.peerId);
       }
-      if (outbound) {
-        const peer = this.peers.get(link.peerId);
-        if (peer) {
-          this.backoff(peer);
-        }
+      const peer = this.peers.get(link.peerId);
+      if (!peer || !this.shouldDial(peer)) {
+        return;
+      }
+      // A rejected duplicate link must not start a reconnect storm while the
+      // surviving link is still active. Reconnect only when no active link
+      // remains for this peer.
+      if (!this.isActive(peer.id)) {
+        this.backoff(peer);
       }
     });
   }

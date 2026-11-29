@@ -6,6 +6,7 @@ import type { CapabilityRegistry } from '../decision/registry';
 import type { RouteDecision, Router } from '../decision/router';
 import { applyContextBudget } from '../decision/contextBudget';
 import { classifyPeerMessage } from '../decision/peerMessagePolicy';
+import { parseTarget, peerTarget } from '../decision/target';
 import type { ChatMessage, Envelope, MessageType, PayloadByType, QuestionField } from '../protocol/types';
 import type { SendMeta } from '../connection/peerLink';
 import type { SessionChannel, SessionRecord, SessionStatus, StoredMessage, Store } from '../store/dao';
@@ -110,6 +111,7 @@ interface PendingRemoteOpen {
 
 interface RemoteOutbound {
   peerId: string;
+  agentId?: string;
   openId: string;
   remoteSessionId: string;
   text: string;
@@ -401,7 +403,7 @@ export class SessionManager {
     const target = execution?.kind === 'local'
       ? `local:${execution.profileId}`
       : remote
-        ? `peer:${remote.peerId}`
+        ? peerTarget(remote.peerId, remote.agentId)
         : undefined;
     if (options.target && target && options.target !== target) {
       throw new Error(`APPEND_TARGET_MISMATCH: current turn is targeting ${target}`);
@@ -482,21 +484,23 @@ export class SessionManager {
       return execution.kind === 'local' ? `local:${execution.profileId}` : undefined;
     }
     const remote = this.remoteOutbound.get(sessionId);
-    if (remote) return `peer:${remote.peerId}`;
+    if (remote) return peerTarget(remote.peerId, remote.agentId);
     const current = queue.current;
     if (current?.kind === 'local' && current.decision?.agentId) return `local:${current.decision.agentId}`;
-    if (current?.kind === 'peer' && current.decision?.peerId) return `peer:${current.decision.peerId}`;
+    if (current?.kind === 'peer' && current.decision?.peerId) return peerTarget(current.decision.peerId, current.decision.agentId);
     return undefined;
   }
 
-  private decisionForActiveTarget(target: string, traceId: string): RouteDecision {
-    const [scope, id] = target.split(':', 2);
+  private decisionForActiveTarget(target: string, traceId: string, tags?: string[]): RouteDecision {
+    const parsed = parseTarget(target);
     const candidates = this.options.registry
       .snapshot()
       .filter((entry) =>
-        scope === 'peer'
-          ? entry.source === 'peer' && entry.peerId === id
-          : entry.source === 'local' && entry.agentId === id,
+        parsed?.kind === 'peer'
+          ? entry.source === 'peer' && entry.peerId === parsed.peerId
+          : parsed?.kind === 'local'
+            ? entry.source === 'local' && entry.agentId === parsed.agentId
+            : false,
       )
       .map((entry) => ({
         agentId: entry.agentId,
@@ -506,11 +510,35 @@ export class SessionManager {
         source: entry.source,
         load: 0,
       }));
-    if (scope === 'peer') {
+    if (parsed?.kind === 'peer') {
+      const selected = parsed.agentId
+        ? candidates.find((entry) => entry.agentId === parsed.agentId)
+        : this.options.router.resolvePeerAgent(parsed.peerId, tags);
+      const agentId = parsed.agentId ?? selected?.agentId;
+      if (!agentId) {
+        return {
+          kind: 'user',
+          reason: `active peer target ${parsed.peerId} has no available agent`,
+          candidates,
+          traceId,
+          decisionSource: 'fallback',
+        };
+      }
       return {
         kind: 'peer',
-        peerId: id,
-        agentId: id,
+        peerId: parsed.peerId,
+        agentId,
+        instanceId: selected?.instanceId,
+        reason: 'continue active target',
+        candidates,
+        traceId,
+        decisionSource: 'rule',
+      };
+    }
+    if (parsed?.kind === 'local') {
+      return {
+        kind: 'local',
+        agentId: parsed.agentId,
         reason: 'continue active target',
         candidates,
         traceId,
@@ -518,12 +546,11 @@ export class SessionManager {
       };
     }
     return {
-      kind: 'local',
-      agentId: id,
-      reason: 'continue active target',
+      kind: 'user',
+      reason: `invalid active target ${target}`,
       candidates,
       traceId,
-      decisionSource: 'rule',
+      decisionSource: 'fallback',
     };
   }
 
@@ -573,7 +600,7 @@ export class SessionManager {
     this.emit({ type: 'message', sessionId, turnId, at: Date.now(), data: { role: 'user', content: text } });
 
     const decision = activeTarget
-      ? this.decisionForActiveTarget(activeTarget, traceId)
+      ? this.decisionForActiveTarget(activeTarget, traceId, session.tags)
       : await this.options.router.route({
           text,
           traceId,
@@ -582,7 +609,13 @@ export class SessionManager {
           recentMessages,
         });
     this.emit({ type: 'route', sessionId, turnId, at: Date.now(), data: decision });
-    this.options.store.turns.create({ id: turnId, sessionId, promptId, status: 'queued' });
+    this.options.store.turns.create({
+      id: turnId,
+      sessionId,
+      promptId,
+      status: 'queued',
+      agentId: decision.kind === 'user' ? undefined : decision.agentId,
+    });
 
     if (decision.kind === 'user') {
       const message = decision.reason || 'no route available';
@@ -1139,7 +1172,9 @@ export class SessionManager {
           this.options.store.sessions.update(localSessionId, {
             peerId,
             remoteSessionId: payload.remoteSessionId,
-            profileId: payload.profileId,
+            remoteAgentId: payload.agentId,
+            remoteInstanceId: payload.instanceId,
+            remoteProfileId: payload.profileId,
             status: 'running',
           });
           this.persistence.ack(peerId, localSessionId, payload.openId ?? localSessionId, 1);
@@ -1825,6 +1860,7 @@ export class SessionManager {
         sessionId,
         promptId: item.promptId,
         status: 'running',
+        agentId: item.decision?.agentId,
       });
     }
     this.options.store.sessions.update(sessionId, {
@@ -2285,6 +2321,15 @@ export class SessionManager {
       return;
     }
     let remote = this.remoteOutbound.get(sessionId);
+    const agentId = item.decision?.agentId;
+    if (remote && (remote.peerId !== peerId || (agentId && remote.agentId && remote.agentId !== agentId))) {
+      this.remoteOutbound.delete(sessionId);
+      remote = undefined;
+    }
+    if (!remote && !agentId) {
+      this.fail(sessionId, 'TARGET_AGENT_REQUIRED: peer route must include agentId');
+      return;
+    }
     if (!remote) {
       const history = this.options.store.messages
         .list(sessionId)
@@ -2313,6 +2358,7 @@ export class SessionManager {
       }
       remote = {
         peerId,
+        agentId,
         openId,
         remoteSessionId,
         text: item.text,
@@ -2323,6 +2369,7 @@ export class SessionManager {
       };
       this.remoteOutbound.set(sessionId, remote);
     } else {
+      if (agentId) remote.agentId = agentId;
       remote.turnId = item.turnId;
       remote.promptId = item.promptId;
       remote.startedAt = Date.now();
@@ -2673,6 +2720,8 @@ export class SessionManager {
       const accept: PayloadByType['session.accept'] = {
         remoteSessionId: liveExecution.agentSessionId,
         profileId: liveExecution.profileId,
+        agentId: liveExecution.profileId,
+        instanceId: liveExecution.instanceId,
         epoch: envelope.epoch,
         features: this.options.peers.supports?.(peerId, 'ack') ? ['ack'] : [],
         openId,
@@ -2691,7 +2740,12 @@ export class SessionManager {
       this.options.peers.sendTo(
         peerId,
         'session.reject',
-        { reason: 'NO_AGENT: no local agent available', openId: payload.openId },
+        {
+          reason: payload.agentId
+            ? 'AGENT_NOT_FOUND: requested agent is not available locally'
+            : 'AGENT_REQUIRED: session.open must specify agentId',
+          openId: payload.openId,
+        },
         { corrId: remoteId, traceId: envelope.traceId },
       );
       return;
@@ -2782,6 +2836,8 @@ export class SessionManager {
     const accept: PayloadByType['session.accept'] = {
       remoteSessionId: agentSessionId,
       profileId: lease.profileId,
+      agentId: entry.agentId,
+      instanceId: entry.instanceId,
       epoch: envelope.epoch,
       features: this.options.peers.supports?.(peerId, 'ack') ? ['ack'] : [],
       openId,
@@ -2850,6 +2906,7 @@ export class SessionManager {
               sessionId: localId,
               promptId: promptId ?? randomUUID(),
               status: 'running',
+              agentId: execution.profileId,
             });
           }
           execution.turn = new TurnRuntime({
@@ -2921,8 +2978,10 @@ export class SessionManager {
         sessionId,
         promptId: item.promptId,
         status: 'running',
+        agentId: execution.profileId,
       });
     }
+    this.options.store.turns.update(item.turnId, { agentId: execution.profileId });
     execution.turn = new TurnRuntime({
       turnId: item.turnId,
       executionId: execution.executionId,
@@ -3111,13 +3170,16 @@ export class SessionManager {
     };
   }
 
-  private pickInboundProfile(agentId?: string, tags?: string[]): { profileId: string } | undefined {
+  private pickInboundProfile(
+    agentId?: string,
+    tags?: string[],
+  ): { profileId: string; agentId: string; instanceId: string } | undefined {
     let local = this.options.registry.local().filter((e) => e.status !== 'down');
     if (agentId) {
       const exact = local.find((entry) => entry.agentId === agentId || entry.instanceId === agentId);
-      if (exact) {
-        return { profileId: exact.agentId };
-      }
+      return exact
+        ? { profileId: exact.agentId, agentId: exact.agentId, instanceId: exact.instanceId }
+        : undefined;
     }
     if (tags && tags.length > 0) {
       const matched = local.filter((entry) => tags.every((tag) => entry.tags.includes(tag)));
@@ -3125,11 +3187,11 @@ export class SessionManager {
         local = matched;
       }
     }
-    if (local.length === 0) {
+    if (local.length !== 1) {
       return undefined;
     }
-    const best = [...local].sort((a, b) => a.instanceId.localeCompare(b.instanceId))[0];
-    return { profileId: best.agentId };
+    const only = local[0];
+    return { profileId: only.agentId, agentId: only.agentId, instanceId: only.instanceId };
   }
 
   private allowedDepth(origin: string | undefined, depth: number): boolean {

@@ -24,6 +24,7 @@ const state = {
   currentSession: null,
   sessionScope: 'local',
   sessions: [],
+  capabilities: [],
   assistantEl: null,
   assistantText: '',
   userMessageEls: new Map(),
@@ -434,7 +435,7 @@ async function selectSession(sessionId) {
     const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}`);
     state.currentSession = data.session;
     applySessionMode();
-    $('target').value = state.targetBySession.get(sessionId) || '';
+    $('target').value = preferredTarget(sessionId);
     $('chatTitle').textContent = data.session.title || sessionId;
     resetSessionTitleEditor();
     $('chatSessionId').textContent = data.session.id || sessionId;
@@ -618,11 +619,7 @@ function appendMessage(role, text, options = {}) {
     };
     el.appendChild(quote);
   }
-  if (options.beforeAssistant && state.assistantEl?.parentElement === messagesEl) {
-    messagesEl.insertBefore(el, state.assistantEl);
-  } else {
-    messagesEl.appendChild(el);
-  }
+  messagesEl.appendChild(el);
   messagesEl.scrollTop = messagesEl.scrollHeight;
   return el;
 }
@@ -743,7 +740,9 @@ function appendTool(data) {
 function showRoute(decision) {
   const card = $('routeCard');
   card.classList.remove('hidden');
-  const target = decision.kind === 'peer' ? `peer:${decision.peerId}` : decision.agentId || '-';
+  const target = decision.kind === 'peer'
+    ? `peer:${decision.peerId}/${decision.agentId || '?'}`
+    : decision.agentId || '-';
   card.innerHTML = `
     <div class="r-head">路由：${escapeHtml(decision.kind)} → ${escapeHtml(target)}${decision.decisionSource ? ` · ${escapeHtml(decision.decisionSource)}` : ''}${typeof decision.confidence === 'number' ? ` · confidence ${decision.confidence.toFixed(2)}` : ''}</div>
     <div class="r-reason">${escapeHtml(decision.reason)}</div>
@@ -1158,6 +1157,9 @@ function handleMessage(message) {
       }
       flushAssistantRender(el);
       updateProcessSummary(el, true);
+      // Keep the final assistant bubble at the bottom to match updated_at order.
+      messagesEl.appendChild(el);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
       state.assistantEl = null;
       state.assistantText = '';
       refreshSessions();
@@ -1173,20 +1175,41 @@ function handleMessage(message) {
   }
 }
 
+function targetValue(entry) {
+  return entry.source === 'local'
+    ? `local:${encodeURIComponent(entry.agentId)}`
+    : entry.peerId && entry.agentId
+      ? `peer:${encodeURIComponent(entry.peerId)}/${encodeURIComponent(entry.agentId)}`
+      : entry.peerId
+        ? `peer:${encodeURIComponent(entry.peerId)}`
+        : '';
+}
+
+function defaultTarget(entries = state.capabilities) {
+  const local = entries.find((entry) => entry.source === 'local' && entry.agentId);
+  return local ? targetValue(local) : '';
+}
+
+function preferredTarget(sessionId) {
+  if (!sessionId) return defaultTarget();
+  if (state.targetBySession.has(sessionId)) return state.targetBySession.get(sessionId) || '';
+  return defaultTarget();
+}
+
 function renderTargetOptions(entries) {
   const select = $('target');
-  const preferred = state.currentSessionId ? state.targetBySession.get(state.currentSessionId) || '' : '';
-  select.innerHTML = '<option value="">自动路由</option>';
+  const preferred = preferredTarget(state.currentSessionId);
+  select.innerHTML = '';
   const seen = new Set();
   for (const entry of entries) {
-    const value = entry.source === 'local' ? `local:${entry.agentId}` : entry.peerId ? `peer:${entry.peerId}` : '';
+    const value = targetValue(entry);
     if (!value || seen.has(value)) continue;
     seen.add(value);
     const option = document.createElement('option');
     option.value = value;
     option.textContent = entry.source === 'local'
       ? `${entry.agentId} · ${(entry.tags || []).join(', ') || 'local'}`
-      : `${entry.peerId} · ${(entry.tags || []).join(', ') || 'remote'}`;
+      : `${entry.peerId} · ${entry.agentId || '?'} · ${(entry.tags || []).join(', ') || 'remote'}`;
     select.appendChild(option);
   }
   if (preferred && !seen.has(preferred)) {
@@ -1196,10 +1219,15 @@ function renderTargetOptions(entries) {
     select.appendChild(option);
     seen.add(preferred);
   }
-  select.value = preferred || '';
+  const auto = document.createElement('option');
+  auto.value = '';
+  auto.textContent = '自动选择';
+  select.appendChild(auto);
+  select.value = preferred;
 }
 
 function renderCapabilities(entries) {
+  state.capabilities = entries;
   renderTargetOptions(entries);
   const box = $('capabilities');
   box.innerHTML = '';
@@ -1385,8 +1413,7 @@ async function submitMessage(mode = 'queue') {
     ? state.currentSession?.turnId || crypto.randomUUID()
     : crypto.randomUUID();
   const target = $('target').value.trim();
-  if (target) state.targetBySession.set(sessionId, target);
-  else state.targetBySession.delete(sessionId);
+  state.targetBySession.set(sessionId, target);
   persistTargets();
   const outgoingText = state.quote ? quotePrompt(state.quote, text) : text;
   const sent = send({
@@ -1401,7 +1428,6 @@ async function submitMessage(mode = 'queue') {
   appendMessage('user', outgoingText, {
     turnId,
     status: effectiveMode === 'append' ? '已追加到当前轮' : '已提交',
-    beforeAssistant: effectiveMode === 'append',
   });
   if (effectiveMode !== 'append') {
     state.assistantEl = null;
@@ -1438,8 +1464,7 @@ $('input').addEventListener('keydown', (event) => {
 $('target').addEventListener('change', () => {
   if (!state.currentSessionId) return;
   const target = $('target').value.trim();
-  if (target) state.targetBySession.set(state.currentSessionId, target);
-  else state.targetBySession.delete(state.currentSessionId);
+  state.targetBySession.set(state.currentSessionId, target);
   persistTargets();
 });
 

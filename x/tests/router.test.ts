@@ -90,12 +90,33 @@ describe('router', () => {
     const decision = await router.route({ text: 'x', traceId: 't', target: 'peer:x-b' });
     expect(decision.kind).toBe('peer');
     expect(decision.peerId).toBe('x-b');
+    expect(decision.agentId).toBe('oc-b');
   });
 
   it('does not execute an explicit peer before describe ready', async () => {
     const { router } = setup({ peerReady: false });
     const decision = await router.route({ text: 'x', traceId: 't', target: 'peer:x-b' });
     expect(decision.kind).toBe('user');
+  });
+
+  it('routes to an exact peer agent and fails closed when that agent is missing', async () => {
+    const registry = new CapabilityRegistry({ local: () => localEntries });
+    const second = { ...remoteEntries[0], agentId: 'oc-b2', instanceId: 'oc-b2', tags: ['gpu', 'special'] };
+    registry.setPeer('x-b', [remoteEntries[0], second]);
+    const router = new Router({
+      registry,
+      peerSelection: { ...DEFAULT_ROUTING.peerSelection, minConfidence: 0.6 },
+      isPeerActive: () => true,
+      isPeerReady: () => true,
+      loadOf: (_agentId, peerId) => (peerId === 'x-b' ? 1 : 0),
+      peerLoadOf: () => 1,
+    });
+    const exact = await router.route({ text: 'x', traceId: 't', target: 'peer:x-b/oc-b2' });
+    expect(exact).toMatchObject({ kind: 'peer', peerId: 'x-b', agentId: 'oc-b2' });
+    const missing = await router.route({ text: 'x', traceId: 't', target: 'peer:x-b/missing' });
+    expect(missing.kind).toBe('user');
+    const legacy = await router.route({ text: 'x', traceId: 't', target: 'peer:x-b', tags: ['special'] });
+    expect(legacy).toMatchObject({ kind: 'peer', peerId: 'x-b', agentId: 'oc-b2' });
   });
 
   it('matches exact local tags before remote tags', async () => {
@@ -111,6 +132,7 @@ describe('router', () => {
     const decision = await router.route({ text: 'x', traceId: 't', tags: ['cuda'] });
     expect(decision.kind).toBe('peer');
     expect(decision.peerId).toBe('x-b');
+    expect(decision.agentId).toBe('oc-b');
     expect(decisionModule.calls).toHaveLength(0);
   });
 
@@ -152,6 +174,7 @@ describe('router', () => {
     const decision = await router.route({ text: 'run cuda kernel', traceId: 't', tags: ['ml'] });
     expect(decision.kind).toBe('peer');
     expect(decision.peerId).toBe('x-b');
+    expect(decision.agentId).toBe('oc-b');
   });
 
   it('falls back to least load when LLM confidence is low', async () => {
@@ -160,6 +183,7 @@ describe('router', () => {
     const decision = await router.route({ text: 'x', traceId: 't', tags: ['gpu'] });
     expect(decision.kind).toBe('peer');
     expect(decision.peerId).toBe('x-b');
+    expect(decision.agentId).toBe('oc-b');
     expect(decision.decisionSource).toBe('fallback');
   });
 

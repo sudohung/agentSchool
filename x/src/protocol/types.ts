@@ -156,6 +156,8 @@ export interface SessionOpenPayload {
 export interface SessionAcceptPayload {
   remoteSessionId: string;
   profileId?: string;
+  agentId?: string;
+  instanceId?: string;
   features?: string[];
   epoch?: string;
   openId?: string;

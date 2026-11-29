@@ -5,6 +5,7 @@ import type { PeerDirectory } from './peerDirectory';
 import type { CapabilityRegistry } from './registry';
 import type { PeerSelectionConfig } from '../config/config';
 import { DEFAULT_ROUTING } from '../config/config';
+import { parseTarget } from './target';
 
 export type RouteKind = 'local' | 'peer' | 'user';
 
@@ -64,7 +65,7 @@ export class Router {
     const base = { candidates, traceId: input.traceId };
 
     if (input.target) {
-      const explicit = this.resolveTarget(input.target, entries);
+      const explicit = this.resolveTarget(input.target, entries, input.tags);
       if (explicit && this.executable(explicit)) {
         return {
           ...base,
@@ -207,10 +208,20 @@ export class Router {
       });
       return null;
     }
+    const selected = this.resolvePeerAgent(decision.peerId, input.tags);
+    if (!selected) {
+      this.log.warn('llm selected peer without an available agent', {
+        peerId: decision.peerId,
+        traceId: input.traceId,
+      });
+      return null;
+    }
     return {
       kind: 'peer',
       peerId: decision.peerId,
-      reason: `llm selected peer ${decision.peerId}: ${decision.reason}`,
+      agentId: selected.agentId,
+      instanceId: selected.instanceId,
+      reason: `llm selected peer ${decision.peerId}, agent ${selected.agentId}`,
       candidates: this.options.registry
         .snapshot()
         .filter((entry) => entry.peerId === decision.peerId)
@@ -267,18 +278,43 @@ export class Router {
     return groups.get(best.peerId)?.[0];
   }
 
-  private resolveTarget(target: string, entries: CapabilityEntry[]): CapabilityEntry | undefined {
-    const [scope, id] = target.includes(':') ? target.split(':', 2) : [undefined, target];
-    if (scope === 'local') {
-      return entries.find((entry) => entry.source === 'local' && entry.agentId === id);
+  private resolveTarget(
+    target: string,
+    entries: CapabilityEntry[],
+    tags?: string[],
+  ): CapabilityEntry | undefined {
+    const parsed = parseTarget(target);
+    if (!parsed) return undefined;
+    if (parsed.kind === 'local') {
+      return entries.find((entry) => entry.source === 'local' && entry.agentId === parsed.agentId);
     }
-    if (scope === 'peer') {
-      return entries.find((entry) => entry.source === 'peer' && entry.peerId === id);
+    if (parsed.agentId) {
+      return entries.find(
+        (entry) =>
+          entry.source === 'peer' &&
+          entry.peerId === parsed.peerId &&
+          entry.agentId === parsed.agentId,
+      );
     }
-    return (
-      entries.find((entry) => entry.source === 'local' && entry.agentId === target) ??
-      entries.find((entry) => entry.source === 'peer' && entry.agentId === target)
-    );
+    return this.resolvePeerAgent(parsed.peerId, tags);
+  }
+
+  resolvePeerAgent(peerId: string, tags?: string[]): CapabilityEntry | undefined {
+    const entries = this.options.registry
+      .snapshot()
+      .filter((entry) => entry.status !== 'down' && entry.source === 'peer' && entry.peerId === peerId);
+    if (entries.length === 0) return undefined;
+    const matched = tags && tags.length > 0
+      ? entries.filter((entry) => tags.every((tag) => entry.tags.includes(tag)))
+      : entries;
+    const pool = matched.length > 0 ? matched : entries;
+    const selected = [...pool].sort(
+      (a, b) => this.loadFor(a) - this.loadFor(b) || a.agentId.localeCompare(b.agentId),
+    )[0];
+    if (selected && matched.length === 0 && tags && tags.length > 0) {
+      this.log.warn('peer agent tag match fallback', { peerId, tags, agentId: selected.agentId });
+    }
+    return selected;
   }
 
   private executable(entry: CapabilityEntry): boolean {
