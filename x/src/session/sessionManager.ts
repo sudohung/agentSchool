@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { errorFields, silentLogger, type Logger } from '../logger';
 import type { AgentClient, AgentPool, Lease } from '../pool/pool';
 import type { AgentEvent, AgentSnapshotAnchor, PromptReceipt } from '../agent/types';
+import { agentIdentity, type AgentIdentity } from '../agent/identity';
 import type { CapabilityRegistry } from '../decision/registry';
 import type { RouteDecision, Router } from '../decision/router';
 import { applyContextBudget } from '../decision/contextBudget';
@@ -491,6 +492,44 @@ export class SessionManager {
     return undefined;
   }
 
+  private turnAgentFields(identity?: AgentIdentity): {
+    agentId?: string;
+    agentKey?: string;
+    agentScope?: 'local' | 'peer';
+    agentInstanceId?: string;
+    agentPeerId?: string;
+    agentPeerName?: string;
+  } {
+    if (!identity) return {};
+    return {
+      agentId: identity.agentId,
+      agentKey: identity.key,
+      agentScope: identity.scope,
+      agentInstanceId: identity.instanceId,
+      agentPeerId: identity.peerId,
+      agentPeerName: identity.peerName,
+    };
+  }
+
+  private decisionAgentIdentity(decision?: RouteDecision): AgentIdentity | undefined {
+    if (!decision?.agentId) return undefined;
+    return agentIdentity({
+      scope: decision.kind === 'peer' ? 'peer' : 'local',
+      agentId: decision.agentId,
+      instanceId: decision.instanceId,
+      peerId: decision.peerId,
+      peerName: decision.peerName,
+    });
+  }
+
+  private executionAgentIdentity(execution: Execution): AgentIdentity {
+    return agentIdentity({
+      scope: 'local',
+      agentId: execution.profileId,
+      instanceId: execution.instanceId,
+    });
+  }
+
   private decisionForActiveTarget(target: string, traceId: string, tags?: string[]): RouteDecision {
     const parsed = parseTarget(target);
     const candidates = this.options.registry
@@ -614,7 +653,7 @@ export class SessionManager {
       sessionId,
       promptId,
       status: 'queued',
-      agentId: decision.kind === 'user' ? undefined : decision.agentId,
+      ...this.turnAgentFields(this.decisionAgentIdentity(decision)),
     });
 
     if (decision.kind === 'user') {
@@ -1177,6 +1216,17 @@ export class SessionManager {
             remoteProfileId: payload.profileId,
             status: 'running',
           });
+          const acceptedSession = this.options.store.sessions.get(localSessionId);
+          if (acceptedSession?.turnId && payload.agentId) {
+            const identity = agentIdentity({
+              scope: 'peer',
+              peerId,
+              peerName: this.options.store.turns.get(acceptedSession.turnId)?.agentPeerName ?? peerId,
+              agentId: payload.agentId,
+              instanceId: payload.instanceId,
+            });
+            this.options.store.turns.update(acceptedSession.turnId, this.turnAgentFields(identity));
+          }
           this.persistence.ack(peerId, localSessionId, payload.openId ?? localSessionId, 1);
         }
         this.pendingOpenIds.delete(key);
@@ -1860,7 +1910,7 @@ export class SessionManager {
         sessionId,
         promptId: item.promptId,
         status: 'running',
-        agentId: item.decision?.agentId,
+        ...this.turnAgentFields(this.decisionAgentIdentity(item.decision)),
       });
     }
     this.options.store.sessions.update(sessionId, {
@@ -2906,7 +2956,7 @@ export class SessionManager {
               sessionId: localId,
               promptId: promptId ?? randomUUID(),
               status: 'running',
-              agentId: execution.profileId,
+              ...this.turnAgentFields(this.executionAgentIdentity(execution)),
             });
           }
           execution.turn = new TurnRuntime({
@@ -2978,10 +3028,10 @@ export class SessionManager {
         sessionId,
         promptId: item.promptId,
         status: 'running',
-        agentId: execution.profileId,
+        ...this.turnAgentFields(this.executionAgentIdentity(execution)),
       });
     }
-    this.options.store.turns.update(item.turnId, { agentId: execution.profileId });
+    this.options.store.turns.update(item.turnId, this.turnAgentFields(this.executionAgentIdentity(execution)));
     execution.turn = new TurnRuntime({
       turnId: item.turnId,
       executionId: execution.executionId,

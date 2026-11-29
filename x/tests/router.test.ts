@@ -91,6 +91,7 @@ describe('router', () => {
     expect(decision.kind).toBe('peer');
     expect(decision.peerId).toBe('x-b');
     expect(decision.agentId).toBe('oc-b');
+    expect(decision.peerName).toBe('x-b');
   });
 
   it('does not execute an explicit peer before describe ready', async () => {

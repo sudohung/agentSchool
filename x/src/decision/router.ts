@@ -24,6 +24,7 @@ export interface RouteDecision {
   agentId?: string;
   instanceId?: string;
   peerId?: string;
+  peerName?: string;
   candidates: RouteCandidate[];
   traceId: string;
   confidence?: number;
@@ -219,6 +220,7 @@ export class Router {
     return {
       kind: 'peer',
       peerId: decision.peerId,
+      peerName: this.peerName(decision.peerId),
       agentId: selected.agentId,
       instanceId: selected.instanceId,
       reason: `llm selected peer ${decision.peerId}, agent ${selected.agentId}`,
@@ -322,6 +324,11 @@ export class Router {
     return Boolean(entry.peerId && this.peerReady(entry.peerId));
   }
 
+  private peerName(peerId?: string): string | undefined {
+    if (!peerId) return undefined;
+    return this.options.peerDirectory?.get(peerId)?.descriptor.name ?? peerId;
+  }
+
   private peerReady(peerId: string): boolean {
     return this.options.isPeerReady?.(peerId) ?? this.options.isPeerActive?.(peerId) ?? false;
   }
@@ -361,11 +368,18 @@ export class Router {
   private decisionFromEntry(
     entry: CapabilityEntry,
     reason: string,
-  ): Pick<RouteDecision, 'kind' | 'reason' | 'agentId' | 'instanceId' | 'peerId'> {
+  ): Pick<RouteDecision, 'kind' | 'reason' | 'agentId' | 'instanceId' | 'peerId' | 'peerName'> {
     if (entry.source === 'local') {
       return { kind: 'local', reason, agentId: entry.agentId, instanceId: entry.instanceId };
     }
-    return { kind: 'peer', reason, agentId: entry.agentId, instanceId: entry.instanceId, peerId: entry.peerId };
+    return {
+      kind: 'peer',
+      reason,
+      agentId: entry.agentId,
+      instanceId: entry.instanceId,
+      peerId: entry.peerId,
+      peerName: this.peerName(entry.peerId),
+    };
   }
 }
 

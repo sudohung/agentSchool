@@ -133,6 +133,29 @@ describe('store', () => {
     expect(store.turnOutputs.listParts('turn-output')[0].text).toBeUndefined();
   });
 
+  it('returns full agent identity on display messages', () => {
+    const session = store.sessions.create({ ownerNode: 'x-a' });
+    const turn = store.turns.create({
+      id: 'turn-agent',
+      sessionId: session.id,
+      agentId: 'main',
+      agentKey: 'peer:x-a/inst-main/main',
+      agentScope: 'peer',
+      agentInstanceId: 'inst-main',
+      agentPeerId: 'x-a',
+      agentPeerName: 'x-a',
+    });
+    store.messages.append({ sessionId: session.id, role: 'assistant', content: 'hello', traceId: 't', turnId: turn.id });
+    expect(store.messages.listForDisplay(session.id)[0].agent).toEqual({
+      key: 'peer:x-a/inst-main/main',
+      scope: 'peer',
+      agentId: 'main',
+      instanceId: 'inst-main',
+      peerId: 'x-a',
+      peerName: 'x-a',
+    });
+  });
+
   it('stores turns, outbox, inbound seq and pending interactions', () => {
     const session = store.sessions.create({ ownerNode: 'x-b', channel: 'peer', peerId: 'x-a' });
     store.turns.create({ id: 'turn-1', sessionId: session.id, promptId: 'p1' });

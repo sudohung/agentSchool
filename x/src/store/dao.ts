@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CapabilityEntry } from '../protocol/types';
 import type { Database } from './db';
 import { TurnOutputStore } from './turnOutputStore';
+import type { AgentIdentity } from '../agent/identity';
 
 export type SessionChannel = 'web' | 'feishu' | 'peer' | 'api';
 export type SessionStatus =
@@ -55,6 +56,11 @@ export interface TurnRecord {
   sessionId: string;
   promptId?: string;
   agentId?: string;
+  agentKey?: string;
+  agentScope?: 'local' | 'peer';
+  agentInstanceId?: string;
+  agentPeerId?: string;
+  agentPeerName?: string;
   anchorMessageId?: string;
   status: string;
   startedAt: number;
@@ -72,6 +78,7 @@ export interface StoredMessage {
   status: 'streaming' | 'done' | 'error' | 'cancelled';
   turnId?: string;
   agentId?: string;
+  agent?: AgentIdentity;
   sourceMessageId?: string;
   createdAt: number;
   updatedAt: number;
@@ -411,25 +418,42 @@ function mapSession(row: Record<string, unknown>): SessionRecord {
 export class TurnStore {
   constructor(private readonly db: Database) {}
 
-  create(input: { id: string; sessionId: string; promptId?: string; agentId?: string; status?: string; anchorMessageId?: string }): TurnRecord {
+  create(input: {
+    id: string;
+    sessionId: string;
+    promptId?: string;
+    agentId?: string;
+    agentKey?: string;
+    agentScope?: 'local' | 'peer';
+    agentInstanceId?: string;
+    agentPeerId?: string;
+    agentPeerName?: string;
+    status?: string;
+    anchorMessageId?: string;
+  }): TurnRecord {
     const record: TurnRecord = {
       id: input.id,
       sessionId: input.sessionId,
       promptId: input.promptId,
       agentId: input.agentId,
+      agentKey: input.agentKey,
+      agentScope: input.agentScope,
+      agentInstanceId: input.agentInstanceId,
+      agentPeerId: input.agentPeerId,
+      agentPeerName: input.agentPeerName,
       anchorMessageId: input.anchorMessageId,
       status: input.status ?? 'queued',
       startedAt: Date.now(),
     };
     this.db
-      .prepare('INSERT INTO turns (id, session_id, prompt_id, agent_id, anchor_message_id, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(record.id, record.sessionId, record.promptId ?? null, record.agentId ?? null, record.anchorMessageId ?? null, record.status, record.startedAt);
+      .prepare('INSERT INTO turns (id, session_id, prompt_id, agent_id, agent_key, agent_scope, agent_instance_id, agent_peer_id, agent_peer_name, anchor_message_id, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(record.id, record.sessionId, record.promptId ?? null, record.agentId ?? null, record.agentKey ?? null, record.agentScope ?? null, record.agentInstanceId ?? null, record.agentPeerId ?? null, record.agentPeerName ?? null, record.anchorMessageId ?? null, record.status, record.startedAt);
     return record;
   }
 
   update(
     id: string,
-    patch: Partial<Pick<TurnRecord, 'status' | 'errorCode' | 'finishedAt' | 'anchorMessageId' | 'agentId'>>,
+    patch: Partial<Pick<TurnRecord, 'status' | 'errorCode' | 'finishedAt' | 'anchorMessageId' | 'agentId' | 'agentKey' | 'agentScope' | 'agentInstanceId' | 'agentPeerId' | 'agentPeerName'>>,
   ): void {
     const current = this.get(id);
     if (!current) {
@@ -437,8 +461,8 @@ export class TurnStore {
     }
     const next = { ...current, ...patch };
     this.db
-      .prepare('UPDATE turns SET status=?, finished_at=?, error_code=?, anchor_message_id=?, agent_id=? WHERE id = ?')
-      .run(next.status, next.finishedAt ?? null, next.errorCode ?? null, next.anchorMessageId ?? null, next.agentId ?? null, id);
+      .prepare('UPDATE turns SET status=?, finished_at=?, error_code=?, anchor_message_id=?, agent_id=?, agent_key=?, agent_scope=?, agent_instance_id=?, agent_peer_id=?, agent_peer_name=? WHERE id = ?')
+      .run(next.status, next.finishedAt ?? null, next.errorCode ?? null, next.anchorMessageId ?? null, next.agentId ?? null, next.agentKey ?? null, next.agentScope ?? null, next.agentInstanceId ?? null, next.agentPeerId ?? null, next.agentPeerName ?? null, id);
   }
 
   get(id: string): TurnRecord | undefined {
@@ -461,6 +485,11 @@ function mapTurn(row: Record<string, unknown>): TurnRecord {
     sessionId: String(row.session_id),
     promptId: row.prompt_id ? String(row.prompt_id) : undefined,
     agentId: row.agent_id ? String(row.agent_id) : undefined,
+    agentKey: row.agent_key ? String(row.agent_key) : undefined,
+    agentScope: row.agent_scope === 'peer' ? 'peer' : row.agent_scope === 'local' ? 'local' : undefined,
+    agentInstanceId: row.agent_instance_id ? String(row.agent_instance_id) : undefined,
+    agentPeerId: row.agent_peer_id ? String(row.agent_peer_id) : undefined,
+    agentPeerName: row.agent_peer_name ? String(row.agent_peer_name) : undefined,
     anchorMessageId: row.anchor_message_id ? String(row.anchor_message_id) : undefined,
     status: String(row.status),
     startedAt: Number(row.started_at),
@@ -576,7 +605,9 @@ export class MessageStore {
     return (
       this.db
         .prepare(
-          `SELECT m.*, t.agent_id AS turn_agent_id
+          `SELECT m.*, t.agent_id AS turn_agent_id, t.agent_key AS turn_agent_key, t.agent_scope AS turn_agent_scope,
+                  t.agent_instance_id AS turn_agent_instance_id, t.agent_peer_id AS turn_agent_peer_id,
+                  t.agent_peer_name AS turn_agent_peer_name
            FROM messages m
            LEFT JOIN turns t ON t.id = m.turn_id
            WHERE m.session_id = ?
@@ -592,6 +623,21 @@ export class MessageStore {
   }
 }
 
+function messageAgent(row: Record<string, unknown>): AgentIdentity | undefined {
+  const agentId = row.turn_agent_id ? String(row.turn_agent_id) : undefined;
+  if (!agentId) return undefined;
+  const scope = row.turn_agent_scope === 'peer' ? 'peer' : 'local';
+  const instanceId = row.turn_agent_instance_id ? String(row.turn_agent_instance_id) : agentId;
+  const peerId = row.turn_agent_peer_id ? String(row.turn_agent_peer_id) : undefined;
+  const peerName = row.turn_agent_peer_name ? String(row.turn_agent_peer_name) : peerId;
+  const key = row.turn_agent_key
+    ? String(row.turn_agent_key)
+    : scope === 'peer' && peerId
+      ? `peer:${encodeURIComponent(peerId)}/${encodeURIComponent(instanceId)}/${encodeURIComponent(agentId)}`
+      : `local:${encodeURIComponent(instanceId)}/${encodeURIComponent(agentId)}`;
+  return { key, scope, agentId, instanceId, peerId, peerName };
+}
+
 function mapMessage(row: Record<string, unknown>): StoredMessage {
   return {
     id: String(row.id),
@@ -603,6 +649,7 @@ function mapMessage(row: Record<string, unknown>): StoredMessage {
     status: (row.status as StoredMessage['status'] | undefined) ?? 'done',
     turnId: row.turn_id ? String(row.turn_id) : undefined,
     agentId: row.turn_agent_id ? String(row.turn_agent_id) : undefined,
+    agent: messageAgent(row),
     sourceMessageId: row.source_message_id ? String(row.source_message_id) : undefined,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at ?? row.created_at),

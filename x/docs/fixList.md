@@ -479,3 +479,19 @@
 
 - [x] FIX-045 assistant 消息按 agent 染色
 - [x] FIX-045 admin 可配置默认配色
+
+## Round 11（完整 AgentIdentity）
+
+### FIX-046: 消息与 @ 引用需要区分远程 X、实例和 agent
+
+**File**: `src/agent/identity.ts`, `src/store/dao.ts`, `src/store/db.ts`, `src/decision/router.ts`, `src/session/sessionManager.ts`, `web/app.js`
+
+**Problem**: 仅 agentId 无法区分不同 peer 或实例上的同名 agent，@ 引用会混淆历史，消息染色也不稳定。
+
+**Fix**: turn 持久化完整 AgentIdentity（key/scope/peerId/peerName/instanceId/agentId）；message API 返回 agent 对象；assistant 消息展示并染色按完整 key；@ 候选按 key 去重、剔除当前 target，引用历史逐条带时间与完整 agent 身份。已修复。
+
+### Round 11 清单
+
+- [x] FIX-046 turn 保存完整 AgentIdentity
+- [x] FIX-046 消息展示远程 X / 实例 / agent
+- [x] FIX-046 @ 引用支持远程 agent 与来源标注

@@ -313,6 +313,15 @@ function ensureTurnSchema(db: Database): void {
   if (!columns.has('agent_id')) {
     db.exec('ALTER TABLE turns ADD COLUMN agent_id TEXT');
   }
+  for (const [name, definition] of [
+    ['agent_key', 'TEXT'],
+    ['agent_scope', 'TEXT'],
+    ['agent_instance_id', 'TEXT'],
+    ['agent_peer_id', 'TEXT'],
+    ['agent_peer_name', 'TEXT'],
+  ]) {
+    if (!columns.has(name)) db.exec(`ALTER TABLE turns ADD COLUMN ${name} ${definition}`);
+  }
 }
 
 function ensureColumns(db: Database): void {

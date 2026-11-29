@@ -30,11 +30,12 @@ const state = {
   agentPalette: [...DEFAULT_AGENT_PALETTE],
   routeByTurn: new Map(),
   sessionMessages: [],
-  sessionAgentIds: new Set(),
+  sessionAgents: new Map(),
   mention: null,
   assistantTurnId: null,
   assistantEl: null,
   assistantText: '',
+  stickToBottom: true,
   userMessageEls: new Map(),
   quote: null,
   reconnectTimer: null,
@@ -43,6 +44,28 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 const messagesEl = $('messages');
+
+function updateScrollBottomButton() {
+  const button = $('scrollBottomBtn');
+  if (!button) return;
+  const overflow = messagesEl.scrollHeight > messagesEl.clientHeight + 8;
+  const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 72;
+  button.classList.toggle('hidden', !overflow || nearBottom);
+}
+
+function scrollMessagesToBottom(force = false) {
+  if (!force && !state.stickToBottom) return;
+  state.stickToBottom = true;
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+  requestAnimationFrame(updateScrollBottomButton);
+}
+
+messagesEl.addEventListener('scroll', () => {
+  const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 72;
+  state.stickToBottom = nearBottom;
+  updateScrollBottomButton();
+});
+$('scrollBottomBtn').onclick = () => scrollMessagesToBottom(true);
 const sessionListEl = $('sessionList');
 const toastEl = $('toast');
 
@@ -269,7 +292,7 @@ function scheduleAssistantRender(el) {
     pendingMarkdown = null;
     if (!pending) return;
     renderAssistantBody(pending.el, pending.text);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    scrollMessagesToBottom();
   }, 80);
 }
 
@@ -278,7 +301,7 @@ function flushAssistantRender(el) {
   cancelAssistantRender();
   if (el) {
     renderAssistantBody(el, text);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    scrollMessagesToBottom();
   }
 }
 
@@ -453,21 +476,22 @@ async function selectSession(sessionId) {
     const remote = data.session.channel === 'peer';
     setChatSub(`${data.session.status}${data.session.status === 'frozen' ? ' · 远端已删除，仅可删除本地副本' : ''}${remote ? ' · 远端接入 peer:' + (data.session.peerId || '') : data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
     state.sessionMessages = data.messages || [];
-    state.sessionAgentIds = new Set(
+    state.sessionAgents = new Map(
       state.sessionMessages
-        .filter((message) => message.role === 'assistant' && message.agentId)
-        .map((message) => message.agentId),
+        .filter((message) => message.role === 'assistant' && message.agent?.key)
+        .map((message) => [message.agent.key, message.agent]),
     );
     messagesEl.innerHTML = '';
     for (const message of data.messages || []) {
       appendMessage(message.role || 'user', message.content, {
-        agentId: message.agentId || (message.role === 'assistant' ? (data.session.remoteAgentId || data.session.profileId) : undefined),
+        agent: message.agent,
         createdAt: message.createdAt,
       });
     }
     if (!data.messages || data.messages.length === 0) {
       messagesEl.innerHTML = '<div class="empty">发第一条消息开始</div>';
     }
+    scrollMessagesToBottom(true);
     for (const interaction of data.interactions || []) upsertInteraction(interaction, false);
     renderInteractions();
     renderSessions();
@@ -485,7 +509,9 @@ function clearChat() {
   state.assistantTurnId = null;
   state.routeByTurn.clear();
   state.sessionMessages = [];
-  state.sessionAgentIds = new Set();
+  state.sessionAgents = new Map();
+  state.stickToBottom = true;
+  updateScrollBottomButton();
   closeMentionPanel();
   $('chatTitle').textContent = '未选择会话';
   clearQuote();
@@ -601,39 +627,101 @@ messagesEl.addEventListener('contextmenu', (event) => {
   openQuoteMenu(event.clientX, event.clientY, message);
 });
 
-function agentColor(agentId) {
+function agentIdentityKey(identity) {
+  if (!identity?.agentId) return '';
+  const agentId = encodeURIComponent(identity.agentId);
+  const instanceId = encodeURIComponent(identity.instanceId || identity.agentId);
+  if (identity.scope === 'peer' && identity.peerId) {
+    return `peer:${encodeURIComponent(identity.peerId)}/${instanceId}/${agentId}`;
+  }
+  return `local:${instanceId}/${agentId}`;
+}
+
+function agentFromRoute(route) {
+  if (!route?.agentId) return null;
+  const scope = route.kind === 'peer' ? 'peer' : 'local';
+  const identity = {
+    scope,
+    agentId: route.agentId,
+    instanceId: route.instanceId || route.agentId,
+    peerId: route.peerId,
+    peerName: route.peerName || route.peerId,
+  };
+  identity.key = agentIdentityKey(identity);
+  return identity;
+}
+
+function agentLabel(identity) {
+  if (!identity?.agentId) return 'assistant';
+  return identity.scope === 'peer'
+    ? `${identity.peerName || identity.peerId || 'peer'} / ${identity.instanceId || identity.agentId} / ${identity.agentId}`
+    : `local / ${identity.instanceId || identity.agentId} / ${identity.agentId}`;
+}
+
+function agentColor(agentKey) {
   const palette = state.agentPalette.length > 0 ? state.agentPalette : DEFAULT_AGENT_PALETTE;
-  if (!agentId) return palette[0];
+  if (!agentKey) return palette[0];
   let hash = 0;
-  for (let i = 0; i < agentId.length; i += 1) hash = (hash * 31 + agentId.charCodeAt(i)) >>> 0;
+  for (let i = 0; i < agentKey.length; i += 1) hash = (hash * 31 + agentKey.charCodeAt(i)) >>> 0;
   return palette[hash % palette.length];
 }
 
 function agentForTurn(turnId) {
   if (turnId) {
     const route = state.routeByTurn.get(turnId);
-    if (route?.agentId) return route.agentId;
+    const fromRoute = agentFromRoute(route);
+    if (fromRoute) return fromRoute;
   }
-  return state.currentSession?.remoteAgentId || state.currentSession?.profileId || '';
+  const session = state.currentSession;
+  if (session?.remoteAgentId) {
+    return agentFromRoute({
+      kind: 'peer',
+      agentId: session.remoteAgentId,
+      instanceId: session.remoteInstanceId || session.remoteAgentId,
+      peerId: session.peerId,
+      peerName: session.peerId,
+    });
+  }
+  if (session?.profileId) {
+    return agentFromRoute({ kind: 'local', agentId: session.profileId, instanceId: session.profileId });
+  }
+  return null;
 }
 
-function applyAgentColor(el, agentId) {
+function applyAgentColor(el, identity) {
   if (!el || !el.classList.contains('assistant')) return;
-  const color = agentColor(agentId);
-  el.dataset.agentId = agentId || '';
+  const key = identity?.key || agentIdentityKey(identity);
+  const color = agentColor(key);
+  const label = agentLabel(identity);
+  el.dataset.agentKey = key;
+  el.dataset.agentLabel = label;
   el.style.setProperty('--agent-color', color);
   el.classList.add('agent-colored');
   const meta = el.querySelector('.msg-meta');
   if (meta) {
-    meta.textContent = agentId ? `assistant · ${agentId}` : 'assistant';
+    meta.textContent = `assistant · ${label}`;
     meta.style.color = color;
   }
 }
 
 function recolorAgentMessages() {
   for (const el of messagesEl.querySelectorAll('.msg.assistant')) {
-    applyAgentColor(el, el.dataset.agentId || '');
+    applyAgentColor(el, { key: el.dataset.agentKey || '', agentId: '', instanceId: '' });
   }
+}
+
+function formatMessageTime(timestamp) {
+  const date = new Date(Number(timestamp) || Date.now());
+  if (!Number.isFinite(date.getTime())) return '';
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function appendMessageTime(el, timestamp) {
+  const time = document.createElement('div');
+  time.className = 'msg-time';
+  time.textContent = formatMessageTime(timestamp);
+  el.appendChild(time);
 }
 
 function appendMessage(role, text, options = {}) {
@@ -680,9 +768,10 @@ function appendMessage(role, text, options = {}) {
     };
     el.appendChild(quote);
   }
-  if (role === 'assistant') applyAgentColor(el, options.agentId);
+  if (role === 'assistant') applyAgentColor(el, options.agent);
+  appendMessageTime(el, options.createdAt);
   messagesEl.appendChild(el);
-  messagesEl.scrollTop = messagesEl.scrollHeight;
+  scrollMessagesToBottom();
   return el;
 }
 
@@ -712,6 +801,7 @@ function ensureAssistant() {
     if (event.target.open) scrollProcessToBottom(el);
   });
   applyAgentColor(el, agentForTurn(state.assistantTurnId));
+  appendMessageTime(el, Date.now());
   messagesEl.appendChild(el);
   state.assistantEl = el;
   state.assistantText = '';
@@ -787,7 +877,7 @@ function appendChunk(kind, text) {
     state.assistantText += text;
     scheduleAssistantRender(el);
   }
-  messagesEl.scrollTop = messagesEl.scrollHeight;
+  scrollMessagesToBottom();
 }
 
 function appendTool(data) {
@@ -797,7 +887,7 @@ function appendTool(data) {
   appendToolRow(blocks.tools, data);
   updateProcessSummary(el);
   scrollProcessToBottom(el);
-  messagesEl.scrollTop = messagesEl.scrollHeight;
+  scrollMessagesToBottom();
 }
 
 function showRoute(decision) {
@@ -1200,7 +1290,7 @@ function handleMessage(message) {
     }
     case 'message':
       if (message.data.role === 'peer') {
-        appendMessage('peer', message.data.content || '');
+        appendMessage('peer', message.data.content || '', { createdAt: message.at });
       }
       refreshSessions();
       break;
@@ -1238,21 +1328,21 @@ function handleMessage(message) {
       }
       flushAssistantRender(el);
       updateProcessSummary(el, true);
-      const doneAgent = agentForTurn(message.turnId) || message.data?.agentId || '';
+      const doneAgent = agentForTurn(message.turnId) || message.data?.agent || null;
       const doneText = message.data?.text || state.assistantText;
       if (message.turnId && doneText && !state.sessionMessages.some((item) => item.role === 'assistant' && item.turnId === message.turnId)) {
         state.sessionMessages.push({
           role: 'assistant',
           content: doneText,
-          agentId: doneAgent,
+          agent: doneAgent,
           turnId: message.turnId,
           createdAt: Date.now(),
         });
       }
-      if (doneAgent) state.sessionAgentIds.add(doneAgent);
+      if (doneAgent?.key) state.sessionAgents.set(doneAgent.key, doneAgent);
       // Keep the final assistant bubble at the bottom to match updated_at order.
       messagesEl.appendChild(el);
-      messagesEl.scrollTop = messagesEl.scrollHeight;
+      scrollMessagesToBottom();
       state.assistantEl = null;
       state.assistantText = '';
       state.assistantTurnId = null;
@@ -1521,8 +1611,10 @@ async function submitMessage(mode = 'queue') {
   if (!sent) return;
   appendMessage('user', outgoingText, {
     turnId,
+    createdAt: Date.now(),
     status: effectiveMode === 'append' ? '已追加到当前轮' : '已提交',
   });
+  scrollMessagesToBottom(true);
   if (effectiveMode !== 'append') {
     state.assistantEl = null;
     state.assistantText = '';
@@ -1543,40 +1635,58 @@ $('appendBtn').onclick = () => {
   void submitMessage('append');
 };
 
-function currentTargetAgentId() {
+function currentTargetIdentity() {
   const raw = $('target').value.trim();
-  if (!raw) return '';
+  if (!raw) return null;
   const colon = raw.indexOf(':');
-  if (colon < 0) return '';
+  if (colon < 0) return null;
   const scope = raw.slice(0, colon);
   const rest = raw.slice(colon + 1);
   try {
-    if (scope === 'local') return decodeURIComponent(rest);
+    if (scope === 'local') {
+      const agentId = decodeURIComponent(rest);
+      return agentId ? { scope: 'local', agentId } : null;
+    }
     if (scope === 'peer') {
       const slash = rest.indexOf('/');
-      return slash >= 0 ? decodeURIComponent(rest.slice(slash + 1)) : '';
+      const peerId = decodeURIComponent(slash >= 0 ? rest.slice(0, slash) : rest);
+      const agentId = slash >= 0 ? decodeURIComponent(rest.slice(slash + 1)) : '';
+      return peerId && agentId ? { scope: 'peer', peerId, agentId } : null;
     }
   } catch {
-    return '';
+    return null;
   }
-  return '';
+  return null;
+}
+
+function sameTargetAgent(identity, target) {
+  if (!identity || !target) return false;
+  if (target.scope === 'local') return identity.scope === 'local' && identity.agentId === target.agentId;
+  return identity.scope === 'peer' && identity.peerId === target.peerId && identity.agentId === target.agentId;
 }
 
 function mentionCandidates(query) {
-  const targetAgent = currentTargetAgentId();
-  const counts = new Map();
+  const target = currentTargetIdentity();
+  const agents = new Map();
   for (const message of state.sessionMessages) {
-    if (message.role !== 'assistant' || !message.agentId) continue;
-    counts.set(message.agentId, (counts.get(message.agentId) || 0) + 1);
+    if (message.role !== 'assistant' || !message.agent?.key) continue;
+    const entry = agents.get(message.agent.key) || { identity: message.agent, count: 0 };
+    entry.count += 1;
+    agents.set(message.agent.key, entry);
   }
-  for (const agentId of state.sessionAgentIds) {
-    if (!counts.has(agentId)) counts.set(agentId, 0);
+  for (const [key, identity] of state.sessionAgents) {
+    if (!agents.has(key)) agents.set(key, { identity, count: 0 });
   }
   const needle = query.toLowerCase();
-  return [...counts.entries()]
-    .filter(([agentId]) => agentId !== targetAgent && agentId.toLowerCase().includes(needle))
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([agentId, count]) => ({ agentId, count }));
+  return [...agents.values()]
+    .filter(({ identity }) => !sameTargetAgent(identity, target))
+    .filter(({ identity }) => {
+      return agentLabel(identity).toLowerCase().includes(needle)
+        || identity.agentId.toLowerCase().includes(needle)
+        || (identity.peerName || '').toLowerCase().includes(needle);
+    })
+    .sort((a, b) => agentLabel(a.identity).localeCompare(agentLabel(b.identity)))
+    .map(({ identity, count }) => ({ identity, count, label: agentLabel(identity) }));
 }
 
 function parseMentionInput() {
@@ -1611,14 +1721,14 @@ function renderMentionPanel() {
     const item = document.createElement('div');
     item.className = `mention-item${index === mention.index ? ' active' : ''}`;
     const name = document.createElement('span');
-    name.textContent = `@${candidate.agentId}`;
+    name.textContent = `@${candidate.label}`;
     const count = document.createElement('span');
     count.className = 'mention-count';
     count.textContent = `${candidate.count} 条回复`;
     item.append(name, count);
     item.addEventListener('mousedown', (event) => {
       event.preventDefault();
-      selectMention(candidate.agentId);
+      selectMention(candidate.identity);
     });
     panel.appendChild(item);
   });
@@ -1637,31 +1747,33 @@ function updateMentionPanel() {
     return;
   }
   const previous = state.mention;
-  const index = previous
-    ? Math.min(previous.index, candidates.length - 1)
-    : 0;
+  const index = previous ? Math.min(previous.index, candidates.length - 1) : 0;
   state.mention = { ...parsed, candidates, index };
   renderMentionPanel();
 }
 
-function selectMention(agentId) {
+function selectMention(identity) {
   const mention = state.mention;
   const input = $('input');
-  if (!mention) return;
+  if (!mention || !identity) return;
   const value = input.value;
   input.value = value.slice(0, mention.start) + value.slice(mention.end);
   input.setSelectionRange(mention.start, mention.start);
   closeMentionPanel();
   const history = state.sessionMessages
-    .filter((message) => message.role === 'assistant' && message.agentId === agentId)
-    .map((message, index) => `#${index + 1}\n${message.content}`)
+    .filter((message) => message.role === 'assistant' && message.agent?.key === identity.key)
+    .map((message, index) => {
+      const time = message.createdAt ? new Date(message.createdAt).toLocaleString('zh-CN', { hour12: false }) : '-';
+      return `#${index + 1} [${time} · assistant · ${agentLabel(message.agent)}]\n${message.content}`;
+    })
     .join('\n\n');
+  const label = agentLabel(identity);
   if (!history) {
-    toast(`Agent ${agentId} 暂无历史回复`);
+    toast(`Agent ${label} 暂无历史回复`);
     input.focus();
     return;
   }
-  setQuote(`【Agent ${agentId} 在本会话的历史回复】\n\n${history}`, `引用 ${agentId}`);
+  setQuote(`【引用 Agent 历史】\nAgent: ${label}\n\n${history}`, `引用 ${label}`);
   input.focus();
 }
 
@@ -1677,7 +1789,7 @@ function mentionKeydown(event) {
   }
   if (event.key === 'Enter') {
     event.preventDefault();
-    selectMention(state.mention.candidates[state.mention.index].agentId);
+    selectMention(state.mention.candidates[state.mention.index].identity);
     return true;
   }
   if (event.key === 'Escape') {
