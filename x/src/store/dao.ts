@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { CapabilityEntry } from '../protocol/types';
 import type { Database } from './db';
+import { TurnOutputStore } from './turnOutputStore';
 
 export type SessionChannel = 'web' | 'feishu' | 'peer' | 'api';
 export type SessionStatus =
@@ -548,6 +549,25 @@ export class MessageStore {
       this.db.prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC LIMIT ?').all(sessionId, limit) as Record<string, unknown>[]
     ).map(mapMessage);
   }
+
+  listForDisplay(sessionId: string, limit = 200): StoredMessage[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT m.*
+           FROM messages m
+           LEFT JOIN turns t ON t.id = m.turn_id
+           WHERE m.session_id = ?
+           ORDER BY
+             COALESCE(t.started_at, m.created_at) ASC,
+             COALESCE(t.id, m.turn_id, '') ASC,
+             CASE WHEN m.role = 'assistant' THEN 1 ELSE 0 END ASC,
+             m.seq ASC
+           LIMIT ?`,
+        )
+        .all(sessionId, limit) as Record<string, unknown>[]
+    ).map(mapMessage);
+  }
 }
 
 function mapMessage(row: Record<string, unknown>): StoredMessage {
@@ -1063,6 +1083,7 @@ export class Store {
   readonly sessions: SessionStore;
   readonly turns: TurnStore;
   readonly turnEvents: TurnEventStore;
+  readonly turnOutputs: TurnOutputStore;
   readonly messages: MessageStore;
   readonly pending: PendingEventStore;
   readonly outbox: PeerOutboxStore;
@@ -1087,6 +1108,8 @@ export class Store {
       this.db.prepare('DELETE FROM messages WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM turns WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM turn_events WHERE session_id=?').run(id);
+      this.db.prepare('DELETE FROM turn_output_parts WHERE session_id=?').run(id);
+      this.db.prepare('DELETE FROM turn_outputs WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM pending_events WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM pending_interactions WHERE session_id=?').run(id);
       const result = this.db.prepare('DELETE FROM sessions WHERE id=?').run(id);
@@ -1107,6 +1130,7 @@ export class Store {
     this.sessions = new SessionStore(db);
     this.turns = new TurnStore(db);
     this.turnEvents = new TurnEventStore(db);
+    this.turnOutputs = new TurnOutputStore(db);
     this.messages = new MessageStore(db);
     this.pending = new PendingEventStore(db);
     this.outbox = new PeerOutboxStore(db);

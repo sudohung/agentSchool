@@ -84,6 +84,41 @@ describe('store', () => {
     expect(store.messages.list(session.id).map((m) => m.content)).toEqual(['hi', 'hello']);
   });
 
+  it('orders display messages by turn start with users before assistant', async () => {
+    const session = store.sessions.create({ ownerNode: 'x-a' });
+    const first = store.turns.create({ id: 'turn-1', sessionId: session.id });
+    store.messages.append({ sessionId: session.id, role: 'user', content: 'u1', traceId: 't', turnId: first.id });
+    store.messages.append({ sessionId: session.id, role: 'assistant', content: 'a1', traceId: 't', turnId: first.id, status: 'streaming' });
+    store.messages.append({ sessionId: session.id, role: 'user', content: 'u2', traceId: 't', turnId: first.id });
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const second = store.turns.create({ id: 'turn-2', sessionId: session.id });
+    store.messages.append({ sessionId: session.id, role: 'user', content: 'u3', traceId: 't', turnId: second.id });
+    store.messages.append({ sessionId: session.id, role: 'assistant', content: 'a2', traceId: 't', turnId: second.id });
+
+    expect(store.messages.list(session.id).map((message) => message.content)).toEqual(['u1', 'a1', 'u2', 'u3', 'a2']);
+    expect(store.messages.listForDisplay(session.id).map((message) => message.content)).toEqual(['u1', 'u2', 'a1', 'u3', 'a2']);
+  });
+
+  it('keeps the longest turn output and clears parts only explicitly', () => {
+    store.turnOutputs.upsertPart({
+      sessionId: 's1',
+      turnId: 'turn-output',
+      messageId: 'turn',
+      partId: 'aggregate',
+      kind: 'text',
+      ordinal: 1,
+      text: 'long full answer',
+      status: 'done',
+    });
+    store.turnOutputs.finalize({ sessionId: 's1', turnId: 'turn-output', text: 'long full answer', status: 'done' });
+    store.turnOutputs.finalize({ sessionId: 's1', turnId: 'turn-output', text: 'short', status: 'done' });
+    expect(store.turnOutputs.get('turn-output')?.text).toBe('long full answer');
+    expect(store.turnOutputs.listParts('turn-output')[0].text).toBe('long full answer');
+    store.turnOutputs.clearParts('turn-output', 123);
+    expect(store.turnOutputs.get('turn-output')?.partsClearedAt).toBe(123);
+    expect(store.turnOutputs.listParts('turn-output')[0].text).toBeUndefined();
+  });
+
   it('stores turns, outbox, inbound seq and pending interactions', () => {
     const session = store.sessions.create({ ownerNode: 'x-b', channel: 'peer', peerId: 'x-a' });
     store.turns.create({ id: 'turn-1', sessionId: session.id, promptId: 'p1' });

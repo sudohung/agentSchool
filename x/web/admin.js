@@ -59,10 +59,12 @@ async function loadSecurity() {
   const data = await api('/api/admin/auth/config');
   const required = data.totpRequired === true;
   const managed = data.totpManagedByEnv === true;
+  const configured = data.totpConfigured === true;
   $('totpStatus').textContent = required
     ? (managed ? '双因素已开启，当前由 X_ADMIN_TOTP_SECRET 环境变量管理。' : '双因素已开启。')
-    : '双因素未开启。';
+    : configured ? '双因素已关闭，TOTP 密钥已保留。' : '双因素未开启。';
   $('enableTotp').classList.toggle('hidden', required || managed);
+  $('disableTotp').classList.toggle('hidden', !required || managed);
   if (required || managed) $('totpSetup').classList.add('hidden');
 }
 
@@ -109,6 +111,22 @@ async function confirmTotp() {
     $('confirmTotp').disabled = false;
   }
 }
+
+async function disableTotp() {
+  if (!confirm('关闭双因素认证？关闭后管理端和 Web 登录只校验 authToken。')) return;
+  $('disableTotp').disabled = true;
+  try {
+    await api('/api/admin/auth/totp/disable', { method: 'POST' });
+    toast('双因素认证已关闭');
+    await loadSecurity();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    $('disableTotp').disabled = false;
+  }
+}
+
+$('disableTotp').onclick = disableTotp;
 
 async function copyText(text, label) {
   try {

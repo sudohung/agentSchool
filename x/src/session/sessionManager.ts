@@ -12,6 +12,7 @@ import type { SessionChannel, SessionRecord, SessionStatus, StoredMessage, Store
 import type { PeerPolicy, TransportConfig } from '../config/config';
 import { resolveTransport } from '../config/config';
 import { ChunkBatcher } from './chunkBatcher';
+import { sha256Hex } from '../store/turnOutputStore';
 import { InteractionManager, type InteractionView } from './interactionManager';
 import { TurnRuntime, type TurnScope, type TurnSnapshotObservation } from './turnRuntime';
 import { InlinePersistence } from '../persistence/inline';
@@ -312,7 +313,7 @@ export class SessionManager {
   }
 
   getMessages(id: string) {
-    return this.options.store.messages.list(id);
+    return this.options.store.messages.listForDisplay(id);
   }
 
   getTurnEvents(sessionId: string, turnId?: string) {
@@ -1919,20 +1920,22 @@ export class SessionManager {
     text: string,
     status: StoredMessage['status'] = 'done',
     sourceMessageId?: string,
-  ): void {
+  ): string {
     const key = this.draftKey(sessionId, turnId);
     const draft = this.drafts.get(key);
     if (draft) {
       if (draft.timer) clearTimeout(draft.timer);
       this.drafts.delete(key);
+      const content = text.length >= draft.text.length ? text : draft.text;
       this.options.store.messages.updateContent(draft.message.id, {
-        content: text || draft.text,
+        content,
         status,
         sourceMessageId,
       });
-      return;
+      this.persistTurnOutput(sessionId, turnId, content, status, sourceMessageId);
+      return content;
     }
-    if (!text && status !== 'done') return;
+    if (!text && status !== 'done') return '';
     this.options.store.messages.append({
       sessionId,
       role: 'assistant',
@@ -1941,6 +1944,37 @@ export class SessionManager {
       status,
       turnId,
       sourceMessageId,
+    });
+    this.persistTurnOutput(sessionId, turnId, text, status, sourceMessageId);
+    return text;
+  }
+
+  private persistTurnOutput(
+    sessionId: string,
+    turnId: string,
+    text: string,
+    status: StoredMessage['status'],
+    sourceMessageId?: string,
+  ): void {
+    if (!this.options.store.turnOutputs.hasTextParts(turnId)) {
+      this.options.store.turnOutputs.upsertPart({
+        sessionId,
+        turnId,
+        messageId: 'turn',
+        partId: 'aggregate',
+        kind: 'text',
+        ordinal: 1,
+        text,
+        status: status === 'streaming' ? 'streaming' : status,
+      });
+    }
+    this.options.store.turnOutputs.finalize({
+      sessionId,
+      turnId,
+      text,
+      status,
+      finalMessageId: sourceMessageId,
+      sourceMessageIds: sourceMessageId ? [sourceMessageId] : [],
     });
   }
 
@@ -1955,6 +1989,7 @@ export class SessionManager {
       content: draft.text,
       status,
     });
+    this.persistTurnOutput(sessionId, turnId, draft.text, status);
   }
 
   private finishTurn(
@@ -2019,7 +2054,7 @@ export class SessionManager {
   // ----- local execution -----
 
   private buildLocalHistoryPrompt(sessionId: string, currentText: string): string {
-    const messages = this.options.store.messages.list(sessionId);
+    const messages = this.options.store.messages.listForDisplay(sessionId);
     let currentIndex = -1;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i].role === 'user' && messages[i].content === currentText) {
@@ -2496,12 +2531,28 @@ export class SessionManager {
       return;
     }
     this.clearRemoteTimeout(sessionId);
+    const draft = this.drafts.get(this.draftKey(sessionId, payload.turnId ?? currentTurn ?? 'legacy'));
+    if (draft && payload.textLength !== undefined && payload.textLength < draft.text.length) {
+      this.log.warn('peer done shorter than local draft', {
+        sessionId,
+        turnId: payload.turnId ?? currentTurn,
+        payloadLength: payload.textLength,
+        draftLength: draft.text.length,
+      });
+    }
+    if (payload.textHash && sha256Hex(payload.text) !== payload.textHash) {
+      this.log.warn('peer done content hash mismatch', {
+        sessionId,
+        turnId: payload.turnId ?? currentTurn,
+        payloadLength: payload.text.length,
+      });
+    }
     this.options.store.sessions.update(sessionId, {
       status: 'done',
       ...(remote ? { peerId: remote.peerId, remoteSessionId: remote.remoteSessionId } : {}),
       agentSessionId: undefined,
     });
-    this.finalizeAssistantMessage(
+    const finalText = this.finalizeAssistantMessage(
       sessionId,
       payload.turnId ?? currentTurn ?? 'legacy',
       payload.text,
@@ -2514,9 +2565,9 @@ export class SessionManager {
       turnId: payload.turnId ?? currentTurn,
       seq: payload.seq,
       at: Date.now(),
-      data: payload,
+      data: { ...payload, text: finalText },
     });
-    this.finishTurn(sessionId, 'done', { text: payload.text, turnId: payload.turnId ?? currentTurn });
+    this.finishTurn(sessionId, 'done', { text: finalText, turnId: payload.turnId ?? currentTurn });
   }
 
   private onRemoteError(sessionId: string, message: string, code?: string, turnId?: string): void {
@@ -3013,9 +3064,21 @@ export class SessionManager {
         flushBatch();
         const { turnId, seq } = event(turn);
         const sourceMessageId = turn?.result().sourceMessageId;
+        const sourceMessageIds = turn?.sourceMessageIds?.() ?? (sourceMessageId ? [sourceMessageId] : []);
         sendReliable(
           'done',
-          { sessionId: upstreamSessionId, turnId, seq, text, reason: 'completed', sourceMessageId },
+          {
+            sessionId: upstreamSessionId,
+            turnId,
+            seq,
+            text,
+            reason: 'completed',
+            sourceMessageId,
+            textLength: text.length,
+            textHash: sha256Hex(text),
+            partCount: sourceMessageIds.length,
+            sourceMessageIds,
+          },
           turnId,
           seq,
         );
@@ -3118,8 +3181,10 @@ export class SessionManager {
     } catch {
       // ignore
     }
+    const turnId = this.queues.get(localId)?.current?.turnId ?? execution.turn?.turnId;
     this.finishExecution(execution, new Error(reason), 'cancelled', false);
     this.options.store.sessions.update(localId, { status: 'cancelled', queueState: 'idle' });
+    this.finishTurn(localId, 'cancelled', { turnId });
     this.options.store.interactions.resolveAll(localId);
   }
 
@@ -3326,6 +3391,7 @@ export class SessionManager {
           messageID?: string;
           type?: string;
           text?: string;
+          delta?: boolean;
           tool?: string;
           state?: { status?: string; input?: unknown; output?: unknown };
         };
@@ -3337,9 +3403,25 @@ export class SessionManager {
             partId,
             kind: part.type,
             text: part.text ?? '',
+            delta: Boolean(part.delta),
           });
           if (delta) {
             execution.sink.chunk(part.type === 'text' ? 'text' : 'reasoning', delta, `${messageId}:${partId}`, turn);
+            if (part.type === 'text') {
+              const full = turn.partText(messageId, partId);
+              if (full) {
+                this.options.store.turnOutputs.upsertPart({
+                  sessionId: execution.xSessionId,
+                  turnId: turn.turnId,
+                  messageId,
+                  partId,
+                  kind: 'text',
+                  ordinal: turn.ordinalForPart(messageId, partId),
+                  text: full,
+                  status: 'streaming',
+                });
+              }
+            }
           }
         } else if (part.type === 'tool') {
           const status = part.state?.status;
@@ -3600,6 +3682,7 @@ export class SessionManager {
           sourceMessageId: snapshot.finalMessageId,
         });
       }
+      this.persistTurnOutput(terminal.sessionId, terminal.turnId, snapshot.text, 'done', snapshot.finalMessageId);
       this.emit({
         type: 'done',
         sessionId: terminal.sessionId,

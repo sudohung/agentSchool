@@ -59,6 +59,53 @@ describe('persistence worker', () => {
     }
   });
 
+  it('delays, verifies and clears turn output parts in the persistence worker', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'x-turn-output-'));
+    dirs.push(dir);
+    const dbPath = join(dir, 'x.db');
+    const db = openDatabase(dbPath);
+    const store = new Store(db);
+    const persistence = new WorkerPersistence({
+      store,
+      dbPath,
+      config: {
+        ...DEFAULT_TRANSPORT.persistence,
+        workerTickMs: 50,
+        turnOutputCleanup: {
+          enabled: true,
+          cleanupEveryTicks: 2,
+          delayMs: 0,
+          batchSize: 10,
+          hardDeleteAfterMs: 0,
+          verifyHash: true,
+        },
+      },
+    });
+    try {
+      store.turnOutputs.upsertPart({
+        sessionId: 's',
+        turnId: 't',
+        messageId: 'turn',
+        partId: 'aggregate',
+        kind: 'text',
+        ordinal: 1,
+        text: 'hello',
+        status: 'done',
+      });
+      store.turnOutputs.finalize({ sessionId: 's', turnId: 't', text: 'hello', status: 'done' });
+      await waitFor(() => persistence.isReady(), 5000, 'worker ready');
+      await waitFor(() => store.turnOutputs.get('t')?.partsClearedAt !== undefined, 3000, 'parts cleared');
+      const parts = store.turnOutputs.listParts('t');
+      expect(parts).toHaveLength(1);
+      expect(parts[0].text).toBeUndefined();
+      expect(parts[0].textClearedAt).toBeTruthy();
+      expect(parts[0].partId).toBe('aggregate');
+    } finally {
+      await persistence.close();
+      closeDatabase(db);
+    }
+  });
+
   it('writes critical done events through the main connection immediately', async () => {
     const { db, store, persistence } = setup();
     try {

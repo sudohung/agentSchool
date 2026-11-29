@@ -206,6 +206,8 @@ export class WorkerPersistence implements OutboxPersistence {
         cleanupLimit: this.options.config.cleanupLimit,
         checkpointEveryTicks: this.options.config.walCheckpointEveryTicks,
         synchronous: this.options.config.synchronous,
+        turnOutputCleanup: this.options.config.turnOutputCleanup ?? {},
+
       },
     });
     this.worker.on('online', () => {

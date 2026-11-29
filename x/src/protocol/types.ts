@@ -290,6 +290,10 @@ export interface DonePayload {
   seq?: number;
   text: string;
   sourceMessageId?: string;
+  textLength?: number;
+  textHash?: string;
+  partCount?: number;
+  sourceMessageIds?: string[];
   reason?: 'completed' | 'cancelled' | 'timeout';
   usage?: { input?: number; output?: number };
 }

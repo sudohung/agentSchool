@@ -230,7 +230,7 @@ describe('admin login without TOTP', () => {
     cleanups.push(() => node.close());
     const base = apiBase(node);
     const config = await fetch(`${base}/api/admin/auth/config`);
-    expect((await config.json()) as { totpRequired: boolean; totpManagedByEnv: boolean }).toEqual({ totpRequired: false, totpManagedByEnv: false });
+    expect((await config.json()) as { totpRequired: boolean; totpManagedByEnv: boolean; totpConfigured: boolean }).toEqual({ totpRequired: false, totpManagedByEnv: false, totpConfigured: false });
     const auth = await fetch(`${base}/api/admin/auth`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -284,7 +284,7 @@ describe('admin TOTP setup from the console', () => {
     expect(confirm.status).toBe(200);
     expect(confirmBody.adminToken).toBeTruthy();
     const config = await fetch(`${base}/api/admin/auth/config`);
-    expect((await config.json()) as { totpRequired: boolean }).toEqual({ totpRequired: true, totpManagedByEnv: false });
+    expect((await config.json()) as { totpRequired: boolean; totpManagedByEnv: boolean; totpConfigured: boolean }).toEqual({ totpRequired: true, totpManagedByEnv: false, totpConfigured: true });
     expect((await fetch(`${base}/api/admin/agents`, { headers: authHeaders(loginBody.adminToken) })).status).toBe(401);
     expect((await fetch(`${base}/api/admin/agents`, { headers: authHeaders(confirmBody.adminToken) })).status).toBe(200);
     const noCode = await fetch(`${base}/api/admin/auth`, {
@@ -299,8 +299,32 @@ describe('admin TOTP setup from the console', () => {
       body: JSON.stringify({ token: 'admin-token', code: currentTotp(beginBody.secret) }),
     });
     expect(withCode.status).toBe(200);
-    const saved = JSON.parse(readFileSync(join(node.config.configDir, 'x.json'), 'utf8')) as { adminTotpSecret?: string };
+    const saved = JSON.parse(readFileSync(join(node.config.configDir, 'x.json'), 'utf8')) as { adminTotpSecret?: string; adminTotpEnabled?: boolean };
     expect(saved.adminTotpSecret).toBe(beginBody.secret);
+
+    const disable = await fetch(`${base}/api/admin/auth/totp/disable`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${confirmBody.adminToken}` },
+    });
+    expect(disable.status).toBe(200);
+    const disabledConfig = await fetch(`${base}/api/admin/auth/config`);
+    expect((await disabledConfig.json()) as { totpRequired: boolean; totpConfigured: boolean; totpManagedByEnv: boolean }).toEqual({
+      totpRequired: false,
+      totpConfigured: true,
+      totpManagedByEnv: false,
+    });
+    const loginWithoutCode = await fetch(`${base}/api/admin/auth`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'admin-token' }),
+    });
+    expect(loginWithoutCode.status).toBe(200);
+    const disabledSaved = JSON.parse(readFileSync(join(node.config.configDir, 'x.json'), 'utf8')) as {
+      adminTotpSecret?: string;
+      adminTotpEnabled?: boolean;
+    };
+    expect(disabledSaved.adminTotpSecret).toBe(beginBody.secret);
+    expect(disabledSaved.adminTotpEnabled).toBe(false);
   });
 });
 
@@ -318,7 +342,7 @@ describe('admin TOTP', () => {
     cleanups.push(() => node.close());
     const base = apiBase(node);
     const config = await fetch(`${base}/api/admin/auth/config`);
-    expect((await config.json()) as { totpRequired: boolean; totpManagedByEnv: boolean }).toEqual({ totpRequired: true, totpManagedByEnv: false });
+    expect((await config.json()) as { totpRequired: boolean; totpManagedByEnv: boolean; totpConfigured: boolean }).toEqual({ totpRequired: true, totpManagedByEnv: false, totpConfigured: true });
     const denied = await fetch(`${base}/api/admin/agents`, { headers: authHeaders() });
     expect(denied.status).toBe(401);
     const noCode = await fetch(`${base}/api/admin/auth`, {

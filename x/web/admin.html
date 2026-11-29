@@ -201,7 +201,10 @@
   <div class="panel">
     <div class="panel-title">管理端与 Web 接入双因素认证</div>
     <div id="totpStatus" class="muted">加载中…</div>
-    <button id="enableTotp" class="primary" type="button" style="margin-top:12px">开启双因素认证</button>
+    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+      <button id="enableTotp" class="primary" type="button">开启双因素认证</button>
+      <button id="disableTotp" class="ghost hidden" type="button">关闭双因素认证</button>
+    </div>
 
     <div id="totpSetup" class="hidden" style="margin-top:16px">
       <p class="muted">用手机认证器扫描二维码，或复制密钥手动添加，然后输入当前的 6 位验证码完成绑定。</p>
@@ -226,6 +229,6 @@
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>
-<script src="admin.js?v=5"></script>
+<script src="admin.js?v=6"></script>
 </body>
 </html>

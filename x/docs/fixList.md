@@ -346,3 +346,50 @@
 - [x] FIX-033 providerOptions 变化重建 client
 - [x] FIX-034 idle 强制 reconcile 释放 target
 - [ ] FIX-035 v3 探测认证下沉（后续）
+
+## Round 6（会话消息展示顺序）
+
+### FIX-036: 流式 assistant 与 append user 回复刷新后穿插
+
+**File**: `src/store/dao.ts`, `src/session/sessionManager.ts`, `web/app.js`
+
+**Problem**: `messages.seq` 是插入顺序；assistant 在首个 chunk 时分配 seq，append 的 user 后插入会拿到更大 seq。刷新后按 seq 渲染会把 assistant 放在同 turn 的后发 user 之前，且实时 append 会新建第二个 assistant 气泡。
+
+**Fix**: 新增 `MessageStore.listForDisplay()`，按 turn 开始时间、turn id、role rank（user/peer 在前，assistant 在后）、seq 排序；`getMessages()` 与本地历史使用展示顺序。前端 append 时把 user 插入当前 assistant 气泡之前，并复用当前 assistant 气泡。已完成。
+
+### Round 6 清单
+
+- [x] FIX-036 同 turn user 消息排在 assistant 前
+- [x] FIX-036 append 时复用 assistant 气泡
+
+## Round 7（TurnOutput 物化与延迟清理）
+
+### FIX-037: 最后一条短 assistant 消息覆盖全轮长回答
+
+**File**: `src/session/turnRuntime.ts`, `src/session/sessionManager.ts`
+
+**Problem**: `TurnRuntime.result()` 优先最后一条 stop message，短收尾句覆盖全轮 `finalText`；peer done 再把短文本回传，`finalizeAssistantMessage()` 无条件覆盖 draft。
+
+**Fix**: result 取 snapshot/accumulated/final message 中最完整文本；finalize 取远端文本与 draft 更长者；peer done 增加 length/hash/source ids。已修复。
+
+### FIX-038: turn output 缺少可回溯 part 与物化结果
+
+**File**: `src/store/turnOutputStore.ts`, `src/store/db.ts`, `src/session/sessionManager.ts`
+
+**Problem**: 消息最终内容只有 `messages.content`，无法区分最终事实、流式 part 和历史回溯。
+
+**Fix**: 新增 `turn_output_parts`、`turn_outputs`；流式 part upsert，finalize 单调物化，session 删除级联清理。已修复。
+
+### FIX-039: turn_output_parts 无延迟清理
+
+**File**: `src/persistence/workerSource.ts`, `src/config/config.ts`
+
+**Problem**: parts 如果不清理会持续增长；立即删除又会失去迟到事件和问题取证窗口。
+
+**Fix**: 复用现有 `WorkerPersistence` 单线程 worker，每 N tick 扫描已 finalize 的 turn，校验 hash 后清空 part 正文并保留元数据。未新增线程。已修复。
+
+### Round 7 清单
+
+- [x] FIX-037 短最终消息不覆盖全轮文本
+- [x] FIX-038 TurnOutput parts/物化表
+- [x] FIX-039 复用持久化 worker 延迟清理

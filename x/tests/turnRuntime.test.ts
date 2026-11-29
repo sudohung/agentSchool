@@ -20,7 +20,15 @@ describe('turn runtime', () => {
     expect(turn.reasoningText).toBe('think');
   });
 
-  it('ignores baseline messages and completes only from the final stop message', () => {
+  it('accumulates v2 delta parts into readable full-part text', () => {
+    const turn = runtime();
+    turn.observePart({ messageId: 'm1', partId: 'p1', kind: 'text', text: 'Hel', delta: true });
+    turn.observePart({ messageId: 'm1', partId: 'p1', kind: 'text', text: 'lo', delta: true });
+    expect(turn.partText('m1', 'p1')).toBe('Hello');
+    expect(turn.result().text).toBe('Hello');
+  });
+
+  it('ignores baseline messages and aggregates all assistant text for the turn', () => {
     const turn = runtime();
     expect(turn.observePart({ messageId: 'old', partId: 'p1', kind: 'text', text: 'old answer' })).toBe('');
     turn.observePart({ messageId: 'm1', partId: 'p1', kind: 'text', text: 'intermediate' });
@@ -28,7 +36,7 @@ describe('turn runtime', () => {
     turn.observePart({ messageId: 'm2', partId: 'p1', kind: 'text', text: 'final answer' });
     turn.observeMessageFinish('m2', 'stop');
     expect(turn.result()).toMatchObject({
-      text: 'final answer',
+      text: 'intermediatefinal answer',
       sourceMessageId: 'm2',
       turnId: 'turn-1',
     });

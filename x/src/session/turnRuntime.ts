@@ -5,6 +5,7 @@ export interface TurnScope {
   readonly turnId: string;
   nextSeq(): number;
   result(): TurnResult;
+  sourceMessageIds?(): string[];
 }
 
 /**
@@ -96,6 +97,8 @@ export class TurnRuntime implements TurnScope {
   seq = 0;
   readonly partTexts = new Map<string, string>();
   readonly messageParts = new Map<string, Map<string, TurnPart>>();
+  private readonly partOrdinals = new Map<string, number>();
+  private nextPartOrdinalValue = 0;
   readonly messageFinishes = new Map<string, string>();
   finalMessageId?: string;
   finalText = '';
@@ -183,9 +186,11 @@ export class TurnRuntime implements TurnScope {
     partId: string;
     kind: 'text' | 'reasoning' | 'tool';
     text?: string;
+    delta?: boolean;
     tool?: ToolSummary;
   }): string {
     if (!this.isCurrentMessage(input.messageId)) return '';
+    if (input.kind !== 'tool') this.ordinalForPart(input.messageId, input.partId);
     if (input.kind === 'tool') {
       if (input.tool) {
         const index = this.toolSummary.findIndex((item) => item.toolId === input.tool!.toolId);
@@ -200,17 +205,27 @@ export class TurnRuntime implements TurnScope {
       parts = new Map();
       this.messageParts.set(input.messageId, parts);
     }
-    const previous = parts.get(input.partId)?.text ?? this.partTexts.get(`${input.messageId}:${input.partId}`) ?? '';
-    const delta = full.startsWith(previous) ? full.slice(previous.length) : full;
+    const partKey = `${input.messageId}:${input.partId}`;
+    const previous = parts.get(input.partId)?.text ?? this.partTexts.get(partKey) ?? '';
+    const cumulative = input.delta
+      ? previous + full
+      : full.startsWith(previous)
+        ? full
+        : full;
+    const delta = input.delta
+      ? full
+      : cumulative.startsWith(previous)
+        ? cumulative.slice(previous.length)
+        : cumulative;
     if (!delta) return '';
     const part: TurnPart = {
       messageId: input.messageId,
       partId: input.partId,
       kind: input.kind,
-      text: full,
+      text: cumulative,
     };
     parts.set(input.partId, part);
-    this.partTexts.set(`${input.messageId}:${input.partId}`, full);
+    this.partTexts.set(partKey, cumulative);
     if (input.kind === 'reasoning') {
       this.reasoningText += delta;
     } else {
@@ -227,6 +242,30 @@ export class TurnRuntime implements TurnScope {
     } else if (finish === 'error') {
       this.messageError = `assistant message ${messageId} failed`;
     }
+  }
+
+  ordinalForPart(messageId: string, partId: string): number {
+    const key = `${messageId}:${partId}`;
+    const existing = this.partOrdinals.get(key);
+    if (existing !== undefined) return existing;
+    this.nextPartOrdinalValue += 1;
+    this.partOrdinals.set(key, this.nextPartOrdinalValue);
+    return this.nextPartOrdinalValue;
+  }
+
+  sourceMessageIds(): string[] {
+    const ids = [...this.messageParts.keys()];
+    if (this.finalMessageId && !ids.includes(this.finalMessageId)) ids.push(this.finalMessageId);
+    return ids;
+  }
+
+  aggregatedText(): string {
+    const snapshot = this.snapshotText ?? '';
+    return snapshot.length > this.finalText.length ? snapshot : this.finalText;
+  }
+
+  partText(messageId: string, partId: string): string {
+    return this.partTexts.get(`${messageId}:${partId}`) ?? '';
   }
 
   textForMessage(messageId: string): string {
@@ -254,7 +293,10 @@ export class TurnRuntime implements TurnScope {
   result(): TurnResult {
     const selected = this.finalMessageId ? this.textForMessage(this.finalMessageId) : '';
     const snapshot = this.snapshotText ?? '';
-    const text = snapshot.length > selected.length ? snapshot : selected || this.finalText;
+    const text = [snapshot, selected, this.finalText].reduce(
+      (best, candidate) => (candidate.length > best.length ? candidate : best),
+      '',
+    );
     return {
       turnId: this.turnId,
       text,

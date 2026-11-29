@@ -160,6 +160,44 @@ CREATE TABLE IF NOT EXISTS messages (
   updated_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages (session_id, seq);
+CREATE INDEX IF NOT EXISTS idx_messages_session_turn ON messages (session_id, turn_id, seq);
+
+CREATE TABLE IF NOT EXISTS turn_output_parts (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  part_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  text TEXT,
+  text_hash TEXT,
+  status TEXT NOT NULL DEFAULT 'streaming',
+  text_cleared_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(session_id, turn_id, message_id, part_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_turn_output_parts_turn ON turn_output_parts(session_id, turn_id, ordinal);
+CREATE INDEX IF NOT EXISTS idx_turn_output_parts_cleanup ON turn_output_parts(turn_id, text_cleared_at);
+
+CREATE TABLE IF NOT EXISTS turn_outputs (
+  turn_id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  reasoning TEXT,
+  text_hash TEXT,
+  part_count INTEGER NOT NULL DEFAULT 0,
+  final_message_id TEXT,
+  source_message_ids TEXT,
+  finalized_at INTEGER,
+  parts_cleared_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turn_outputs_session ON turn_outputs(session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_turn_outputs_cleanup ON turn_outputs(status, finalized_at);
 CREATE TABLE IF NOT EXISTS pending_events (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,

@@ -618,7 +618,11 @@ function appendMessage(role, text, options = {}) {
     };
     el.appendChild(quote);
   }
-  messagesEl.appendChild(el);
+  if (options.beforeAssistant && state.assistantEl?.parentElement === messagesEl) {
+    messagesEl.insertBefore(el, state.assistantEl);
+  } else {
+    messagesEl.appendChild(el);
+  }
   messagesEl.scrollTop = messagesEl.scrollHeight;
   return el;
 }
@@ -1397,9 +1401,12 @@ async function submitMessage(mode = 'queue') {
   appendMessage('user', outgoingText, {
     turnId,
     status: effectiveMode === 'append' ? '已追加到当前轮' : '已提交',
+    beforeAssistant: effectiveMode === 'append',
   });
-  state.assistantEl = null;
-  state.assistantText = '';
+  if (effectiveMode !== 'append') {
+    state.assistantEl = null;
+    state.assistantText = '';
+  }
   $('routeCard').classList.add('hidden');
   clearQuote();
   input.value = '';

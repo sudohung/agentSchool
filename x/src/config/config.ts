@@ -128,6 +128,14 @@ export interface TransportConfig {
     ackedRetentionMs: number;
     cleanupLimit: number;
     walCheckpointEveryTicks: number;
+    turnOutputCleanup: {
+      enabled: boolean;
+      cleanupEveryTicks: number;
+      delayMs: number;
+      batchSize: number;
+      hardDeleteAfterMs: number;
+      verifyHash: boolean;
+    };
   };
   compression: {
     perMessageDeflate: boolean;
@@ -150,6 +158,14 @@ export const DEFAULT_TRANSPORT: TransportConfig = {
     ackedRetentionMs: 0,
     cleanupLimit: 5000,
     walCheckpointEveryTicks: 60,
+    turnOutputCleanup: {
+      enabled: true,
+      cleanupEveryTicks: 120,
+      delayMs: 24 * 60 * 60 * 1000,
+      batchSize: 200,
+      hardDeleteAfterMs: 7 * 24 * 60 * 60 * 1000,
+      verifyHash: true,
+    },
   },
   compression: { perMessageDeflate: true, threshold: 1024, level: 6 },
   msgpack: { enabled: true },
@@ -175,6 +191,7 @@ export interface XConfig {
   adminPort: number;
   authToken?: string;
   adminTotpSecret?: string;
+  adminTotpEnabled?: boolean;
   peerPsk?: string;
   peerPskId?: string;
   peerFrameEncryption?: 'off' | 'preferred' | 'required';
@@ -301,6 +318,16 @@ const transportSchema = z
         ackedRetentionMs: z.number().int().nonnegative().default(0),
         cleanupLimit: z.number().int().positive().default(5000),
         walCheckpointEveryTicks: z.number().int().positive().default(60),
+        turnOutputCleanup: z
+          .object({
+            enabled: z.boolean().default(true),
+            cleanupEveryTicks: z.number().int().positive().default(120),
+            delayMs: z.number().int().nonnegative().default(24 * 60 * 60 * 1000),
+            batchSize: z.number().int().positive().default(200),
+            hardDeleteAfterMs: z.number().int().nonnegative().default(7 * 24 * 60 * 60 * 1000),
+            verifyHash: z.boolean().default(true),
+          })
+          .default({}),
       })
       .default({}),
     compression: z
@@ -322,6 +349,7 @@ const mainFileSchema = z.object({
   adminPort: z.number().int().positive().default(8789),
   authToken: z.string().optional(),
   adminTotpSecret: z.string().min(1).optional(),
+  adminTotpEnabled: z.boolean().optional(),
   peerPsk: z.string().min(1).optional(),
   peerPskId: z.string().min(1).optional(),
   peerFrameEncryption: z.enum(['off', 'preferred', 'required']).default('preferred'),
@@ -405,6 +433,14 @@ export interface LoadConfigOptions {
 }
 
 export function saveAdminTotpSecret(configDir: string, secret: string): void {
+  saveAdminTotpConfig(configDir, { adminTotpSecret: secret, adminTotpEnabled: true });
+}
+
+export function saveAdminTotpEnabled(configDir: string, enabled: boolean): void {
+  saveAdminTotpConfig(configDir, { adminTotpEnabled: enabled });
+}
+
+function saveAdminTotpConfig(configDir: string, patch: Record<string, unknown>): void {
   const path = join(configDir, 'x.json');
   if (!existsSync(path)) {
     throw new Error(`missing config file: ${path}`);
@@ -413,7 +449,7 @@ export function saveAdminTotpSecret(configDir: string, secret: string): void {
   if (!current || typeof current !== 'object' || Array.isArray(current)) {
     throw new Error(`invalid config file: ${path}`);
   }
-  current.adminTotpSecret = secret;
+  Object.assign(current, patch);
   writeFileSync(path, `${JSON.stringify(current, null, 2)}\n`, { mode: 0o600 });
   try {
     chmodSync(path, 0o600);
@@ -490,6 +526,7 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
     adminPort: envAdminPort ?? main.adminPort,
     authToken: envToken ?? main.authToken,
     adminTotpSecret: envAdminTotpSecret ?? main.adminTotpSecret,
+    adminTotpEnabled: envAdminTotpSecret ? true : main.adminTotpEnabled,
     peerPsk: envPeerPsk ?? main.peerPsk,
     peerPskId: envPeerPskId ?? main.peerPskId,
     peerFrameEncryption: envPeerFrameEncryption ?? main.peerFrameEncryption,

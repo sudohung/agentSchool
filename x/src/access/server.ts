@@ -14,7 +14,7 @@ import type { SessionManager, SessionEvent } from '../session/sessionManager';
 import type { PeerManager } from '../connection/peerManager';
 import type { PeerConfigStore } from '../config/peerConfigStore';
 import type { ProfileConfigStore } from '../config/profileConfigStore';
-import { BUILTIN_DECISION_INSTANCE_ID, isBuiltinDecisionProfile, saveAdminTotpSecret, type AgentProfileConfig } from '../config/config';
+import { BUILTIN_DECISION_INSTANCE_ID, isBuiltinDecisionProfile, saveAdminTotpEnabled, saveAdminTotpSecret, type AgentProfileConfig } from '../config/config';
 import { fingerprintOfPublicKey } from '../connection/crypto';
 import QRCode from 'qrcode';
 import { generateTotpSecret, totpUri, verifyTotp } from './totp';
@@ -305,8 +305,9 @@ export class AccessServer {
 
     if (scope === 'admin' && path === '/api/admin/auth/config' && req.method === 'GET') {
       return this.json(res, 200, {
-        totpRequired: Boolean(this.options.config.adminTotpSecret),
+        totpRequired: this.totpEnabled(),
         totpManagedByEnv: Boolean(process.env.X_ADMIN_TOTP_SECRET),
+        totpConfigured: Boolean(this.options.config.adminTotpSecret),
       });
     }
     if (scope === 'admin' && path === '/api/admin/auth' && req.method === 'POST') {
@@ -314,7 +315,7 @@ export class AccessServer {
     }
     if (scope === 'web' && path === '/api/auth/config' && req.method === 'GET') {
       return this.json(res, 200, {
-        totpRequired: Boolean(this.options.config.adminTotpSecret),
+        totpRequired: this.totpEnabled(),
         authTokenRequired: Boolean(this.options.config.authToken),
       });
     }
@@ -346,7 +347,7 @@ export class AccessServer {
 
     try {
       if (method === 'POST' && url.pathname === '/api/admin/auth/totp/begin') {
-        if (this.options.config.adminTotpSecret || process.env.X_ADMIN_TOTP_SECRET) {
+        if (this.totpEnabled()) {
           return this.json(res, 409, {
             error: process.env.X_ADMIN_TOTP_SECRET
               ? 'TOTP is managed by X_ADMIN_TOTP_SECRET; update the environment and restart'
@@ -393,6 +394,7 @@ export class AccessServer {
           return this.json(res, 500, { error: (error as Error).message });
         }
         this.options.config.adminTotpSecret = setup.secret;
+        this.options.config.adminTotpEnabled = true;
         this.totpSetups.delete(setupId);
         this.adminSessions.clear();
         this.webSessions.clear();
@@ -407,6 +409,22 @@ export class AccessServer {
         const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
         this.adminSessions.set(adminToken, expiresAt);
         return this.json(res, 200, { ok: true, adminToken, expiresAt });
+      }
+      if (method === 'POST' && url.pathname === '/api/admin/auth/totp/disable') {
+        if (process.env.X_ADMIN_TOTP_SECRET) {
+          return this.json(res, 409, { error: 'TOTP is managed by X_ADMIN_TOTP_SECRET; remove the environment variable and restart' });
+        }
+        if (!this.options.config.adminTotpSecret) {
+          return this.json(res, 200, { ok: true, totpRequired: false });
+        }
+        try {
+          saveAdminTotpEnabled(this.options.config.configDir, false);
+        } catch (error) {
+          return this.json(res, 500, { error: (error as Error).message });
+        }
+        this.options.config.adminTotpEnabled = false;
+        this.totpSetups.clear();
+        return this.json(res, 200, { ok: true, totpRequired: false });
       }
       if (method === 'GET' && url.pathname === '/api/interactions') {
         const status = url.searchParams.get('status');
@@ -1000,7 +1018,7 @@ export class AccessServer {
       return this.json(res, 401, { error: 'invalid auth token' });
     }
     const secret = this.options.config.adminTotpSecret;
-    if (secret) {
+    if (this.totpEnabled() && secret) {
       const code = typeof body.code === 'string' ? body.code : '';
       if (!verifyTotp(secret, code)) {
         return this.json(res, 401, { error: 'invalid TOTP code' });
@@ -1011,7 +1029,7 @@ export class AccessServer {
     this.cleanupWebSessions();
     this.webSessions.set(webToken, expiresAt);
     res.setHeader('set-cookie', `x-web-token=${webToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800`);
-    return this.json(res, 200, { webToken, expiresAt, totpRequired: Boolean(secret) });
+    return this.json(res, 200, { webToken, expiresAt, totpRequired: this.totpEnabled() });
   }
 
   private async handleAdminAuth(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -1022,7 +1040,7 @@ export class AccessServer {
       return this.json(res, 401, { error: 'invalid auth token' });
     }
     const secret = this.options.config.adminTotpSecret;
-    if (secret) {
+    if (this.totpEnabled() && secret) {
       const code = typeof body.code === 'string' ? body.code : '';
       if (!verifyTotp(secret, code)) {
         return this.json(res, 401, { error: 'invalid TOTP code' });
@@ -1035,10 +1053,15 @@ export class AccessServer {
     return this.json(res, 200, { adminToken, expiresAt });
   }
 
+  private totpEnabled(): boolean {
+    if (process.env.X_ADMIN_TOTP_SECRET) return true;
+    return Boolean(this.options.config.adminTotpSecret) && this.options.config.adminTotpEnabled !== false;
+  }
+
   private authorizedAdmin(req: IncomingMessage): boolean {
     // Before 2FA is enabled, keep accepting the configured authToken for
     // backward compatibility, while also accepting login-issued sessions.
-    if (!this.options.config.adminTotpSecret && this.authorized(req, new URL('http://localhost/'))) {
+    if (!this.totpEnabled() && this.authorized(req, new URL('http://localhost/'))) {
       return true;
     }
     const header = req.headers.authorization;
@@ -1189,7 +1212,7 @@ export class AccessServer {
       : typeof req.headers['x-x-token'] === 'string'
         ? req.headers['x-x-token']
         : url.searchParams.get('token') ?? '';
-    if (this.options.config.adminTotpSecret) {
+    if (this.totpEnabled()) {
       return this.webSessionValid(supplied);
     }
     return supplied === token || this.webSessionValid(supplied);

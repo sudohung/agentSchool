@@ -19,6 +19,12 @@ const markFailed = db.prepare("UPDATE peer_outbox SET status='failed' WHERE peer
 // Reconcile rows that were acked in-memory before a crash but not marked on disk.
 db.exec("UPDATE peer_outbox SET status='acked', acked_at=" + Date.now() + " WHERE status='pending' AND EXISTS (SELECT 1 FROM peer_ack_watermark w WHERE w.peer_id=peer_outbox.peer_id AND w.session_id=peer_outbox.session_id AND w.turn_id=peer_outbox.turn_id AND peer_outbox.seq<=w.last_acked_seq)");
 const cleanup = db.prepare("DELETE FROM peer_outbox WHERE id IN (SELECT id FROM peer_outbox WHERE status='acked' AND acked_at IS NOT NULL AND acked_at < ? LIMIT ?)");
+const crypto = require('node:crypto');
+const selectTurnOutputCleanup = db.prepare("SELECT turn_id, text_hash FROM turn_outputs o WHERE o.status IN ('done','error','cancelled','interrupted') AND o.finalized_at IS NOT NULL AND o.finalized_at <= ? AND o.parts_cleared_at IS NULL AND EXISTS (SELECT 1 FROM turn_output_parts p WHERE p.turn_id=o.turn_id AND p.text IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM turn_output_parts p WHERE p.turn_id=o.turn_id AND p.status='streaming') ORDER BY o.finalized_at ASC LIMIT ?");
+const selectTurnOutputText = db.prepare("SELECT text FROM turn_output_parts WHERE turn_id=? AND kind='text' AND text IS NOT NULL ORDER BY ordinal ASC, id ASC");
+const clearTurnOutputParts = db.prepare("UPDATE turn_output_parts SET text=NULL, text_cleared_at=?, updated_at=? WHERE turn_id=? AND text IS NOT NULL");
+const markTurnOutputCleared = db.prepare("UPDATE turn_outputs SET parts_cleared_at=?, updated_at=? WHERE turn_id=?");
+const deleteClearedTurnOutputParts = db.prepare("DELETE FROM turn_output_parts WHERE id IN (SELECT id FROM turn_output_parts WHERE text_cleared_at IS NOT NULL AND updated_at < ? LIMIT ?)");
 let appends = [];
 let acks = [];
 let inbounds = [];
@@ -37,6 +43,10 @@ const tick = () => {
       parentPort.postMessage({ type: 'error', error: String(error && error.message || error) });
     }
   }
+  const turnCfg = cfg.turnOutputCleanup || {};
+  if (turnCfg.enabled !== false && turnCfg.cleanupEveryTicks && ticks % turnCfg.cleanupEveryTicks === 0) {
+    cleanupTurnOutputs(turnCfg);
+  }
   if (ticks % cfg.checkpointEveryTicks === 0) {
     try {
       db.exec('PRAGMA wal_checkpoint(PASSIVE);');
@@ -45,6 +55,45 @@ const tick = () => {
     }
   }
 };
+function cleanupTurnOutputs(turnCfg) {
+  const now = Date.now();
+  const delay = Number(turnCfg.delayMs ?? 24 * 60 * 60 * 1000);
+  const limit = Number(turnCfg.batchSize ?? 200);
+  let candidates = [];
+  try {
+    candidates = selectTurnOutputCleanup.all(now - delay, limit);
+  } catch (error) {
+    parentPort.postMessage({ type: 'error', error: String(error && error.message || error) });
+    return;
+  }
+  for (const row of candidates) {
+    try {
+      if (turnCfg.verifyHash !== false) {
+        const text = selectTurnOutputText.all(row.turn_id).map((part) => String(part.text ?? '')).join('');
+        const hash = crypto.createHash('sha256').update(text).digest('hex');
+        if (row.text_hash && hash !== row.text_hash) {
+          parentPort.postMessage({ type: 'error', error: 'turn output cleanup hash mismatch: ' + row.turn_id });
+          continue;
+        }
+      }
+      db.exec('BEGIN IMMEDIATE');
+      clearTurnOutputParts.run(now, now, row.turn_id);
+      markTurnOutputCleared.run(now, now, row.turn_id);
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch (_) {}
+      parentPort.postMessage({ type: 'error', error: String(error && error.message || error) });
+    }
+  }
+  const hardDeleteAfter = Number(turnCfg.hardDeleteAfterMs ?? 0);
+  if (hardDeleteAfter > 0) {
+    try {
+      deleteClearedTurnOutputParts.run(now - hardDeleteAfter, limit);
+    } catch (error) {
+      parentPort.postMessage({ type: 'error', error: String(error && error.message || error) });
+    }
+  }
+}
 const timer = setInterval(tick, cfg.tickMs);
 function flush(requestId) {
   if (!dirty && requestId === undefined) return;
