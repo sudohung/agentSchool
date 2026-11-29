@@ -123,12 +123,13 @@ npx tsx src/main.ts identity --private
 | `dataDir` | `data` | SQLite 与运行数据目录 |
 | `maxGlobalConcurrency` | `4` | 全局并发上限 |
 | `contextBudgetTokens` | `32000` | 跨 X 会话上下文预算 |
+| `executionTimeoutMs` | `1800000` | 本地/远端 turn 执行超时，默认 30 分钟 |
 | `heartbeatMs` | `15000` | 心跳间隔（3 次无响应判定断线） |
 | `handshakeNonceTtlMs` | `30000` | 握手 nonce 有效期 |
 | `maxHop` | `1` | 最大转发跳数 |
 | `llm` | 无 | 可选：路由 LLM 兜底（OpenAI 兼容接口） |
 
-环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_ADMIN_PORT`、`X_AUTH_TOKEN`、`X_ADMIN_TOTP_SECRET`、`X_PEER_PSK`、`X_PEER_PSK_ID`、`X_PEER_FRAME_ENCRYPTION`、`X_WEB_DIR`、`X_LOG_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
+环境变量可覆盖：`X_CONFIG_DIR`、`X_NODE_ID`、`X_HOST`、`X_PORT`、`X_ADMIN_PORT`、`X_AUTH_TOKEN`、`X_ADMIN_TOTP_SECRET`、`X_PEER_PSK`、`X_PEER_PSK_ID`、`X_PEER_FRAME_ENCRYPTION`、`X_EXECUTION_TIMEOUT_MS`、`X_WEB_DIR`、`X_LOG_DIR`、`X_LOG_LEVEL`、`X_LOG_PRETTY=1`。
 
 ### SuperAgent 自描述与远端路由
 

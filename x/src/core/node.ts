@@ -119,7 +119,7 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     transport,
     persistence,
     logger,
-    executionTimeoutMs: options.sessionOptions?.executionTimeoutMs,
+    executionTimeoutMs: options.sessionOptions?.executionTimeoutMs ?? config.executionTimeoutMs,
     openTimeoutMs: options.sessionOptions?.openTimeoutMs,
   });
 

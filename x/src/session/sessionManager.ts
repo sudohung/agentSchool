@@ -204,7 +204,7 @@ export class SessionManager {
 
   constructor(private readonly options: SessionManagerOptions) {
     this.log = (options.logger ?? silentLogger).child({ component: 'sessionManager' });
-    this.executionTimeoutMs = options.executionTimeoutMs ?? 10 * 60 * 1000;
+    this.executionTimeoutMs = options.executionTimeoutMs ?? 30 * 60 * 1000;
     this.openTimeoutMs = options.openTimeoutMs ?? 20000;
     this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? 10 * 60 * 1000;
     this.recoveryMissingThreshold = Math.max(1, options.recoveryMissingThreshold ?? 2);
@@ -3193,6 +3193,13 @@ export class SessionManager {
       execution.idleTimer.unref?.();
     } else {
       execution.timer = setTimeout(() => {
+        this.log.warn('execution timeout', {
+          sessionId: execution.xSessionId,
+          turnId: execution.turn?.turnId,
+          ocSessionId: execution.ocSessionId,
+          profileId: execution.profileId,
+          timeoutMs: this.executionTimeoutMs,
+        });
         this.finishExecution(execution, new Error('execution timeout'));
       }, this.executionTimeoutMs);
       execution.timer.unref?.();
@@ -3267,6 +3274,12 @@ export class SessionManager {
     const execution = this.executions.get(ocSessionId);
     if (!execution) {
       const terminal = this.recentTerminals.get(ocSessionId);
+      this.log.warn('late result received after execution deleted', {
+        ocSessionId,
+        type: event.type,
+        sessionId: terminal?.sessionId,
+        turnId: terminal?.turnId,
+      });
       if (terminal && (event.type === 'session.idle' || event.type === 'message.updated')) {
         void this.recoverLateTerminal(ocSessionId, terminal);
       }
@@ -3275,6 +3288,12 @@ export class SessionManager {
     const turn = execution.turn;
     if (!turn) {
       const terminal = this.recentTerminals.get(ocSessionId);
+      this.log.warn('late result received after turn binding removed', {
+        ocSessionId,
+        type: event.type,
+        sessionId: terminal?.sessionId,
+        turnId: terminal?.turnId,
+      });
       if (terminal && (event.type === 'session.idle' || event.type === 'message.updated')) {
         void this.recoverLateTerminal(ocSessionId, terminal);
       }
@@ -3407,6 +3426,14 @@ export class SessionManager {
         directory: profile?.workdir ?? execution.lease.workdir,
       });
       this.executions.delete(oldSessionId);
+      this.log.info('execution deleted', {
+        sessionId: execution.xSessionId,
+        turnId: execution.turn?.turnId,
+        ocSessionId: oldSessionId,
+        profileId: execution.profileId,
+        reason: 'opencode session recovered',
+        outcome: 'recovered',
+      });
       execution.ocSessionId = created.id;
       this.executions.set(created.id, execution);
       this.localSessions.set(`${execution.xSessionId}:local:${execution.profileId}`, {
@@ -3489,6 +3516,14 @@ export class SessionManager {
     execution.sink.done(result.text, turn);
     this.executions.delete(execution.ocSessionId);
     this.executionsByXSession.delete(execution.xSessionId);
+    this.log.info('execution deleted', {
+      sessionId: execution.xSessionId,
+      turnId: turn.turnId,
+      ocSessionId: execution.ocSessionId,
+      profileId: execution.profileId,
+      reason: 'completed',
+      terminalSource: source,
+    });
     execution.lease.release();
   }
 
@@ -3522,6 +3557,13 @@ export class SessionManager {
       );
       if (snapshot.state !== 'idle' || !snapshot.text || snapshot.text.length <= terminal.text.length) return;
       terminal.recovered = true;
+      this.log.warn('late result recovered', {
+        sessionId: terminal.sessionId,
+        turnId: terminal.turnId,
+        previousLength: terminal.text.length,
+        recoveredLength: snapshot.text.length,
+        sourceMessageId: snapshot.finalMessageId,
+      });
       const draftKey = this.draftKey(terminal.sessionId, terminal.turnId);
       const draft = this.drafts.get(draftKey);
       if (draft?.timer) clearTimeout(draft.timer);
@@ -3588,6 +3630,14 @@ export class SessionManager {
     if (notify) execution.sink.error(error.message, outcome, turn);
     this.executions.delete(execution.ocSessionId);
     this.executionsByXSession.delete(execution.xSessionId);
+    this.log.info('execution deleted', {
+      sessionId: execution.xSessionId,
+      turnId: turn?.turnId,
+      ocSessionId: execution.ocSessionId,
+      profileId: execution.profileId,
+      reason: error.message,
+      outcome,
+    });
     execution.lease.release();
   }
 

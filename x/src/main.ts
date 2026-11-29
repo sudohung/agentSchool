@@ -146,6 +146,7 @@ function cmdInit(args: string[]): void {
       dataDir: 'data',
       maxGlobalConcurrency: 4,
       contextBudgetTokens: 32000,
+      executionTimeoutMs: 30 * 60 * 1000,
       heartbeatMs: 15000,
       handshakeNonceTtlMs: 30000,
       maxHop: 1,

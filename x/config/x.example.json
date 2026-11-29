@@ -8,6 +8,7 @@
   "dataDir": "data",
   "maxGlobalConcurrency": 4,
   "contextBudgetTokens": 32000,
+  "executionTimeoutMs": 1800000,
   "heartbeatMs": 15000,
   "handshakeNonceTtlMs": 30000,
   "maxHop": 1,

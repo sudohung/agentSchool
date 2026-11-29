@@ -179,6 +179,7 @@ export interface XConfig {
   configDir: string;
   maxGlobalConcurrency: number;
   contextBudgetTokens: number;
+  executionTimeoutMs?: number;
   heartbeatMs: number;
   handshakeNonceTtlMs: number;
   maxHop: number;
@@ -320,6 +321,7 @@ const mainFileSchema = z.object({
   dataDir: z.string().default('data'),
   maxGlobalConcurrency: z.number().int().positive().default(4),
   contextBudgetTokens: z.number().int().positive().default(32000),
+  executionTimeoutMs: z.number().int().positive().default(30 * 60 * 1000),
   heartbeatMs: z.number().int().positive().default(15000),
   handshakeNonceTtlMs: z.number().int().positive().default(30000),
   maxHop: z.number().int().min(1).max(8).default(1),
@@ -465,6 +467,9 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
   const envAdminTotpSecret = process.env.X_ADMIN_TOTP_SECRET;
   const envPeerPsk = process.env.X_PEER_PSK;
   const envPeerPskId = process.env.X_PEER_PSK_ID;
+  const envExecutionTimeoutMs = process.env.X_EXECUTION_TIMEOUT_MS
+    ? Number(process.env.X_EXECUTION_TIMEOUT_MS)
+    : undefined;
   const envPeerFrameEncryption = process.env.X_PEER_FRAME_ENCRYPTION as
     | 'off'
     | 'preferred'
@@ -485,6 +490,7 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
     configDir,
     maxGlobalConcurrency: main.maxGlobalConcurrency,
     contextBudgetTokens: main.contextBudgetTokens,
+    executionTimeoutMs: envExecutionTimeoutMs ?? main.executionTimeoutMs,
     heartbeatMs: main.heartbeatMs,
     handshakeNonceTtlMs: main.handshakeNonceTtlMs,
     maxHop: main.maxHop,

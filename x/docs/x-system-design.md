@@ -274,6 +274,7 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 
 - 健康探测默认 15s；连续 3 次失败熔断 30s；成功后恢复 closed。
 - 并发：全局 `maxGlobalConcurrency` + profile 信号量；租约释放幂等。
+- 执行超时：`executionTimeoutMs` 默认 30 分钟，可由 `x.json` 或 `X_EXECUTION_TIMEOUT_MS` 覆盖；超时、迟到结果和执行删除均有日志。
 - 会话粘性：`sessionId → profileId`，同一会话后续 turn 优先复用。
 - 删除/禁用/改 URL/Token/并发时，如果 profile 有 active/queued 租约则拒绝（busy）。
 - 主 profile 与内置 profile 不允许各自配置不同的 instance/baseUrl/token；更新失败会回滚配置。
