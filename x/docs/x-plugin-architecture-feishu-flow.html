@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X 插件化架构与飞书机器人试点 · 流程图集</title>
+<style>
+  :root{
+    --ink:#0a101c;
+    --paper:#0e1628;
+    --line:#26344d;
+    --line2:#31415f;
+    --text:#dbe5f5;
+    --muted:#8fa3c4;
+    --faint:#5c7099;
+    --mono:"Cascadia Code","JetBrains Mono",Consolas,"SF Mono",monospace;
+    --disp:"Bahnschrift","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{
+    background:
+      repeating-linear-gradient(0deg, rgba(120,150,200,.045) 0 1px, transparent 1px 28px),
+      repeating-linear-gradient(90deg, rgba(120,150,200,.045) 0 1px, transparent 1px 28px),
+      radial-gradient(1200px 600px at 75% -10%, rgba(95,212,255,.06), transparent 60%),
+      radial-gradient(900px 500px at 10% 110%, rgba(255,180,84,.05), transparent 60%),
+      var(--ink);
+    color:var(--text);
+    font:14px/1.7 var(--disp);
+    min-height:100vh;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:34px 22px 60px}
+
+  /* ---------- 图签（工程图纸标题栏） ---------- */
+  .titleblock{
+    display:grid;grid-template-columns:1fr auto;gap:0;
+    border:1px solid var(--line2);background:rgba(14,22,40,.8);
+  }
+  .tb-main{padding:26px 28px;border-right:1px solid var(--line)}
+  .tb-eyebrow{font:600 11px/1 var(--mono);letter-spacing:.42em;color:#5fd4ff;margin-bottom:14px}
+  .tb-main h1{font:700 30px/1.25 var(--disp);letter-spacing:.02em;color:#eef3fb}
+  .tb-main h1 em{font-style:normal;color:#ffb454}
+  .tb-sub{margin-top:10px;color:var(--muted);font-size:13px;max-width:640px}
+  .tb-meta{display:grid;grid-template-columns:auto auto;align-content:stretch}
+  .tb-meta>div{
+    padding:12px 20px;border-left:1px solid var(--line);border-bottom:1px solid var(--line);
+    display:flex;flex-direction:column;justify-content:center;min-width:108px;
+  }
+  .tb-meta>div:nth-child(2n){border-left:none}
+  .tb-meta>div:nth-last-child(-n+2){border-bottom:none}
+  .tb-meta span{font:600 9.5px var(--mono);letter-spacing:.22em;color:var(--faint)}
+  .tb-meta b{font:600 13px var(--mono);color:var(--text);margin-top:3px}
+  .stamp{
+    display:inline-block;border:2px solid var(--amber,#ffb454);color:#ffb454;
+    font:700 12px var(--mono);letter-spacing:.3em;padding:3px 10px 3px 13px;
+    transform:rotate(-5deg);border-radius:3px;margin-top:1px;
+  }
+
+  /* ---------- 顶部导航 ---------- */
+  nav{
+    position:sticky;top:0;z-index:50;margin-top:26px;
+    background:rgba(10,16,28,.92);backdrop-filter:blur(8px);
+    border:1px solid var(--line);border-radius:8px;
+    display:flex;flex-wrap:wrap;
+  }
+  nav a{
+    flex:1 1 auto;text-align:center;padding:10px 12px;text-decoration:none;
+    font:600 11px var(--mono);letter-spacing:.06em;color:var(--muted);
+    border-right:1px solid var(--line);white-space:nowrap;
+  }
+  nav a:last-child{border-right:none}
+  nav a:hover{color:#5fd4ff;background:rgba(95,212,255,.06)}
+  nav a b{color:#5fd4ff;font-weight:600;margin-right:4px}
+
+  /* ---------- 图纸（sheet） ---------- */
+  .sheet{
+    margin:34px 0;border:1px solid var(--line);background:rgba(14,22,40,.75);
+    position:relative;padding:24px 26px 30px;overflow:hidden;
+  }
+  .sheet::before{
+    content:"";position:absolute;top:-1px;left:-1px;width:20px;height:20px;
+    border-top:2px solid #5fd4ff;border-left:2px solid #5fd4ff;
+  }
+  .sheet::after{
+    content:"";position:absolute;bottom:-1px;right:-1px;width:20px;height:20px;
+    border-bottom:2px solid #ffb454;border-right:2px solid #ffb454;
+  }
+  .idx{
+    position:absolute;right:14px;top:2px;pointer-events:none;user-select:none;
+    font:700 92px/1 var(--disp);color:rgba(120,150,200,.055);letter-spacing:-.02em;
+  }
+  .sheet-head{position:relative;z-index:1;margin-bottom:18px}
+  .sheet-no{font:600 10px var(--mono);letter-spacing:.34em;color:var(--faint)}
+  .sheet-head h2{font:700 23px/1.3 var(--disp);color:#eef3fb;margin-top:6px;letter-spacing:.02em}
+  .sheet-head h2 i{font-style:normal;color:#5fd4ff}
+  .sheet-sub{color:var(--muted);font-size:12.5px;margin-top:4px}
+
+  /* ---------- 节点 ---------- */
+  .node{
+    position:relative;border:1px solid var(--cb);border-left:3px solid var(--c);
+    background:var(--cbg);border-radius:6px;padding:10px 14px;max-width:100%;
+  }
+  .node .badge{
+    position:absolute;top:-9px;right:10px;background:var(--paper);
+    border:1px solid var(--cb);color:var(--c);border-radius:999px;
+    font:600 9.5px var(--mono);letter-spacing:.08em;padding:1px 8px;
+  }
+  .node-t{font:600 13px/1.35 var(--disp);color:var(--c);letter-spacing:.02em}
+  .node-t .fn{font:600 12px var(--mono)}
+  .node-d{font-size:11.5px;color:#93a7c9;margin-top:3px;line-height:1.6}
+  .node-d code{font:11px var(--mono);color:#a9c6ee;background:rgba(95,212,255,.08);padding:0 4px;border-radius:3px}
+  .n-core  {--c:#6ea8ff;--cb:rgba(110,168,255,.5);--cbg:rgba(110,168,255,.07)}
+  .n-host  {--c:#5fd4ff;--cb:rgba(95,212,255,.5);--cbg:rgba(95,212,255,.07)}
+  .n-plugin{--c:#ffb454;--cb:rgba(255,180,84,.5);--cbg:rgba(255,180,84,.07)}
+  .n-feishu{--c:#6b9bff;--cb:rgba(107,155,255,.55);--cbg:rgba(107,155,255,.09)}
+  .n-store {--c:#7ee0a3;--cb:rgba(126,224,163,.45);--cbg:rgba(126,224,163,.06)}
+  .n-guard {--c:#ff8ba0;--cb:rgba(255,139,160,.5);--cbg:rgba(255,139,160,.07)}
+  .n-user  {--c:#dfe7f5;--cb:rgba(223,231,245,.4);--cbg:rgba(223,231,245,.04)}
+  .node:hover{border-color:var(--c);background:rgba(95,212,255,.04)}
+
+  /* ---------- 连接件 ---------- */
+  .conn{display:flex;flex-direction:column;align-items:center;--c:#5fd4ff;margin:3px 0}
+  .conn .tag{font:600 9.5px var(--mono);letter-spacing:.06em;color:var(--muted);padding:2px 8px;margin-bottom:3px;text-align:center}
+  .conn .line{width:2px;height:24px;background:var(--c)}
+  .conn .head{width:0;height:0;border:6px solid transparent;border-top:8px solid var(--c);margin-top:-1px}
+  .conn.amber{--c:#ffb454}.conn.green{--c:#7ee0a3}.conn.red{--c:#ff8ba0}
+  .conn.blue{--c:#6ea8ff}.conn.feishu{--c:#6b9bff}.conn.mut{--c:#3a5179}
+  .conn.tall .line{height:38px}
+  .conn.flow .line{
+    width:2px;background-image:linear-gradient(180deg,var(--c) 0 6px,transparent 6px 11px);
+    background-size:2px 11px;animation:flowdash .55s linear infinite;
+  }
+  @keyframes flowdash{from{background-position:0 0}to{background-position:0 11px}}
+  .conn.dbl .line{height:26px;background-image:linear-gradient(180deg,transparent 0 5px,var(--c) 5px 21px,transparent 21px 26px);background-size:100% 26px}
+  .conn.dbl .head{border-top-color:transparent;border-bottom:8px solid var(--c);margin:-1px 0 0}
+  .conn.dbl .foot{width:0;height:0;border:6px solid transparent;border-top:8px solid var(--c);margin-top:-1px}
+
+  /* ---------- 分组框 ---------- */
+  .frame{border:1px dashed var(--cbg2,rgba(95,212,255,.4));border-radius:10px;position:relative;padding:18px 14px 14px;margin-top:14px}
+  .frame-label{
+    position:absolute;top:-9px;left:14px;background:var(--ink);padding:0 9px;
+    font:600 11px var(--mono);letter-spacing:.08em;color:var(--c,#5fd4ff);
+  }
+  .f-core  {--c:#6ea8ff;--cbg2:rgba(110,168,255,.42)}
+  .f-host  {--c:#5fd4ff;--cbg2:rgba(95,212,255,.45)}
+  .f-plugin{--c:#ffb454;--cbg2:rgba(255,180,84,.45)}
+  .f-store {--c:#7ee0a3;--cbg2:rgba(126,224,163,.4)}
+  .f-external{--c:#6b9bff;--cbg2:rgba(107,155,255,.5)}
+  .f-risk  {--c:#ff8ba0;--cbg2:rgba(255,139,160,.45)}
+
+  .col{display:flex;flex-direction:column;align-items:center}
+  .col>*{width:min(560px,100%)}
+  .row{display:flex;gap:12px;flex-wrap:wrap}
+  .row .node{flex:1 1 180px}
+
+  /* ---------- 分支 ---------- */
+  .branch{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:3px 0}
+  .b-lbl{display:block;text-align:center;font:700 10.5px var(--mono);letter-spacing:.1em;margin-bottom:5px}
+  .b-lbl.yes{color:#ffb454}.b-lbl.no{color:#5fd4ff}
+
+  /* ---------- 药丸 / 徽标 ---------- */
+  .pill{display:inline-block;border:1px solid;border-radius:999px;padding:1px 10px;font:600 10.5px var(--mono);letter-spacing:.04em;white-space:nowrap}
+  .pill.c{color:#5fd4ff;border-color:rgba(95,212,255,.5);background:rgba(95,212,255,.07)}
+  .pill.a{color:#ffb454;border-color:rgba(255,180,84,.5);background:rgba(255,180,84,.07)}
+  .pill.g{color:#7ee0a3;border-color:rgba(126,224,163,.5);background:rgba(126,224,163,.07)}
+  .pill.r{color:#ff8ba0;border-color:rgba(255,139,160,.5);background:rgba(255,139,160,.07)}
+  .pill.b{color:#6ea8ff;border-color:rgba(110,168,255,.5);background:rgba(110,168,255,.07)}
+  .pill.f{color:#6b9bff;border-color:rgba(107,155,255,.55);background:rgba(107,155,255,.09)}
+  .pill.m{color:#8fa3c4;border-color:var(--line2)}
+  .pulse{animation:pulse 1.7s ease-out infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,180,84,.5)}70%{box-shadow:0 0 0 9px rgba(255,180,84,0)}100%{box-shadow:0 0 0 0 rgba(255,180,84,0)}}
+
+  .chips{display:flex;flex-wrap:wrap;gap:8px}
+  .chip{
+    border:1px solid rgba(255,180,84,.4);border-radius:6px;background:rgba(255,180,84,.05);
+    padding:6px 10px;font:600 11px var(--mono);color:#ffc98a;
+  }
+  .chip span{display:block;font:500 10px var(--disp);color:#93a7c9;letter-spacing:0;margin-top:2px}
+
+  /* ---------- 双轨（快/慢路径） ---------- */
+  .rails{display:grid;grid-template-columns:1fr 108px 1fr;gap:0;align-items:stretch}
+  .rail-head{
+    font:700 12px var(--mono);letter-spacing:.06em;padding:9px 12px;border-radius:6px 6px 0 0;
+    border:1px solid;border-bottom:2px solid;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;
+  }
+  .rail{border:1px solid;border-radius:0 0 6px 6px;padding:14px 12px 16px;background:rgba(10,16,28,.4)}
+  .rail.fast{border-color:rgba(255,180,84,.35)}.rail-head.fast{color:#ffb454;border-color:rgba(255,180,84,.5);background:rgba(255,180,84,.08)}
+  .rail.slow{border-color:rgba(95,212,255,.35)}.rail-head.slow{color:#5fd4ff;border-color:rgba(95,212,255,.5);background:rgba(95,212,255,.08)}
+  .rail .col{gap:0}
+  .rail .node{width:100%}
+  .transfer{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 6px}
+  .transfer .tag{
+    writing-mode:vertical-lr;font:600 10px var(--mono);letter-spacing:.14em;color:#7ee0a3;
+    border:1px dashed rgba(126,224,163,.45);border-radius:999px;padding:10px 4px;margin:8px 0;
+  }
+
+  /* ---------- 横向管线 ---------- */
+  .pl{display:flex;flex-wrap:wrap;gap:8px 0;align-items:stretch}
+  .pl .node{flex:1 1 168px;min-width:150px}
+  .parrow{display:flex;align-items:center;flex:0 0 auto;padding:0 2px}
+  .parrow .hl{width:14px;height:2px;background:var(--c,#5fd4ff)}
+  .parrow .hh{width:0;height:0;border:6px solid transparent;border-left:9px solid var(--c,#5fd4ff)}
+
+  /* ---------- 表格 ---------- */
+  .btable{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:6px}
+  .btable th,.btable td{border:1px solid var(--line);padding:8px 11px;text-align:left;vertical-align:top}
+  .btable th{font:600 11px var(--mono);letter-spacing:.06em;color:#5fd4ff;background:rgba(95,212,255,.06)}
+  .btable td{color:#c6d4ec}
+  .btable td code{font:11.5px var(--mono);color:#a9c6ee;background:rgba(95,212,255,.08);padding:0 4px;border-radius:3px}
+
+  /* ---------- 公式 / 注释框 ---------- */
+  .formula{
+    font:12px/1.8 var(--mono);background:rgba(4,8,16,.5);border:1px solid var(--line);
+    border-left:3px solid #7ee0a3;padding:12px 16px;border-radius:6px;
+    overflow-x:auto;white-space:pre;color:#b9e8cd;margin-top:10px;
+  }
+  .note{
+    border:1px dashed var(--line2);border-left:3px solid #5fd4ff;border-radius:6px;
+    padding:10px 14px;font-size:12px;color:var(--muted);margin-top:14px;background:rgba(95,212,255,.03);
+  }
+  .note b{color:#9fd8f2}
+  .subflow{border:1px dashed rgba(255,139,160,.45);border-radius:10px;padding:14px 14px 12px;position:relative;margin-top:14px}
+  .subflow-label{position:absolute;top:-9px;left:14px;background:var(--ink);padding:0 9px;font:600 11px var(--mono);color:#ff8ba0;letter-spacing:.08em}
+
+  /* ---------- 里程碑 ---------- */
+  .ms-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-top:8px}
+  .ms{border:1px solid var(--line);border-radius:10px;padding:18px 18px 16px;position:relative;background:rgba(10,16,28,.5)}
+  .ms h3{font:700 17px var(--disp);color:#eef3fb}
+  .ms .k{font:600 10px var(--mono);letter-spacing:.3em;color:var(--faint)}
+  .ms ul{margin:10px 0 0 18px;color:#c6d4ec;font-size:12.5px}
+  .ms ul li{margin:5px 0}
+  .ms .acc{margin-top:12px;border-top:1px dashed var(--line2);padding-top:9px;font-size:12px;color:#7ee0a3}
+  .ms .acc b{font:600 10px var(--mono);letter-spacing:.2em;color:var(--faint);display:block;margin-bottom:2px}
+  .ms.m1{border-color:rgba(95,212,255,.45);box-shadow:0 0 30px rgba(95,212,255,.05) inset}
+
+  /* ---------- 图例 / 统计 ---------- */
+  .legend{display:flex;flex-wrap:wrap;gap:10px 18px;margin-top:14px}
+  .legend .li{display:flex;align-items:center;gap:7px;font:500 11.5px var(--disp);color:var(--muted)}
+  .sw{width:14px;height:14px;border-radius:4px;border:1px solid;flex:0 0 auto}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:16px}
+  .stat{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:rgba(10,16,28,.5)}
+  .stat b{font:700 24px/1.1 var(--disp);color:#5fd4ff;display:block}
+  .stat.a b{color:#ffb454}.stat.g b{color:#7ee0a3}.stat.f b{color:#6b9bff}
+  .stat span{font:600 10px var(--mono);letter-spacing:.14em;color:var(--faint)}
+  .decisions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+
+  footer{
+    margin-top:44px;border-top:1px solid var(--line);padding-top:18px;
+    display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;
+    font:500 11px var(--mono);color:var(--faint);letter-spacing:.06em;
+  }
+
+  /* ---------- 入场动画 ---------- */
+  .titleblock,.sheet,nav{animation:rise .65s ease both}
+  .titleblock{animation-delay:.02s}
+  nav{animation-delay:.1s}
+  .sheet:nth-of-type(1){animation-delay:.16s}
+  .sheet:nth-of-type(2){animation-delay:.24s}
+  .sheet:nth-of-type(3){animation-delay:.3s}
+  .sheet:nth-of-type(4){animation-delay:.36s}
+  .sheet:nth-of-type(5){animation-delay:.42s}
+  .sheet:nth-of-type(6){animation-delay:.48s}
+  .sheet:nth-of-type(7){animation-delay:.54s}
+  @keyframes rise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important}}
+
+  /* ---------- 响应式 ---------- */
+  @media (max-width:900px){
+    .rails{grid-template-columns:1fr}
+    .transfer{padding:10px 0}
+    .transfer .tag{writing-mode:horizontal-tb;letter-spacing:.06em;padding:4px 12px}
+    .titleblock{grid-template-columns:1fr}
+    .tb-main{border-right:none;border-bottom:1px solid var(--line)}
+    .tb-meta{grid-template-columns:1fr 1fr}
+    .tb-meta>div{border-left:1px solid var(--line)}
+    .tb-meta>div:nth-child(2n){border-left:none}
+    .tb-meta>div:nth-last-child(-n+2){border-bottom:1px solid var(--line)}
+    .branch{grid-template-columns:1fr}
+    .b-lbl.no{margin-top:8px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ═══════════ 图签 ═══════════ -->
+  <header class="titleblock">
+    <div class="tb-main">
+      <div class="tb-eyebrow">X · PLUGIN ARCHITECTURE — FLOW SHEETS</div>
+      <h1>插件化架构与飞书机器人试点 <em>· 流程图集</em></h1>
+      <p class="tb-sub">依据《X 插件化架构与飞书机器人插件设计方案》（设计定稿 · 12 章）绘制的七张图纸：总体架构、入站链路、出站可靠性、交互桥接、生命周期与部署约束、里程碑路线。</p>
+    </div>
+    <div class="tb-meta">
+      <div><span>REV</span><b>A</b></div>
+      <div><span>DATE</span><b>2026-11-29</b></div>
+      <div><span>SHEETS</span><b>00 – 06</b></div>
+      <div><span>STATUS</span><b><span class="stamp">设计定稿</span></b></div>
+    </div>
+  </header>
+
+  <nav>
+    <a href="#s00"><b>00</b>总览</a>
+    <a href="#s01"><b>01</b>总体架构</a>
+    <a href="#s02"><b>02</b>入站链路</a>
+    <a href="#s03"><b>03</b>出站可靠性</a>
+    <a href="#s04"><b>04</b>交互桥接</a>
+    <a href="#s05"><b>05</b>生命周期</a>
+    <a href="#s06"><b>06</b>里程碑</a>
+  </nav>
+
+  <!-- ═══════════ SHEET 00 · 总览 ═══════════ -->
+  <section class="sheet" id="s00">
+    <div class="idx">00</div>
+    <div class="sheet-head">
+      <div class="sheet-no">SHEET 00 / 总览</div>
+      <h2><i>结论先行</i> — 三层插件模型，侵入面 6 新增 + 3 小改</h2>
+      <p class="sheet-sub">核心层（L0）只开放挂载点，不改业务语义；宿主层（L1）与通道无关；插件层（L2）实现 XPlugin 契约、互不感知。飞书机器人为第一个通道插件。</p>
+    </div>
+    <div class="stats">
+      <div class="stat"><b>6</b><span>新增文件（契约/宿主/存储/插件）</span></div>
+      <div class="stat a"><b>3</b><span>核心小改（路由表/channel 透传/装配）</span></div>
+      <div class="stat f"><b>2</b><span>双向通道（长连接入站 + REST 出站）</span></div>
+      <div class="stat g"><b>4 QPS</b><span>出站限流（低于官方 5 QPS）</span></div>
+      <div class="stat a"><b>≤ 3s</b><span>事件回调 ACK（快/慢路径分离）</span></div>
+      <div class="stat g"><b>outbox</b><span>崩溃恢复 · kill -9 不且回复</span></div>
+    </div>
+    <div class="decisions">
+      <span class="pill a">已确认 2026-11-29</span>
+      <span class="pill c">群聊会话策略 = chat 共享（团队协作语义）</span>
+      <span class="pill c">消息格式 = card 卡片（markdown 渲染）</span>
+      <span class="pill c">M3 纳入 Agent 读消息（im:message 只读）</span>
+    </div>
+    <div class="legend">
+      <div class="li"><span class="sw" style="border-color:#6ea8ff;background:rgba(110,168,255,.15)"></span>L0 核心层</div>
+      <div class="li"><span class="sw" style="border-color:#5fd4ff;background:rgba(95,212,255,.15)"></span>L1 PluginHost（新增）</div>
+      <div class="li"><span class="sw" style="border-color:#ffb454;background:rgba(255,180,84,.15)"></span>L2 FeishuPlugin（新增）</div>
+      <div class="li"><span class="sw" style="border-color:#6b9bff;background:rgba(107,155,255,.18)"></span>飞书开放平台（外部）</div>
+      <div class="li"><span class="sw" style="border-color:#7ee0a3;background:rgba(126,224,163,.15)"></span>存储 / 持久化</div>
+      <div class="li"><span class="sw" style="border-color:#ff8ba0;background:rgba(255,139,160,.15)"></span>守卫 / 失败路径</div>
+    </div>
+    <div class="note"><b>既有落点复用：</b><code>SessionChannel</code> 枚举已预置 <code>'feishu'</code>；<code>ensureSession(channel, externalRef)</code> 去重已存在；<code>pending_interactions</code> 已带 channel 字段；<code>WebSessionAdapter</code> 的 append/queue 自动切换语义直接复用 —— 通道插件侵入面因此可以做到极小。</div>
+  </section>
+
+  <!-- ═══════════ SHEET 01 · 总体架构 ═══════════ -->
+  <section class="sheet" id="s01">
+    <div class="idx">01</div>
+    <div class="sheet-head">
+      <div class="sheet-no">SHEET 01 / 总体架构</div>
+      <h2>三层插件模型 · <i>进出双通道</i></h2>
+      <p class="sheet-sub">① 入站：事件长连接（WSS，出站连接，NAT 后可用、免公网 IP）　② 出站：自研轻量 REST 客户端（token 缓存 + 单飞刷新 + 退避重试）</p>
+    </div>
+    <div class="rails" style="grid-template-columns:280px 150px 1fr">
+      <div class="frame f-external" style="margin-top:0">
+        <span class="frame-label">外部 · 飞书侧</span>
+        <div class="col">
+          <div class="node n-user">
+            <div class="node-t">用户 · 飞书客户端</div>
+            <div class="node-d">单聊发消息 / 群内 <code>&lt;at&gt;</code> 机器人 / 文本回复交互</div>
+          </div>
+          <div class="conn feishu flow tall"><span class="tag">im.message.receive_v1</span><div class="line"></div><div class="head"></div></div>
+          <div class="node n-feishu">
+            <div class="node-t">飞书开放平台</div>
+            <div class="node-d">事件订阅 · <code>im/v1/messages</code> · <code>tenant_access_token</code></div>
+          </div>
+        </div>
+      </div>
+      <div class="transfer">
+        <span class="tag">① 长连接 · 入站</span>
+        <div class="conn amber flow" style="--c:#ffb454;margin:0"><div class="line" style="height:60px"></div><div class="head"></div></div>
+        <div class="conn mut" style="margin:2px 0"><div class="foot"></div><div class="line" style="height:60px;background-image:linear-gradient(180deg,var(--c) 0 6px,transparent 6px 11px);background-size:2px 11px"></div></div>
+        <span class="tag" style="color:#6b9bff;border-color:rgba(107,155,255,.45)">② REST · 出站</span>
+      </div>
+      <div class="frame f-core" style="margin-top:0">
+        <span class="frame-label">X 节点进程（两节点同镜像部署）</span>
+        <div class="node n-core">
+          <span class="badge">L0</span>
+          <div class="node-t">AccessServer</div>
+          <div class="node-d"><code>/ws</code> · <code>/api/*</code> · <code>/api/admin/*</code>（TOTP）—— 新增插件路由表挂接 <code>/api/plugins/&lt;id&gt;/*</code></div>
+        </div>
+        <div class="conn blue dbl tall"><span class="tag">路由表挂接（auth: public / web / admin）</span><div class="foot"></div><div class="line"></div><div class="head"></div></div>
+        <div class="frame f-host">
+          <span class="frame-label">PluginHost · L1（新增，与通道无关）</span>
+          <div class="frame f-plugin">
+            <span class="frame-label">FeishuPlugin · L2（第一个插件）</span>
+            <div class="chips">
+              <div class="chip">events<span>长连接客户端（SDK 按需加载）</span></div>
+              <div class="chip">router<span>入站路由 · 命令拦截</span></div>
+              <div class="chip">renderer<span>出站渲染 card/text</span></div>
+              <div class="chip">interaction<span>交互映射 → 回填</span></div>
+              <div class="chip">outbox<span>出站队列（幂等 uuid）</span></div>
+              <div class="chip">api<span>REST 客户端 + 管理路由</span></div>
+            </div>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <div class="node n-host"><div class="node-t">生命周期编排</div><div class="node-d">init / start / stop · 失败跳过不阻断</div></div>
+            <div class="node n-host"><div class="node-t">事件分发</div><div class="node-d">sessions.subscribe 按 channel 过滤</div></div>
+            <div class="node n-host"><div class="node-t">公共服务</div><div class="node-d">plugin_kv · plugin_outbox · metrics</div></div>
+          </div>
+        </div>
+        <div class="conn amber tall"><span class="tag">SessionCommandPort 门面（收窄：ensureSession / send / 交互回填）</span><div class="line"></div><div class="head"></div></div>
+        <div class="node n-core">
+          <span class="badge">L0</span>
+          <div class="node-t">SessionManager</div>
+          <div class="node-d"><code>SessionChannel</code> 已预置 <code>'feishu'</code> · <code>ensureSession(channel, externalRef)</code> 去重 · append/queue 语义</div>
+        </div>
+        <div class="conn blue tall"><span class="tag">RouteDecision</span><div class="line"></div><div class="head"></div></div>
+        <div class="row">
+          <div class="node n-core"><div class="node-t">AgentPool</div><div class="node-d">本地 Agent（opencode v1/v2）</div></div>
+          <div class="node n-core"><div class="node-t">PeerManager</div><div class="node-d">联邦路由（PSK + 签名握手）</div></div>
+        </div>
+        <div class="conn green tall"><div class="line"></div><div class="head"></div></div>
+        <div class="node n-store">
+          <div class="node-t">store · node:sqlite</div>
+          <div class="node-d">sessions(<code>channel + external_ref</code>) · messages · pending_interactions ｜ 新增 <code>plugin_kv</code> · <code>plugin_outbox</code></div>
+        </div>
+      </div>
+    </div>
+    <div class="note"><b>会话映射（已确认 chat 共享）：</b>单聊与群聊均映射 <code>channel='feishu'</code>，<code>externalRef = "chat:&lt;chat_id&gt;"</code>；群内所有人共享上下文（隐私场景可切 <code>chat+sender</code> 独立模式）。标题取首条消息前 40 字符，tags 标记 <code>['feishu']</code>。</div>
+  </section>
+
+  <!-- ═══════════ SHEET 02 · 入站链路 ═══════════ -->
+  <section class="sheet" id="s02">
+    <div class="idx">02</div>
+    <div class="sheet-head">
+      <div class="sheet-no">SHEET 02 / 入站链路</div>
+      <h2>飞书 → X · <i>快/慢路径分离</i></h2>
+      <p class="sheet-sub">飞书事件回调须 3 秒内处理完成（超时触发重推）—— 快路径只做「校验 + 去重 + 落盘」，真实处理在异步 worker。</p>
+    </div>
+    <div class="rails">
+      <div>
+        <div class="rail-head fast">快路径 · 同步（事件回调线程）<span class="pill a pulse">≤ 3s ACK</span></div>
+        <div class="rail fast">
+          <div class="col">
+            <div class="node n-feishu">
+              <div class="node-t"><span class="fn">im.message.receive_v1</span> 事件到达</div>
+              <div class="node-d">长连接（SDK 维护）或 webhook（解密 + 验签）</div>
+            </div>
+            <div class="conn amber flow"><div class="line"></div><div class="head"></div></div>
+            <div class="node n-plugin"><div class="node-t">① zod schema 校验</div><div class="node-d">畸形事件丢弃 + warn 日志</div></div>
+            <div class="conn amber flow"><div class="line"></div><div class="head"></div></div>
+            <div class="node n-plugin"><div class="node-t">② message_id 去重</div><div class="node-d">kv LRU 窗口 2h —— 命中直接 ACK（吸收超时重推）</div></div>
+            <div class="conn amber flow"><div class="line"></div><div class="head"></div></div>
+            <div class="node n-plugin"><div class="node-t">③ 字段提取</div><div class="node-d">chat_id · open_id · message_id · msg_type · text</div></div>
+            <div class="conn amber flow"><div class="line"></div><div class="head"></div></div>
+            <div class="node n-plugin"><div class="node-t">④ 落 kv 入站队列</div><div class="node-d"><code>status=pending</code> 持久化 → 立即返回飞书 ACK</div></div>
+            <div class="conn green"><span class="tag">ACK ✓（3s SLA 达成）</span><div class="line"></div><div class="head"></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="transfer">
+        <span class="tag">kv 队列移交</span>
+        <div class="conn green flow" style="margin:0"><div class="line" style="height:140px"></div><div class="head"></div></div>
+        <span class="tag" style="color:#8fa3c4;border-color:var(--line2)">崩溃重放 pending<br>去重保证不重复执行</span>
+      </div>
+      <div>
+        <div class="rail-head slow">慢路径 · 异步 worker（单飞 promise 链）<span class="pill c">防并发错序</span></div>
+        <div class="rail slow">
+          <div class="col">
+            <div class="node n-plugin n-guard"><div class="node-t">⑤ allowlist 校验</div><div class="node-d">用户/群白名单，未过 → 静默丢弃 + 计数</div></div>
+            <div class="conn red"><div class="line"></div><div class="head"></div></div>
+            <div class="node n-guard"><div class="node-t">⑥ sender_type ≠ 'user' → 忽略</div><div class="node-d">防机器人自触发回环</div></div>
+            <div class="conn red"><div class="line"></div><div class="head"></div></div>
+            <div class="node n-guard"><div class="node-t">⑦ msg_type ≠ 'text'</div><div class="node-d">回复「暂仅支持文本」（图片/文件 M3 再议）</div></div>
+            <div class="conn blue"><div class="line"></div><div class="head"></div></div>
+            <div class="node n-plugin"><div class="node-t">⑧ 命令拦截</div><div class="node-d">控制语义不进 Agent：<span class="pill a">/new</span> <span class="pill a">/cancel</span> <span class="pill a">/status</span></div></div>
+            <div class="conn blue"><div class="line"></div><div class="head"></div></div>
+            <div class="node n-plugin"><div class="node-t">⑨ ensureSession</div><div class="node-d"><code>channel:'feishu'</code> + <code>externalRef="chat:&lt;chat_id&gt;"</code>（chat 共享，已确认）</div></div>
+            <div class="conn amber"><span class="tag">⑩ 会话处于 waiting？</span><div class="line"></div><div class="head"></div></div>
+            <div class="branch">
+              <div>
+                <span class="b-lbl yes">是 · 有 pending 交互</span>
+                <div class="node n-plugin"><div class="node-t">交互映射</div><div class="node-d">文本 → 选项/答案/审批回填（见 SHEET 04）</div></div>
+              </div>
+              <div>
+                <span class="b-lbl no">否</span>
+                <div class="node n-plugin"><div class="node-t">⑪ sessions.send</div><div class="node-d">running → <code>append</code> / 否则 <code>queue</code>（复用 Web 语义）</div></div>
+              </div>
+            </div>
+            <div class="conn blue tall"><span class="tag">RouteDecision</span><div class="line"></div><div class="head"></div></div>
+            <div class="node n-core"><div class="node-t">本地 Agent / Peer 执行</div><div class="node-d">产出经事件流 → 出站链路回推飞书（SHEET 03）</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ SHEET 03 · 出站可靠性 ═══════════ -->
+  <section class="sheet" id="s03">
+    <div class="idx">03</div>
+    <div class="sheet-head">
+      <div class="sheet-no">SHEET 03 / 出站可靠性</div>
+      <h2>X → 飞书 · <i>单一出站通道</i>（outbox）</h2>
+      <p class="sheet-sub">交互事件与 done/error 同一出口 —— 单一出站通道是限流与幂等能做对的前提。</p>
+    </div>
+    <div class="pl">
+      <div class="node n-host"><div class="node-t">SessionEvent 订阅</div><div class="node-d">done / error / question / permission（按 <code>channel='feishu'</code> 过滤）</div></div>
+      <div class="parrow" style="--c:#5fd4ff"><div class="hl"></div><div class="hh"></div></div>
+      <div class="node n-plugin"><div class="node-t">renderer 渲染</div><div class="node-d">card（markdown，已确认）· text 回退 · 超长分段 <code>maxTextLength=3000</code></div></div>
+      <div class="parrow" style="--c:#ffb454"><div class="hl"></div><div class="hh"></div></div>
+      <div class="node n-plugin"><div class="node-t">plugin_outbox 入队</div><div class="node-d">入队即持久化（终态先于投递）· <code>kind=session|direct|interaction</code></div></div>
+      <div class="parrow" style="--c:#7ee0a3"><div class="hl"></div><div class="hh"></div></div>
+      <div class="node n-store"><div class="node-t">出站 worker</div><div class="node-d">500ms 轮询 <code>pending &amp; next_attempt_at ≤ now</code></div></div>
+      <div class="parrow" style="--c:#7ee0a3"><div class="hl"></div><div class="hh"></div></div>
+      <div class="node n-plugin"><div class="node-t">双层令牌桶</div><div class="node-d">全局 4 QPS → per receive_id 4 QPS（均低于官方 5）</div></div>
+      <div class="parrow" style="--c:#6b9bff"><div class="hl"></div><div class="hh"></div></div>
+      <div class="node n-feishu"><div class="node-t">REST client（自研）</div><div class="node-d"><code>tenant_access_token</code> 缓存至到期前 5min · 单飞刷新 · 99991663/61 强刷重试</div></div>
+      <div class="parrow" style="--c:#6b9bff"><div class="hl"></div><div class="hh"></div></div>
+      <div class="node n-feishu"><div class="node-t">飞书 im/v1/messages</div><div class="node-d">发送 / <code>:message_id/reply</code>（群内回复引用）</div></div>
+      <div class="parrow" style="--c:#7ee0a3"><div class="hl"></div><div class="hh"></div></div>
+      <div class="node n-store"><div class="node-t">status = sent</div><div class="node-d">定期清理 24h 前记录</div></div>
+    </div>
+    <div class="subflow">
+      <span class="subflow-label">失败重试子流程</span>
+      <div class="pl">
+        <div class="node n-guard"><div class="node-t">429 / 9499 限频</div><div class="node-d">同用户 5 QPS · 同群共享 5 QPS · 全局 1000/min</div></div>
+        <div class="parrow" style="--c:#ff8ba0"><div class="hl"></div><div class="hh"></div></div>
+        <div class="node n-guard"><div class="node-t">读 Retry-After</div><div class="node-d">无则指数退避 1s → 2s → 4s → 8s → 16s</div></div>
+        <div class="parrow" style="--c:#ff8ba0"><div class="hl"></div><div class="hh"></div></div>
+        <div class="node n-guard"><div class="node-t">attempts &lt; 5 ?</div><div class="node-d">是 → 携同一 uuid 重回队列；否 → <code>status=failed</code> + 告警日志（不无限重试）</div></div>
+      </div>
+    </div>
+    <div class="formula">uuid = sha1( "pluginId : sessionId : turnId : seq : kind" ).slice(0, 50)
+     └ 确定性幂等键：重试复用同一 uuid → 飞书 1 小时内至多发一条 → 「逻辑恰好一次」投递</div>
+    <div class="note"><b>崩溃恢复：</b>节点重启 → worker 自动续投 pending 队列（done 回推最多延迟一个重启周期，不丢失）。<b>token 故障：</b>刷新失败 → 出站暂停 + health=degraded，不影响 Web/Peer 通道。</div>
+  </section>
+
+  <!-- ═══════════ SHEET 04 · 交互桥接 ═══════════ -->
+  <section class="sheet" id="s04">
+    <div class="idx">04</div>
+    <div class="sheet-head">
+      <div class="sheet-no">SHEET 04 / 交互桥接</div>
+      <h2>X 的提问/权限 · <i>飞书文本回填</i></h2>
+      <p class="sheet-sub">会话 waiting 期间，用户在飞书里继续发文本 → router 查 pending 交互 → 按规则映射回填 → 会话恢复执行。</p>
+    </div>
+    <div class="col">
+      <div class="node n-core"><div class="node-t">X 会话进入 waiting</div><div class="node-d">Agent 发起 question（提问）或 permission（权限请求）</div></div>
+      <div class="conn amber flow"><span class="tag">interaction.created（channel='feishu'）</span><div class="line"></div><div class="head"></div></div>
+      <div class="node n-plugin"><div class="node-t">renderer → 飞书侧呈现</div><div class="node-d">question → 文本卡片 + 编号选项（M2 升级按钮卡片 / 流式更新）· permission → 权限标题 + 「回复 允许 / 拒绝」</div></div>
+      <div class="conn feishu flow"><span class="tag">用户回复文本</span><div class="line"></div><div class="head"></div></div>
+      <div class="node n-plugin"><div class="node-t">router：getPendingInteractions(sessionId)</div><div class="node-d">据 pending 类型选择映射规则（下表）</div></div>
+      <div class="conn green"><span class="tag">回填 → 会话恢复执行</span><div class="line"></div><div class="head"></div></div>
+      <div class="node n-store"><div class="node-t">respondInteraction / answerQuestion / approve</div><div class="node-d">SessionManager 既有交互回填 API · <code>interaction.resolved</code> 事件确认</div></div>
+    </div>
+    <table class="btable">
+      <tr><th style="width:180px">pending 类型</th><th>飞书文本 → 映射规则</th></tr>
+      <tr><td>question · 选项型</td><td><code>"1" / "2" / "3"</code> → <code>options[i]</code></td></tr>
+      <tr><td>question · 文本型</td><td>整条文本 → <code>answerQuestion(text)</code></td></tr>
+      <tr><td>question · 表单型</td><td>M1 引导到 Web 端填写 · M2 卡片表单</td></tr>
+      <tr><td>permission</td><td>「允许 / 拒绝」→ <code>approve('once' | 'always' | 'reject')</code></td></tr>
+      <tr><td>多个 pending</td><td>回复编号列表 → 用户先选序号，再按上述规则</td></tr>
+    </table>
+    <div class="note"><b>命令集（router 内拦截，不进 Agent）：</b><code>/new</code> 结束当前映射重建绑定 · <code>/cancel</code> 取消执行 · <code>/status</code> 会话状态/当前 turn/pending 交互/路由目标摘要。</div>
+  </section>
+
+  <!-- ═══════════ SHEET 05 · 生命周期与部署 ═══════════ -->
+  <section class="sheet" id="s05">
+    <div class="idx">05</div>
+    <div class="sheet-head">
+      <div class="sheet-no">SHEET 05 / 生命周期 · 故障隔离 · 部署约束</div>
+      <h2>装配顺序 <i>与</i> 单节点启用约束</h2>
+      <p class="sheet-sub">插件失败不拖垮节点；同一飞书应用只允许一个 X 节点启用（长连接集群模式随机投递）。</p>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px" class="lifegrid">
+      <div class="frame f-core" style="margin-top:0">
+        <span class="frame-label">启动 / 关停（main.cmdServe 装配）</span>
+        <div class="col">
+          <div class="node n-core"><div class="node-t">1 · 现状装配不变</div><div class="node-d">loadConfig → openDatabase → createXNode</div></div>
+          <div class="conn blue"><div class="line"></div><div class="head"></div></div>
+          <div class="node n-host"><div class="node-t">2 · PluginConfigStore.load()</div><div class="node-d"><code>config/plugins.json</code>（0600 · zod 校验 · env 覆盖）</div></div>
+          <div class="conn blue"><div class="line"></div><div class="head"></div></div>
+          <div class="node n-host"><div class="node-t">3 · new PluginHost → host.init()</div><div class="node-d">逐个 init；失败 → 跳过 + warn，<b>不阻断节点启动</b></div></div>
+          <div class="conn blue"><div class="line"></div><div class="head"></div></div>
+          <div class="node n-core"><div class="node-t">4 · new AccessServer({ plugins: host })</div><div class="node-d">签名扩展 · 插件路由表已注册</div></div>
+          <div class="conn blue"><div class="line"></div><div class="head"></div></div>
+          <div class="node n-core"><div class="node-t">5 · node.start() → access.start()</div><div class="node-d">端口先监听</div></div>
+          <div class="conn amber flow"><span class="tag">端口就绪之后</span><div class="line"></div><div class="head"></div></div>
+          <div class="node n-plugin"><div class="node-t">6 · host.start()</div><div class="node-d">建立飞书长连接 · 启动出站 worker</div></div>
+          <div class="conn mut dbl"><span class="tag">关停逆序</span><div class="foot"></div><div class="line"></div><div class="head"></div></div>
+          <div class="node n-plugin"><div class="node-t">host.stop()</div><div class="node-d">断连 · 排空队列（尽力而为）→ access.stop → node.stop</div></div>
+        </div>
+      </div>
+      <div>
+        <div class="frame f-risk" style="margin-top:0">
+          <span class="frame-label">故障隔离四规则</span>
+          <div class="col">
+            <div class="node n-guard"><div class="node-t">init / start 抛错</div><div class="node-d">插件标记 error 状态；节点与其它插件照常运行</div></div>
+            <div class="node n-guard"><div class="node-t">事件回调抛错</div><div class="node-d">host 捕获 + 计数 + 日志；连续超阈值 → degraded（管理端可重试）</div></div>
+            <div class="node n-guard"><div class="node-t">不信任插件 Promise</div><div class="node-d">全部 catch 包裹（与 AccessServer messageChain 模式一致）· 严禁 process.exit</div></div>
+            <div class="node n-guard"><div class="node-t">只经 ctx 访问核心</div><div class="node-d">插件不直接 require 核心内部模块；入站重放队列有界（pending 上限 5000）</div></div>
+          </div>
+        </div>
+        <div class="frame f-external">
+          <span class="frame-label">部署约束（运维手册）</span>
+          <div class="col">
+            <div class="node n-feishu"><div class="node-t">单节点启用</div><div class="node-d">建议 x-a 启用 · x-b <code>enabled:false</code>（同 app 多连接会随机分流丢事件）</div></div>
+            <div class="node n-feishu"><div class="node-t">控制台配置时序</div><div class="node-d">「使用长连接接收事件」保存时需有在线连接 —— 先起插件再保存</div></div>
+            <div class="node n-feishu"><div class="node-t">其余约束</div><div class="node-d">每 app ≤ 50 连接 · 事件 3s 超时由快路径保障 · 权限三件套：<code>p2p_msg:readonly</code> · <code>group_at_msg:readonly</code> · <code>send_as_bot</code></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <style>@media (max-width:900px){.lifegrid{grid-template-columns:1fr!important}}</style>
+  </section>
+
+  <!-- ═══════════ SHEET 06 · 里程碑 ═══════════ -->
+  <section class="sheet" id="s06">
+    <div class="idx">06</div>
+    <div class="sheet-head">
+      <div class="sheet-no">SHEET 06 / 里程碑</div>
+      <h2>分阶段实施 <i>— M1 试点闭环起步</i></h2>
+      <p class="sheet-sub">先闭环、再交互、后生态；每阶段可独立验收，风险递增可控。</p>
+    </div>
+    <div class="ms-grid">
+      <div class="ms m1">
+        <div class="k">MILESTONE 1 · 当前起点</div>
+        <h3>试点闭环</h3>
+        <ul>
+          <li>PluginHost 契约 + 飞书长连接</li>
+          <li>ensureSession 映射（chat 共享）</li>
+          <li>done / error 回推 + card 渲染</li>
+          <li>/new /cancel /status 命令</li>
+          <li>幂等 uuid · 限流 · outbox · token</li>
+          <li>管理状态接口（脱敏）</li>
+        </ul>
+        <div class="acc"><b>验收标准</b>单聊与群 @ 全闭环；kill -9 后不且回复；429 退避生效</div>
+      </div>
+      <div class="ms">
+        <div class="k">MILESTONE 2</div>
+        <h3>交互与运维</h3>
+        <ul>
+          <li>question / permission 文本映射</li>
+          <li>卡片渲染（markdown）+ webhook 模式</li>
+          <li>bind-session 交付绑定</li>
+          <li>流式节流：chunk 聚合 · 卡片 2s 更新（PUT）</li>
+          <li>入站 kv 队列持久化重放</li>
+        </ul>
+        <div class="acc"><b>验收标准</b>群内 @ → 提问 → 文本回答 → 继续执行</div>
+      </div>
+      <div class="ms">
+        <div class="k">MILESTONE 3</div>
+        <h3>工具与生态</h3>
+        <ul>
+          <li>MCP 工具宿主：feishu_send / reply</li>
+          <li>feishu_read / list_chats（已确认申请 im:message 只读）</li>
+          <li>第二个通道插件（钉钉/企微）验证契约普适性</li>
+          <li>外部 npm 插件加载（允许清单）</li>
+        </ul>
+        <div class="acc"><b>验收标准</b>opencode Agent 直接调用 feishu 工具完成代发</div>
+      </div>
+    </div>
+    <div class="note"><b>MCP 选型理由：</b>opencode 原生支持 MCP server 配置（改动为零），且对所有宿主（未来 codex 等）通用 —— 优于扩展 <code>plugins/opencode</code> 的私有工具协议。</div>
+  </section>
+
+  <footer>
+    <span>依据文档：docs/x-plugin-architecture-feishu-design.md（330 行 · 12 章 · 设计定稿）</span>
+    <span>X · PLUGIN ARCHITECTURE — REV A · 2026-11-29</span>
+  </footer>
+</div>
+</body>
+</html>
