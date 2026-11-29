@@ -227,7 +227,7 @@ export class OpencodeClient {
       body.agent = input.agent;
     }
     if (input.model) {
-      body.model = input.model;
+      body.model = parseV1Model(input.model);
     }
     const response = await this.request('POST', `/session/${encodeURIComponent(sessionId)}/message`, body, version);
     if (!response.ok) {
@@ -597,6 +597,14 @@ function parseModel(model: string): Record<string, string> {
     return { providerID: model.slice(0, slash), id: model.slice(slash + 1) };
   }
   return { id: model };
+}
+
+function parseV1Model(model: string): Record<string, string> {
+  const slash = model.indexOf('/');
+  if (slash > 0) {
+    return { providerID: model.slice(0, slash), modelID: model.slice(slash + 1) };
+  }
+  return { modelID: model };
 }
 
 function catalogProjects(payload: unknown): { id?: string; value?: string; label?: string }[] {
