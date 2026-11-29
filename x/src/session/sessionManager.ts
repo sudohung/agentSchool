@@ -466,6 +466,59 @@ export class SessionManager {
     };
   }
 
+  private currentActiveTarget(sessionId: string): string | undefined {
+    const queue = this.queues.get(sessionId);
+    if (!queue?.running) return undefined;
+    const execution = this.executionsByXSession.get(sessionId);
+    if (execution && !execution.finished) {
+      return execution.kind === 'local' ? `local:${execution.profileId}` : undefined;
+    }
+    const remote = this.remoteOutbound.get(sessionId);
+    if (remote) return `peer:${remote.peerId}`;
+    const current = queue.current;
+    if (current?.kind === 'local' && current.decision?.agentId) return `local:${current.decision.agentId}`;
+    if (current?.kind === 'peer' && current.decision?.peerId) return `peer:${current.decision.peerId}`;
+    return undefined;
+  }
+
+  private decisionForActiveTarget(target: string, traceId: string): RouteDecision {
+    const [scope, id] = target.split(':', 2);
+    const candidates = this.options.registry
+      .snapshot()
+      .filter((entry) =>
+        scope === 'peer'
+          ? entry.source === 'peer' && entry.peerId === id
+          : entry.source === 'local' && entry.agentId === id,
+      )
+      .map((entry) => ({
+        agentId: entry.agentId,
+        instanceId: entry.instanceId,
+        peerId: entry.peerId,
+        tags: entry.tags,
+        source: entry.source,
+        load: 0,
+      }));
+    if (scope === 'peer') {
+      return {
+        kind: 'peer',
+        peerId: id,
+        agentId: id,
+        reason: 'continue active target',
+        candidates,
+        traceId,
+        decisionSource: 'rule',
+      };
+    }
+    return {
+      kind: 'local',
+      agentId: id,
+      reason: 'continue active target',
+      candidates,
+      traceId,
+      decisionSource: 'rule',
+    };
+  }
+
   async sendMessage(
     sessionId: string,
     text: string,
@@ -488,6 +541,10 @@ export class SessionManager {
     if (options.mode === 'append') {
       return this.appendToCurrentTurn(session, text, options);
     }
+    const activeTarget = this.currentActiveTarget(sessionId);
+    if (activeTarget && options.target && options.target !== activeTarget) {
+      throw new Error(`TARGET_LOCKED: current turn is running on ${activeTarget}`);
+    }
     const existingQueue = this.queues.get(sessionId);
     if (existingQueue?.running && existingQueue.items.length >= this.maxQueuePerSession) {
       throw new Error('QUEUE_FULL: session queue is full');
@@ -507,13 +564,15 @@ export class SessionManager {
     this.options.store.messages.append({ sessionId, role: 'user', content: text, traceId });
     this.emit({ type: 'message', sessionId, turnId, at: Date.now(), data: { role: 'user', content: text } });
 
-    const decision = await this.options.router.route({
-      text,
-      traceId,
-      tags: options.tags ?? session.tags,
-      target: options.target,
-      recentMessages,
-    });
+    const decision = activeTarget
+      ? this.decisionForActiveTarget(activeTarget, traceId)
+      : await this.options.router.route({
+          text,
+          traceId,
+          tags: options.tags ?? session.tags,
+          target: options.target,
+          recentMessages,
+        });
     this.emit({ type: 'route', sessionId, turnId, at: Date.now(), data: decision });
     this.options.store.turns.create({ id: turnId, sessionId, promptId, status: 'queued' });
 
@@ -1762,7 +1821,6 @@ export class SessionManager {
       queueState: 'running',
       status: 'running',
       turnId: item.turnId,
-      ...(item.kind === 'local' ? { profileId: item.decision?.agentId } : {}),
     });
     this.options.store.turns.update(item.turnId, { status: 'running' });
     this.emit({ type: 'status', sessionId, turnId: item.turnId, at: Date.now(), data: { status: 'running' } });
@@ -1951,12 +2009,29 @@ export class SessionManager {
 
   // ----- local execution -----
 
+  private buildLocalHistoryPrompt(sessionId: string, currentText: string): string {
+    const messages = this.options.store.messages.list(sessionId);
+    let currentIndex = -1;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'user' && messages[i].content === currentText) {
+        currentIndex = i;
+        break;
+      }
+    }
+    const historyMessages = (currentIndex >= 0 ? messages.slice(0, currentIndex) : messages).slice(-100);
+    if (historyMessages.length === 0) return currentText;
+    const history = historyMessages
+      .map((message) => `${message.role}: ${message.content}`)
+      .join('\n\n');
+    return `【历史对话】\n${history}\n\n【当前消息】\n${currentText}`;
+  }
+
   private async runLocal(sessionId: string, item: QueueItem): Promise<void> {
     const session = this.options.store.sessions.get(sessionId);
     const cached = this.localSessions.get(sessionId);
     const desiredProfile =
-      cached?.profileId ??
       item.decision?.agentId ??
+      cached?.profileId ??
       session?.profileId ??
       undefined;
     const persistedSession =
@@ -1986,6 +2061,7 @@ export class SessionManager {
       return;
     }
     let ocSessionId: string;
+    let createdNewSession = false;
     try {
       const createOcSession = async () => {
         const created = await lease.client.createSession({
@@ -1999,6 +2075,7 @@ export class SessionManager {
           agentSessionId: created.id,
           profileId: lease.profileId,
         });
+        createdNewSession = true;
         return created.id;
       };
       const ensureExisting = async (id: string) => {
@@ -2057,7 +2134,10 @@ export class SessionManager {
       return;
     }
     try {
-      await this.promptWithAnchor(execution, execution.turn, item.text, {
+      const promptText = createdNewSession
+        ? this.buildLocalHistoryPrompt(sessionId, item.text)
+        : item.text;
+      await this.promptWithAnchor(execution, execution.turn, promptText, {
         model: lease.model,
         agent: lease.agent,
       });
@@ -2147,10 +2227,13 @@ export class SessionManager {
     }
     let remote = this.remoteOutbound.get(sessionId);
     if (!remote) {
-      const history = this.options.store.messages.list(sessionId).map<ChatMessage>((m) => ({
-        role: m.role === 'assistant' ? 'assistant' : 'user',
-        content: m.content,
-      }));
+      const history = this.options.store.messages
+        .list(sessionId)
+        .slice(-100)
+        .map<ChatMessage>((m) => ({
+          role: m.role === 'assistant' ? 'assistant' : 'user',
+          content: m.content,
+        }));
       const last = history[history.length - 1];
       if (last && last.role === 'user' && last.content === item.text) {
         history.pop();

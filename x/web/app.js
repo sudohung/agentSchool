@@ -392,10 +392,10 @@ function setChatSub(text) {
 function applySessionMode() {
   const remote = state.currentSession?.channel === 'peer';
   const frozen = state.currentSession?.status === 'frozen';
-  const running = state.currentSession?.status === 'running';
+  const running = ['running', 'queued', 'waiting'].includes(state.currentSession?.status);
   $('target').classList.toggle('hidden', remote);
   $('target').disabled = remote || frozen || running;
-  $('target').title = running ? '当前轮执行中，结束后可切换执行者' : '选择执行者';
+  $('target').title = running ? '当前会话有进行中的内容，结束后可切换执行者' : '选择执行者';
   $('remoteSessionBadge').classList.toggle('hidden', !remote);
   $('remoteSessionBadge').textContent = frozen ? '远端已删除 · 已冻结' : '远端会话';
   $('newSession').classList.toggle('hidden', state.sessionScope === 'remote');
