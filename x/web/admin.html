@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>X · 管理端</title>
-<link rel="stylesheet" href="styles.css?v=3">
+<link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body class="admin-page">
 <header class="topbar">
@@ -159,8 +159,8 @@
       <label>Profile ID<input id="agentId" required placeholder="oc-java-1"></label>
       <label>实例 ID<input id="agentInstanceId" placeholder="默认同 Profile ID；同一进程复用相同值"></label>
       <label>Base URL<input id="agentBaseUrl" required placeholder="http://host:4096"></label>
-      <label>Token（v1）<input id="agentToken" type="password" autocomplete="off" placeholder="留空表示不修改 / 无 Token"></label>
-      <label>密码（v2）<input id="agentPassword" type="password" autocomplete="off" placeholder="OpenCode 2.x Basic Auth 密码"></label>
+      <label>Token（v1 Bearer）<input id="agentToken" type="password" autocomplete="off" placeholder="留空表示不修改 / 无 Token"></label>
+      <label>密码（v1/v2 Basic）<input id="agentPassword" type="password" autocomplete="off" placeholder="OpenCode 2.x Basic Auth 密码"></label>
       <label>协议版本
         <select id="agentVersion">
           <option value="auto">自动探测</option>
@@ -226,6 +226,6 @@
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>
-<script src="admin.js?v=3"></script>
+<script src="admin.js?v=5"></script>
 </body>
 </html>

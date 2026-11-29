@@ -285,7 +285,7 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 - v1：`/session`、`/session/:id/message`、`/abort`、`/permissions/:id`、`/event`；Token 使用 Bearer。
 - v2：`/api/session`、`/api/session/:id/prompt`、`/interrupt`、`/permission/:id/reply`、`/form/:id/reply`、`/api/event`；认证使用 Basic，用户名固定 `opencode`，密码来自 profile 的 `password`。
 - v2 异步事件会转换为 v1 内部事件：`session.text.delta`/`session.reasoning.delta` → `message.part.updated`，`session.execution.*`/`session.idle` → `session.idle`，`form.created` → `question.asked`。
-- `password`、`version` 可写入 agents/profile；v1 使用 `token`，v2 优先 `password`，未配置时回退 `token` 作为 Basic 密码。
+- `password`、`version` 可写入 agents/profile；v1 优先 `password` 使用 Basic，未配置时回退 `token` Bearer；v2 优先 `password` 使用 Basic，未配置时回退 `token` 作为 Basic 密码。
 
 ## 9. 传输优化与可靠投递
 
@@ -418,7 +418,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 
 ### 14.1 验证
 
-- 当前测试：32 个测试文件 / 177 个用例通过。
+- 当前测试：33 个测试文件 / 178 个用例通过。
 - 业务帧加密已验证：secure frame 编解码、篡改拒绝、跨节点 chunk 传输。
 - 覆盖：协议/信封/帧、握手与证书、连接状态机、Agent 池、路由、上下文预算、队列、SQLite、outbox/ack/resume、Federation、管理 API、插件 1.x/2.x。
 - 构建：`npm run build`、`npm run typecheck`、`npm run plugin:typecheck` 通过。

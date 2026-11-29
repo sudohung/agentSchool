@@ -524,7 +524,11 @@ export class OpencodeClient {
       }
       return headers;
     }
-    if (this.token) {
+    // opencode 1.x can be deployed with Basic auth (`opencode:<password>`).
+    // Prefer password when present, then keep Bearer token compatibility.
+    if (this.password) {
+      headers.authorization = `Basic ${Buffer.from(`opencode:${this.password}`).toString('base64')}`;
+    } else if (this.token) {
       headers.authorization = `Bearer ${this.token}`;
     }
     return headers;

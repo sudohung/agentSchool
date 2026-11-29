@@ -98,8 +98,8 @@ npx tsx src/main.ts identity --private
 |---|---|
 | `id` | 实例唯一 ID，也是路由 target 使用的名字（`local:oc-1`） |
 | `baseUrl` | opencode server 地址；Docker 部署时用 `http://opencode-1:4097` |
-| `token` | v1 可选，作为 `Authorization: Bearer` 访问 opencode |
-| `password` | v2 可选，opencode 2.x 的 Basic Auth 密码（用户名固定 `opencode`） |
+| `token` | v1 Bearer 认证；与 password 同时配置时优先使用 password |
+| `password` | v1/v2 Basic Auth 密码（用户名固定 `opencode`）；v1 配置 password 时使用 Basic |
 | `version` | 可选：`auto`（默认探测 `/api/info`）、`v1`、`v2` |
 | `workdir` | 主 Agent 工作目录；写入 profile 后作为创建 opencode 会话的 directory |
 | `tags` | 能力标签，路由按精确匹配使用 |

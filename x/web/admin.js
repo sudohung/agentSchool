@@ -585,7 +585,7 @@ function resetAgentForm() {
   $('agentEnabled').checked = true;
   $('agentToken').placeholder = '留空表示不修改 / 无 Token';
   $('agentPassword').value = '';
-  $('agentPassword').placeholder = 'OpenCode 2.x 的 Basic Auth 密码';
+  $('agentPassword').placeholder = 'OpenCode v1/v2 Basic Auth 密码';
   $('agentVersion').value = 'auto';
   clearCatalogOptions();
 }

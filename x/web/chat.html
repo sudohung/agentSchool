@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>X · Agent 协作节点</title>
-<link rel="stylesheet" href="styles.css?v=3">
+<link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
 <header class="topbar">
@@ -65,6 +65,13 @@
     <div id="messages" class="messages">
       <div class="empty">连接后新建会话开始</div>
     </div>
+    <div id="quoteBar" class="quote-bar hidden">
+      <div class="quote-bar-main">
+        <span class="quote-bar-label">引用</span>
+        <div id="quotePreview" class="quote-preview"></div>
+      </div>
+      <button id="cancelQuote" class="ghost" type="button" title="取消引用">×</button>
+    </div>
     <form id="composer" class="composer">
       <textarea id="input" rows="2" placeholder="输入任务，Enter 发送，Shift+Enter 换行"></textarea>
       <button id="appendBtn" class="ghost" type="button" title="追加到当前轮" disabled>追加</button>
@@ -74,6 +81,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

@@ -125,6 +125,12 @@ select.target-input { background: var(--panel2); color: var(--ink); border: 1px 
 .msg.user .msg-status.warn { color: #f4cf83; }
 .msg.user .msg-status.error { color: #fda4a4; }
 .msg.user .msg-status.muted { color: rgba(255,255,255,.45); }
+.msg-quote { margin: 0 0 7px; padding: 6px 9px; border-left: 3px solid rgba(174,184,255,.6); border-radius: 5px; background: rgba(107,124,255,.10); color: #cdd4ff; font-size: 12px; line-height: 1.5; white-space: pre-wrap; max-height: 110px; overflow: auto; }
+.msg-quote-btn { display: block; margin: 5px 0 0 auto; padding: 1px 3px; border: none; background: transparent; color: var(--muted); font-size: 10.5px; opacity: .55; }
+.msg-quote-btn:hover { color: var(--brand); opacity: 1; }
+.msg-context-menu { position: fixed; z-index: 100; min-width: 132px; padding: 5px; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 12px 30px rgba(0,0,0,.35); }
+.msg-context-menu button { display: block; width: 100%; text-align: left; padding: 7px 9px; border: none; border-radius: 6px; background: transparent; color: var(--ink); font-size: 12.5px; }
+.msg-context-menu button:hover { background: rgba(107,124,255,.18); color: #fff; }
 .msg.assistant { align-self: flex-start; background: var(--panel2); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
 .msg.assistant .msg-meta { color: var(--muted); font-size: 11px; margin-bottom: 6px; }
 .msg.assistant .msg-body { white-space: normal; line-height: 1.65; }
@@ -170,6 +176,11 @@ select.target-input { background: var(--panel2); color: var(--ink); border: 1px 
 .tool-state.done, .tool-item.done .tool-state { color: var(--brand2); }
 .tool-state.error, .tool-item.error .tool-state { color: #fda4a4; }
 .tool-detail { margin: 5px 0 0; color: var(--muted); font-size: 11px; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
+.quote-bar { margin: 10px 20px 0; padding: 8px 10px; display: flex; align-items: flex-start; gap: 9px; background: rgba(107,124,255,.08); border: 1px solid rgba(107,124,255,.35); border-radius: 9px; }
+.quote-bar-main { min-width: 0; flex: 1; }
+.quote-bar-label { display: block; color: var(--brand); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; margin-bottom: 2px; }
+.quote-preview { color: var(--muted); font-size: 12px; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.quote-bar button { flex: 0 0 auto; padding: 1px 7px; font-size: 16px; line-height: 1.3; }
 .composer { display: flex; gap: 10px; padding: 14px 20px 18px; border-top: 1px solid var(--line); }
 .composer textarea { flex: 1; resize: none; min-height: 46px; max-height: 160px; line-height: 1.5; }
 .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line); color: var(--ink); padding: 10px 16px; border-radius: 10px; z-index: 10; }
@@ -342,6 +353,7 @@ button, select, input, textarea { max-width: 100%; }
   .process-reasoning { max-height: 180px; }
   .tool-detail { max-height: 130px; }
 
+  .quote-bar { margin: 8px 12px 0; }
   .composer {
     position: sticky;
     bottom: 0;

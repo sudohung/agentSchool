@@ -27,6 +27,7 @@ const state = {
   assistantEl: null,
   assistantText: '',
   userMessageEls: new Map(),
+  quote: null,
   reconnectTimer: null,
   manualClose: false,
 };
@@ -427,6 +428,7 @@ async function selectSession(sessionId) {
   state.assistantEl = null;
   state.assistantText = '';
   $('routeCard').classList.add('hidden');
+  clearQuote();
   renderSessions();
   try {
     const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}`);
@@ -461,6 +463,7 @@ function clearChat() {
   state.assistantEl = null;
   state.assistantText = '';
   $('chatTitle').textContent = '未选择会话';
+  clearQuote();
   resetSessionTitleEditor();
   $('chatSessionId').textContent = '-';
   $('chatSessionId').title = '';
@@ -490,6 +493,87 @@ function clearEmpty() {
   if (empty) empty.remove();
 }
 
+const QUOTE_PREFIX = '【引用内容】\n';
+const CURRENT_PREFIX = '\n\n【当前消息】\n';
+
+function parseQuotedMessage(text) {
+  const raw = String(text ?? '');
+  if (!raw.startsWith(QUOTE_PREFIX)) return null;
+  const split = raw.indexOf(CURRENT_PREFIX, QUOTE_PREFIX.length);
+  if (split < 0) return null;
+  return {
+    quote: raw.slice(QUOTE_PREFIX.length, split),
+    text: raw.slice(split + CURRENT_PREFIX.length),
+  };
+}
+
+function quotePrompt(quote, text) {
+  return `${QUOTE_PREFIX}${quote}\n${CURRENT_PREFIX}${text}`;
+}
+
+function messagePlainText(el) {
+  return (el.querySelector('.msg-body, .msg-content')?.textContent || '').trim();
+}
+
+function clearQuote() {
+  state.quote = null;
+  $('quoteBar').classList.add('hidden');
+  $('quotePreview').textContent = '';
+}
+
+function setQuote(text) {
+  const value = String(text ?? '').trim().slice(0, 8000);
+  if (!value) return;
+  state.quote = value;
+  $('quotePreview').textContent = value.length > 260 ? `${value.slice(0, 260)}…` : value;
+  $('quotePreview').title = value;
+  $('quoteBar').classList.remove('hidden');
+  $('input').focus();
+}
+
+let quoteMenuEl = null;
+
+function closeQuoteMenu() {
+  if (!quoteMenuEl) return;
+  quoteMenuEl.remove();
+  quoteMenuEl = null;
+}
+
+function openQuoteMenu(x, y, messageEl) {
+  closeQuoteMenu();
+  const menu = document.createElement('div');
+  menu.className = 'msg-context-menu';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = '引用此消息';
+  button.onclick = () => {
+    setQuote(messagePlainText(messageEl));
+    closeQuoteMenu();
+  };
+  menu.appendChild(button);
+  document.body.appendChild(menu);
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(x, window.innerWidth - rect.width - 8)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - rect.height - 8)}px`;
+  quoteMenuEl = menu;
+  const close = (event) => {
+    if (event?.target === button) return;
+    closeQuoteMenu();
+  };
+  setTimeout(() => {
+    document.addEventListener('click', close, { capture: true, once: true });
+    document.addEventListener('contextmenu', close, { capture: true, once: true });
+    window.addEventListener('scroll', close, { capture: true, once: true });
+  }, 0);
+}
+
+messagesEl.addEventListener('contextmenu', (event) => {
+  const message = event.target.closest('.msg');
+  if (!message || message.classList.contains('system') || message.classList.contains('error')) return;
+  event.preventDefault();
+  openQuoteMenu(event.clientX, event.clientY, message);
+});
+
 function appendMessage(role, text, options = {}) {
   clearEmpty();
   const el = document.createElement('div');
@@ -502,9 +586,16 @@ function appendMessage(role, text, options = {}) {
     else body.textContent = text;
     el.appendChild(body);
   } else if (role === 'user') {
+    const parsed = parseQuotedMessage(text);
+    if (parsed) {
+      const quote = document.createElement('div');
+      quote.className = 'msg-quote';
+      quote.textContent = parsed.quote;
+      el.appendChild(quote);
+    }
     const body = document.createElement('div');
     body.className = 'msg-content';
-    body.textContent = text;
+    body.textContent = parsed ? parsed.text : text;
     el.appendChild(body);
     if (options.status) {
       const status = document.createElement('div');
@@ -515,6 +606,17 @@ function appendMessage(role, text, options = {}) {
     if (options.turnId) state.userMessageEls.set(options.turnId, el);
   } else {
     el.textContent = text;
+  }
+  if (role === 'user' || role === 'assistant' || role === 'peer') {
+    const quote = document.createElement('button');
+    quote.type = 'button';
+    quote.className = 'msg-quote-btn';
+    quote.textContent = '引用';
+    quote.onclick = (event) => {
+      event.stopPropagation();
+      setQuote(messagePlainText(el));
+    };
+    el.appendChild(quote);
   }
   messagesEl.appendChild(el);
   messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -1282,22 +1384,24 @@ async function submitMessage(mode = 'queue') {
   if (target) state.targetBySession.set(sessionId, target);
   else state.targetBySession.delete(sessionId);
   persistTargets();
+  const outgoingText = state.quote ? quotePrompt(state.quote, text) : text;
   const sent = send({
     type: 'message',
     sessionId,
-    text,
+    text: outgoingText,
     target: target || undefined,
     mode: effectiveMode,
     turnId,
   });
   if (!sent) return;
-  appendMessage('user', text, {
+  appendMessage('user', outgoingText, {
     turnId,
     status: effectiveMode === 'append' ? '已追加到当前轮' : '已提交',
   });
   state.assistantEl = null;
   state.assistantText = '';
   $('routeCard').classList.add('hidden');
+  clearQuote();
   input.value = '';
 }
 
@@ -1306,6 +1410,7 @@ $('composer').onsubmit = async (event) => {
   await submitMessage('queue');
 };
 
+$('cancelQuote').onclick = clearQuote;
 $('appendBtn').onclick = () => {
   if ($('appendBtn').disabled) return;
   void submitMessage('append');
