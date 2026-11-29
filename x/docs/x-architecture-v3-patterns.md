@@ -128,7 +128,7 @@ Port Interface
 不引入 ORM
 ```
 
-原因：当前是单进程、单主 opencode、SQLite，上述会显著增加抽象和调试成本。
+原因：当前是单进程、SQLite、本地 Agent 池，上述会显著增加抽象和调试成本。
 
 ## 4. 模块拆分
 

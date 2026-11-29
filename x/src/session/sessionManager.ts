@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { silentLogger, type Logger } from '../logger';
+import { errorFields, silentLogger, type Logger } from '../logger';
 import type { AgentClient, AgentPool, Lease } from '../pool/pool';
 import type { OpencodeEvent, PromptReceipt } from '../pool/opencodeClient';
 import type { CapabilityRegistry } from '../decision/registry';
@@ -61,6 +61,7 @@ export interface SessionManagerOptions {
   executionTimeoutMs?: number;
   openTimeoutMs?: number;
   sessionIdleTtlMs?: number;
+  recoveryMissingThreshold?: number;
   maxDepth?: number;
   maxQueuePerSession?: number;
   transport?: TransportConfig;
@@ -96,6 +97,8 @@ interface Execution {
   finished: boolean;
   cancelRequested?: boolean;
   reconciling?: boolean;
+  missingCount?: number;
+  recovering?: boolean;
 }
 
 interface PendingRemoteOpen {
@@ -175,6 +178,7 @@ export class SessionManager {
   private readonly executionTimeoutMs: number;
   private readonly openTimeoutMs: number;
   private readonly sessionIdleTtlMs: number;
+  private readonly recoveryMissingThreshold: number;
   private readonly maxDepth: number;
   private readonly maxQueuePerSession: number;
   private readonly transport: TransportConfig;
@@ -203,6 +207,7 @@ export class SessionManager {
     this.executionTimeoutMs = options.executionTimeoutMs ?? 10 * 60 * 1000;
     this.openTimeoutMs = options.openTimeoutMs ?? 20000;
     this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? 10 * 60 * 1000;
+    this.recoveryMissingThreshold = Math.max(1, options.recoveryMissingThreshold ?? 2);
     this.maxDepth = options.maxDepth ?? 3;
     this.maxQueuePerSession = options.maxQueuePerSession ?? 16;
     this.transport = options.transport ?? resolveTransport();
@@ -1982,24 +1987,48 @@ export class SessionManager {
     }
     let ocSessionId: string;
     try {
-      if (cached && cached.profileId === lease.profileId) {
-        ocSessionId = cached.ocSessionId;
-      } else if (persistedSession && (!session?.profileId || session.profileId === lease.profileId)) {
-        ocSessionId = persistedSession;
-        this.localSessions.set(sessionId, { profileId: lease.profileId, ocSessionId });
-      } else {
+      const createOcSession = async () => {
         const created = await lease.client.createSession({
           title: sessionId,
           model: lease.model,
           agent: lease.agent,
           directory: lease.workdir,
         });
-        ocSessionId = created.id;
-        this.localSessions.set(sessionId, { profileId: lease.profileId, ocSessionId });
+        this.localSessions.set(sessionId, { profileId: lease.profileId, ocSessionId: created.id });
         this.options.store.sessions.update(sessionId, {
-          agentSessionId: ocSessionId,
+          agentSessionId: created.id,
           profileId: lease.profileId,
         });
+        return created.id;
+      };
+      const ensureExisting = async (id: string) => {
+        if (!lease.client.getSessionSnapshot) return id;
+        try {
+          const snapshot = await lease.client.getSessionSnapshot(id, 0);
+          if (snapshot.state !== 'missing') return id;
+          this.log.warn('cached opencode session missing; creating replacement', {
+            sessionId,
+            oldSessionId: id,
+            profileId: lease.profileId,
+          });
+          void lease.client.abort(id).catch(() => undefined);
+          return await createOcSession();
+        } catch (error) {
+          this.log.debug('cached opencode session probe failed', {
+            ...errorFields(error),
+            sessionId,
+            ocSessionId: id,
+          });
+          return id;
+        }
+      };
+      if (cached && cached.profileId === lease.profileId) {
+        ocSessionId = await ensureExisting(cached.ocSessionId);
+      } else if (persistedSession && (!session?.profileId || session.profileId === lease.profileId)) {
+        ocSessionId = await ensureExisting(persistedSession);
+        this.localSessions.set(sessionId, { profileId: lease.profileId, ocSessionId });
+      } else {
+        ocSessionId = await createOcSession();
       }
     } catch (error) {
       lease.release();
@@ -3102,7 +3131,21 @@ export class SessionManager {
       } else if (state.state === 'error') {
         this.finishExecution(execution, new Error(state.error ?? 'opencode execution failed'));
       } else if (state.state === 'missing') {
-        this.finishExecution(execution, new Error('opencode session is missing'));
+        execution.missingCount = (execution.missingCount ?? 0) + 1;
+        this.log.warn('opencode session missing', {
+          sessionId: execution.xSessionId,
+          ocSessionId: execution.ocSessionId,
+          profileId: execution.profileId,
+          missingCount: execution.missingCount,
+          threshold: this.recoveryMissingThreshold,
+        });
+        if (execution.kind === 'local' && execution.missingCount >= this.recoveryMissingThreshold) {
+          await this.recoverLocalSession(execution);
+        } else if (execution.kind !== 'local') {
+          this.finishExecution(execution, new Error('opencode session is missing'));
+        }
+      } else if (state.state === 'running') {
+        execution.missingCount = 0;
       }
     } catch (error) {
       this.log.warn('execution reconcile failed', {
@@ -3248,6 +3291,57 @@ export class SessionManager {
       }
       default:
         return;
+    }
+  }
+
+  private async recoverLocalSession(execution: Execution): Promise<void> {
+    if (execution.finished || execution.recovering) return;
+    execution.recovering = true;
+    const oldSessionId = execution.ocSessionId;
+    try {
+      const profile = this.options.pool.getProfile(execution.profileId);
+      const created = await execution.client.createSession({
+        title: execution.xSessionId,
+        model: profile?.model ?? execution.lease.model,
+        agent: profile?.agent ?? execution.lease.agent,
+        directory: profile?.workdir ?? execution.lease.workdir,
+      });
+      this.executions.delete(oldSessionId);
+      execution.ocSessionId = created.id;
+      this.executions.set(created.id, execution);
+      this.localSessions.set(execution.xSessionId, {
+        profileId: execution.profileId,
+        ocSessionId: created.id,
+      });
+      this.options.store.sessions.update(execution.xSessionId, {
+        agentSessionId: created.id,
+        profileId: execution.profileId,
+      });
+      void execution.client.abort(oldSessionId).catch(() => undefined);
+      this.log.warn('opencode session recovered', {
+        sessionId: execution.xSessionId,
+        oldSessionId,
+        newSessionId: created.id,
+        profileId: execution.profileId,
+      });
+      this.emit({
+        type: 'status',
+        sessionId: execution.xSessionId,
+        turnId: execution.turn?.turnId,
+        at: Date.now(),
+        data: { status: 'running', stage: 'opencode-recovered' },
+      });
+      this.finishExecution(execution, new Error('OPENCODE_SESSION_RECOVERED'), 'interrupted');
+    } catch (error) {
+      this.log.error('opencode session recovery failed', {
+        ...errorFields(error),
+        sessionId: execution.xSessionId,
+        oldSessionId,
+        profileId: execution.profileId,
+      });
+      this.finishExecution(execution, new Error('opencode session is missing'));
+    } finally {
+      execution.recovering = false;
     }
   }
 

@@ -577,7 +577,7 @@ function editAgent(profile) {
 
 function resetAgentForm() {
   state.editingAgentId = null;
-  $('agentFormTitle').textContent = '添加主 opencode 实例';
+  $('agentFormTitle').textContent = '添加 opencode 实例';
   $('agentForm').reset();
   setBuiltinFields(false);
   $('agentId').readOnly = false;

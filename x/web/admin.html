@@ -138,7 +138,7 @@
   <div class="admin-head">
     <div>
       <h2>Agent 池</h2>
-      <p class="muted">管理本机可调度的 opencode 实例。配置会写入 <code>config/profiles.json</code>，修改后立即生效并广播给已连接 Peer。</p>
+      <p class="muted">管理本机可调度的 opencode 实例；支持配置多个实例。配置会写入 <code>config/profiles.json</code>，修改后立即生效并广播给已连接 Peer。</p>
     </div>
     <button id="refreshAgents" class="ghost">刷新</button>
   </div>
@@ -154,7 +154,7 @@
   </div>
 
   <div class="panel">
-    <div class="panel-title" id="agentFormTitle">添加主 opencode 实例</div>
+    <div class="panel-title" id="agentFormTitle">添加 opencode 实例</div>
     <form id="agentForm" class="agent-form">
       <label>Profile ID<input id="agentId" required placeholder="oc-java-1"></label>
       <label>实例 ID<input id="agentInstanceId" placeholder="默认同 Profile ID；同一进程复用相同值"></label>

@@ -219,7 +219,7 @@ ExplicitTarget
 ```
 
 - 显式 target 失败：立即结束，不继续后续策略
-- auto：决策失败、低置信度、Provider 429 时可回退本地主 profile
+- auto：决策失败、低置信度、Provider 429 时可回退本地 profile
 - 决策和建链在 TurnRunner 内执行，可被 control 命令取消
 
 ### 6.2 Target 持久化

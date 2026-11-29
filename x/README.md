@@ -1,6 +1,6 @@
 # X — 跨网络 Agent 协作平台：部署与使用
 
-X 是一个可部署的 Agent 协作节点：对内只驱动一个主 opencode 实例（另有一个内置路由决策实例），对外以 Web 和「另一个 X」为接入端。多个 X 通过 WebSocket 长连接组成联邦，把任务与会话转发到其他网络的 Agent 上执行。
+X 是一个可部署的 Agent 协作节点：对内驱动多个 opencode 实例（另有一个内置路由决策实例），对外以 Web 和「另一个 X」为接入端。多个 X 通过 WebSocket 长连接组成联邦，把任务与会话转发到其他网络的 Agent 上执行。
 
 - **Agent 部署入口（必读）**：[面向 Agent 的 Docker 部署操作手册](docs/agent-docker-deployment.md)
 - 设计文档：[docs/design.md](docs/design.md)
@@ -58,7 +58,7 @@ npm run init -- --port 8788 --admin-port 8789 \
 ```
 config/
 ├── x.json                 # 节点主配置（已生成 authToken=change-me，请修改）
-├── agents.json            # 主 opencode 实例（最多一个）
+├── agents.json            # 本机 opencode 实例清单
 ├── peers.json             # 对端 X 清单（初始为空）
 └── keys/identity.json     # 本节点 RSA 密钥对 + 公钥指纹（权限 0600）
 ```
@@ -71,7 +71,7 @@ npx tsx src/main.ts identity
 npx tsx src/main.ts identity --private
 ```
 
-### 2.2 配置主 opencode 实例
+### 2.2 配置 opencode 实例
 
 编辑 `config/agents.json`：
 
@@ -96,12 +96,12 @@ npx tsx src/main.ts identity --private
 
 | 字段 | 说明 |
 |---|---|
-| `id` | 主实例唯一 ID，也是路由 target 使用的名字（`local:oc-1`）；`agents.json` 最多配置一个 |
+| `id` | 实例唯一 ID，也是路由 target 使用的名字（`local:oc-1`） |
 | `baseUrl` | opencode server 地址；Docker 部署时用 `http://opencode-1:4097` |
 | `token` | v1 可选，作为 `Authorization: Bearer` 访问 opencode |
 | `password` | v2 可选，opencode 2.x 的 Basic Auth 密码（用户名固定 `opencode`） |
 | `version` | 可选：`auto`（默认探测 `/api/info`）、`v1`、`v2` |
-| `workdir` | 该实例工作目录（仅记录，不改变 opencode 自身目录） |
+| `workdir` | 主 Agent 工作目录；写入 profile 后作为创建 opencode 会话的 directory |
 | `tags` | 能力标签，路由按精确匹配使用 |
 | `maxConcurrency` | 单实例并发上限 |
 | `enabled` | 是否纳入池 |
@@ -352,20 +352,22 @@ npx tsx src/main.ts peer-add \
 
 ### 4.4 通过管理后台管理 Agent 池（可选）
 
-Agent 池固定为：
+Agent 池支持：
 
 ```text
-1 个主 opencode profile + 1 个内置 x-router 决策 profile
+任意数量本机 opencode profile + 1 个内置 x-router 决策 profile
 ```
 
-管理端 `http://<host>:8789` 的「Agent 池」用于编辑这个主实例：
+管理端 `http://<host>:8789` 的「Agent 池」可以：
 
-1. `agents.json` 只允许一个主 opencode 实例；`profiles.json` 只允许一个主 profile + 一个内置 `x-router`。
-2. 编辑主 profile 的 Base URL、可选 Token（v1）/密码（v2）/协议版本/模型/Agent/标签/最大并发；连接成功后点击「加载模型/Agent」可从 opencode 读取可选模型与 Agent 列表。
+1. 添加多个 opencode profile，分别配置 Profile ID、实例 ID、Base URL、Token/密码、版本、模型、Agent、工作目录、标签、最大并发。
+2. 连接成功后点击「加载模型/Agent」从 opencode 读取：
+   - 模型
+   - Agent
+   - 项目/worktree 工作目录
 3. 保存后立即写入 `config/profiles.json`，更新调度池，并向已连接 Peer 广播能力变化。
 4. 列表支持测试健康、编辑、启用/禁用、删除；内置 `x-router` 标记 `built-in`，不可删除。
-5. 正在执行或排队中的 profile 不允许删除/禁用，需先停止相关会话，避免中断任务。
-6. 新增第二个主 profile 会被拒绝，错误为 `only one primary opencode profile is supported`。
+5. 正在执行或排队中的 profile 不允许删除/禁用，需先停止相关会话。
 
 > `profiles.json` 可能包含 opencode Token，文件以 `0600` 权限写入，且已加入 `.gitignore`。
 
@@ -486,9 +488,8 @@ server {
    - 添加/更新 peer、连接、断开、删除
    - 所有变更实时写入 `config/peers.json`
 10. 管理端「Agent 池」：
-   - 固定展示一个主 opencode profile 和一个内置 `x-router`
-   - 编辑/测试/启用/禁用/删除主 profile；内置 profile 不可删除
-   - 新增第二个主 profile 会被拒绝
+   - 支持添加多个 opencode profile 和一个内置 `x-router`
+   - 编辑/测试/启用/禁用/删除 profile；内置 profile 不可删除
    - 所有变更实时写入 `config/profiles.json` 并广播能力
 
 ---
@@ -532,8 +533,9 @@ server {
 | `POST /api/admin/auth` | `{token, code}` 验证并返回短时 admin session Token |
 | `GET /api/admin/identity` | 本机 nodeId、公钥、指纹 |
 | `GET /api/admin/topology` | X-Route 拓扑数据：本机、Agent、Peer、远端能力 |
+| `POST /api/admin/agents/catalog` | 连接 opencode 加载模型、Agent、项目/worktree 工作目录 |
 | `GET /api/admin/agents` | 本机 profile 列表（Token 不返回） |
-| `POST /api/admin/agents` | 更新主 profile 或内置 `x-router`；新增第二个主 profile 返回 409 |
+| `POST /api/admin/agents` | 新增/更新 opencode profile 或内置 `x-router` |
 | `DELETE /api/admin/agents/:id` | 删除 profile（执行/排队中返回 409） |
 | `POST /api/admin/agents/:id/test` | 测试 opencode 健康 |
 | `POST /api/admin/agents/:id/toggle` | 启用/禁用 `{enabled}` |

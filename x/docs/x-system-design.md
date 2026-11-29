@@ -3,11 +3,11 @@
 > 版本：v1.0（完整设计基线）｜ 更新：2026-11-28  
 > 对应实现：`agentSchool/x`，协议 v2，Node.js + TypeScript + SQLite  
 > 可视化图集：https://blog.aiden-ng.top/x/system-design.html  
-> 说明：本文按当前代码实现整理，包含最初的 X 设计、Peer 可靠性、SuperAgent/路由、传输优化、单主 Agent 池、插件与部署。
+> 说明：本文按当前代码实现整理，包含最初的 X 设计、Peer 可靠性、SuperAgent/路由、传输优化、多实例 Agent 池、插件与部署。
 
 ## 0. 摘要
 
-X 是一个可独立部署的 Agent 协作节点：对内固定管理一个主 opencode profile 和一个内置决策 profile，对外提供 Web、HTTP API 和 Peer 长连接。多个 X 通过 WebSocket 组成联邦，把任务转发到其他网络的 Agent 执行；联邦当前限制为 **1 跳**。
+X 是一个可独立部署的 Agent 协作节点：对内管理多个 opencode profile 和一个内置决策 profile，对外提供 Web、HTTP API 和 Peer 长连接。多个 X 通过 WebSocket 组成联邦，把任务转发到其他网络的 Agent 执行；联邦当前限制为 **1 跳**。
 
 系统的核心取舍是：不引入 Redis/MQ/注册中心，单进程 + SQLite 即可运行；X 不托管 opencode 进程；控制面（路由、能力、会话状态）与执行面（opencode 调用、流式事件）分离；会话状态唯一归属上行 X，远端只持有执行态。
 
@@ -18,7 +18,7 @@ X 是一个可独立部署的 Agent 协作节点：对内固定管理一个主 o
 ### 1.1 目标
 
 - 单节点：Web/API 发起任务，路由到本机 opencode，支持流式事件、取消、审批和提问。
-- 单主实例：一个 X 固定一个主 opencode profile + 一个内置 `x-router` 决策 profile；远端 Agent 仍可来自多个 Peer。
+- 多实例：一个 X 可配置多个 opencode profile + 一个内置 `x-router` 决策 profile；远端 Agent 仍可来自多个 Peer。
 - 跨网络：两个 X 通过长连接交换能力与描述，将会话和任务转发到对端。
 - 可恢复：断线期间的事件不丢；重连后按 seq/ack 补推；重复消息幂等。
 - 可运维：配置校验、健康检查、指标、日志、Web 管理后台、Docker 部署。
@@ -36,7 +36,7 @@ X 是一个可独立部署的 Agent 协作节点：对内固定管理一个主 o
 |---|---|---|
 | v0.1 | 信封协议、握手、AgentPool、基础路由、Web/HTTP、单跳联邦 | 完成 Web → opencode → 流式回显与 A→B 任务透传 |
 | v0.2 | Peer 可靠性、链路 epoch、outbox/ack/resume、Peer 策略、防环 | 断线重连、结果补推、会话恢复、治理字段落地 |
-| v0.3 | SuperAgent `xagent.md`、`peer.describe`、Peer 智能路由、传输优化、插件、单主 Agent 池 | 具备可描述、可选择、可批量传输、可运维的完整节点 |
+| v0.3 | SuperAgent `xagent.md`、`peer.describe`、Peer 智能路由、传输优化、插件、多实例 Agent 池 | 具备可描述、可选择、可批量传输、可运维的完整节点 |
 
 ## 2. 总体架构
 
@@ -264,11 +264,11 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 ### 8.1 模型
 
 - **AgentProfile** 是调度单元；**instanceId** 对应一个真实 opencode 进程/地址。
-- 生产配置固定为一个主 profile + 一个内置决策 profile；主 profile 独占主 opencode 实例。
+- 支持配置多个 opencode profile；内置决策 profile 独立保留。
 - profile 字段：id、instanceId、baseUrl、token、model、agent、tags、maxConcurrency、enabled、internal、readOnly。
 - 内置决策 Agent 固定为 `x-router`：仅 id/instanceId 固定；tags、maxConcurrency、internal/readOnly、模型/认证、Base URL 和启停状态可编辑；不可删除。初始默认 tags=`internal/router`、maxConcurrency=1、internal/readOnly=true。
 - `internal=true` 的 profile 不广播、不参与普通路由；Base URL 必须由用户显式填写：首次启动前设置 `routing.peerSelection.decisionBaseUrl`（已有 `profiles.json` 的 `x-router.baseUrl` 亦可），之后由后台修改并写入 `profiles.json`；不回退到第一个 agent。
-- 管理端通过 `/api/admin/agents/catalog` 连接 opencode 读取可选模型/Agent；通过 `/api/admin/agents` 更新主 profile 或内置 `x-router`，写入 `config/profiles.json`，立即更新池并广播能力；新增第二个主 profile 会被拒绝。
+- 管理端通过 `/api/admin/agents/catalog` 连接 opencode 读取可选模型/Agent/工作目录（`/api/project`、`/api/worktree`）；通过 `/api/admin/agents` 新增或更新 opencode profile 或内置 `x-router`，写入 `config/profiles.json`，立即更新池并广播能力。
 
 ### 8.2 健康、并发与粘性
 
@@ -418,7 +418,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 
 ### 14.1 验证
 
-- 当前测试：32 个测试文件 / 178 个用例通过。
+- 当前测试：32 个测试文件 / 177 个用例通过。
 - 业务帧加密已验证：secure frame 编解码、篡改拒绝、跨节点 chunk 传输。
 - 覆盖：协议/信封/帧、握手与证书、连接状态机、Agent 池、路由、上下文预算、队列、SQLite、outbox/ack/resume、Federation、管理 API、插件 1.x/2.x。
 - 构建：`npm run build`、`npm run typecheck`、`npm run plugin:typecheck` 通过。
@@ -429,7 +429,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 2. A 侧任务经 tag/descriptor 路由到 B 侧；B 执行，A 实时收到 chunk/tool/question/done。
 3. 断网重连后，未 ack 的结果按 outbox/resume 补推，重复消息被 seq 去重。
 4. 权限/提问跨节点回传，A 侧审批后 B 继续执行。
-5. Agent 池只允许一个主 profile；新增第二个主 profile 被拒绝，禁用/删除/更新仍按并发约束生效。
+5. Agent 池支持多个 opencode profile；禁用/删除/更新仍按并发约束生效。
 
 ### 14.3 当前边界
 

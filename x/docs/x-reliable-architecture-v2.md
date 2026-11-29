@@ -411,10 +411,10 @@ target=peer:x-b
 
 ### 7.3 auto 规则
 
-- 有本地主 profile 时，本地优先（单主架构）
+- 有本地 profile 时，本地优先
 - 远端 tag 精确匹配优先
 - 多 Peer 由决策模块选择
-- 决策失败/低置信度回退本地主 profile
+- 决策失败/低置信度回退本地 profile
 - 不产生 `waiting` 悬挂状态
 - 解析结果写入 `lastResolvedTarget`，下一轮优先复用
 

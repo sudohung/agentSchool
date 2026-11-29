@@ -984,6 +984,9 @@ function handleMessage(message) {
       if (status === 'queued') {
         setUserMessageStatus(message.turnId, '已排队，等待当前轮结束', 'muted');
       } else if (status === 'running') {
+        if (message.data?.stage === 'opencode-recovered') {
+          toast('OpenCode 会话已恢复，已重新关联当前 X 会话');
+        }
         setUserMessageStatus(
           message.turnId,
           message.data?.stage === 'appended' ? '已追加到当前轮' : '已发送，Agent 处理中',

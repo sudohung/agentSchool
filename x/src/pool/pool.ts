@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import {
-  assertSinglePrimaryProfile,
   BUILTIN_DECISION_INSTANCE_ID,
   isBuiltinDecisionProfile,
   type AgentInstanceConfig,
@@ -120,8 +119,6 @@ export interface PoolStatus {
 export interface AgentPoolOptions {
   instances?: AgentInstanceConfig[];
   profiles?: AgentProfileConfig[];
-  /** Production defaults to one primary profile; tests of pool primitives may opt out. */
-  enforceSinglePrimary?: boolean;
   globalConcurrency?: number;
   logger?: Logger;
   clientFactory?: (profile: AgentProfileConfig, logger: Logger) => AgentClient;
@@ -144,7 +141,6 @@ export class AgentPool {
   private readonly maxQueueSize: number;
   private readonly waiters: PoolWaiter[] = [];
   private readonly reconnectListeners = new Set<(profileId: string, client: AgentClient) => void>();
-  private readonly enforceSinglePrimary: boolean;
   private healthTimer?: NodeJS.Timeout;
   private started = false;
 
@@ -155,12 +151,7 @@ export class AgentPool {
     this.healthTimeoutMs = options.healthTimeoutMs ?? 5000;
     this.acquireTimeoutMs = options.acquireTimeoutMs ?? 60000;
     this.maxQueueSize = options.maxQueueSize ?? 50;
-    this.enforceSinglePrimary = options.enforceSinglePrimary !== false;
-
     const profiles = options.profiles ?? deriveProfiles(options.instances ?? []);
-    if (this.enforceSinglePrimary) {
-      assertSinglePrimaryProfile(profiles);
-    }
     for (const profile of profiles) {
       this.configs.set(profile.id, cloneProfile(profile));
       if (profile.enabled) {
@@ -270,18 +261,8 @@ export class AgentPool {
         id: profile.id,
         instanceId: BUILTIN_DECISION_INSTANCE_ID,
       };
-    } else {
-      if (this.enforceSinglePrimary && profile.internal) {
-        throw new Error('only the built-in decision profile may be internal');
-      }
-      const otherPrimary = [...this.configs.values()].find(
-        (current) => current.id !== profile.id && !isBuiltinDecisionProfile(current.id),
-      );
-      if (this.enforceSinglePrimary && otherPrimary) {
-        throw new Error(
-          `only one primary opencode profile is supported; edit ${otherPrimary.id} instead of adding ${profile.id}`,
-        );
-      }
+    } else if (profile.internal) {
+      throw new Error('only the built-in decision profile may be internal');
     }
     const current = this.configs.get(profile.id);
     const next = cloneProfile(profile);
