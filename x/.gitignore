@@ -6,3 +6,5 @@ config/*.local.json
 coverage/
 *.log
 config/profiles.json
+config/x.json
+config/agents.json

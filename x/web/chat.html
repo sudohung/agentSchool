@@ -16,11 +16,13 @@
     </div>
   </div>
   <div class="token-box">
+    <button id="sidebarToggle" class="ghost mobile-only" type="button" aria-label="打开会话列表">会话</button>
     <input id="token" type="password" placeholder="访问 Token" autocomplete="off">
     <button id="connectBtn" class="primary">连接</button>
   </div>
 </header>
 
+<div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
 <div id="chatView" class="layout">
   <aside class="sidebar">
     <button id="newSession" class="primary wide">＋ 新建会话</button>

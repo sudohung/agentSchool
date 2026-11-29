@@ -50,6 +50,62 @@ function inlineMarkdown(raw) {
   return text;
 }
 
+function splitTableRow(line) {
+  let text = String(line ?? '').trim();
+  if (text.startsWith('|')) text = text.slice(1);
+  if (text.endsWith('|') && !text.endsWith('\\|')) text = text.slice(0, -1);
+  const cells = [];
+  let cell = '';
+  let inCode = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '`') {
+      inCode = !inCode;
+      cell += ch;
+      continue;
+    }
+    if (ch === '\\' && text[i + 1] === '|') {
+      cell += '|';
+      i += 1;
+      continue;
+    }
+    if (ch === '|' && !inCode) {
+      cells.push(cell.trim());
+      cell = '';
+      continue;
+    }
+    cell += ch;
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
+function tableAlignments(line) {
+  const cells = splitTableRow(line);
+  if (cells.length === 0) return null;
+  if (!cells.every((cell) => /^:?-{3,}:?$/.test(cell))) return null;
+  return cells.map((cell) => {
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    return 'left';
+  });
+}
+
+function renderTable(header, alignments, rows) {
+  const align = (index) => alignments[index] ? ` style="text-align:${alignments[index]}"` : '';
+  const head = header.map((cell, index) => `<th${align(index)}>${inlineMarkdown(cell)}</th>`).join('');
+  const body = rows.map((row) => {
+    const cells = [];
+    for (let index = 0; index < header.length; index += 1) {
+      cells.push(`<td${align(index)}>${inlineMarkdown(row[index] ?? '')}</td>`);
+    }
+    return `<tr>${cells.join('')}</tr>`;
+  }).join('');
+  return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
 function renderMarkdown(raw) {
   const lines = String(raw ?? '').replace(/\r\n/g, '\n').split('\n');
   const out = [];
@@ -62,7 +118,8 @@ function renderMarkdown(raw) {
       listType = '';
     }
   };
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     if (code !== null) {
       if (line.startsWith('```')) {
         out.push(`<pre class="md-code${codeLang ? ` language-${escapeHtml(codeLang)}` : ''}"><code>${escapeHtml(code.join('\n'))}</code></pre>`);
@@ -82,6 +139,22 @@ function renderMarkdown(raw) {
     if (!line.trim()) {
       closeList();
       continue;
+    }
+    if (line.includes('|') && i + 1 < lines.length) {
+      const alignments = tableAlignments(lines[i + 1]);
+      if (alignments) {
+        closeList();
+        const header = splitTableRow(line);
+        const rows = [];
+        let cursor = i + 2;
+        while (cursor < lines.length && lines[cursor].includes('|') && lines[cursor].trim()) {
+          rows.push(splitTableRow(lines[cursor]));
+          cursor += 1;
+        }
+        out.push(renderTable(header, alignments, rows));
+        i = cursor - 1;
+        continue;
+      }
     }
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
@@ -299,7 +372,16 @@ function applySessionMode() {
       : '输入任务，Enter 发送，Shift+Enter 换行';
 }
 
+function setSidebarOpen(open) {
+  document.body.classList.toggle('sidebar-open', open);
+  const backdrop = $('sidebarBackdrop');
+  if (backdrop) backdrop.classList.toggle('hidden', !open);
+  const toggle = $('sidebarToggle');
+  if (toggle) toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
 async function selectSession(sessionId) {
+  setSidebarOpen(false);
   state.currentSessionId = sessionId;
   cancelAssistantRender();
   state.assistantEl = null;
@@ -953,6 +1035,11 @@ $('connectBtn').onclick = async () => {
 };
 
 $('newSession').onclick = createSession;
+$('sidebarToggle').onclick = () => setSidebarOpen(!document.body.classList.contains('sidebar-open'));
+$('sidebarBackdrop').onclick = () => setSidebarOpen(false);
+window.addEventListener('resize', () => {
+  if (window.innerWidth > 860) setSidebarOpen(false);
+});
 
 for (const button of document.querySelectorAll('.session-scope-tabs button')) {
   button.onclick = () => {

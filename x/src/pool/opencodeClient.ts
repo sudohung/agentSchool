@@ -137,12 +137,12 @@ export class OpencodeClient {
   async catalog(): Promise<OpencodeCatalog> {
     const version = await this.ensureVersion();
     const base = version === 'v2' ? '/api' : '';
-    const providerPaths = [`${base}/config/providers`, `${base}/config`];
+    const providerPaths = [`${base}/model`, `${base}/config/providers`, `${base}/config`];
     const agentPaths = [`${base}/agent`, `${base}/agents`, `${base}/config/agents`];
     let providersPayload: unknown;
     for (const path of providerPaths) {
       const payload = await this.getOptionalJson(path, version);
-      if (payload !== undefined) {
+      if (payload !== undefined && catalogModels(payload).length > 0) {
         providersPayload = payload;
         break;
       }
@@ -150,7 +150,7 @@ export class OpencodeClient {
     let agentsPayload: unknown;
     for (const path of agentPaths) {
       const payload = await this.getOptionalJson(path, version);
-      if (payload !== undefined) {
+      if (payload !== undefined && catalogAgents(payload).length > 0) {
         agentsPayload = payload;
         break;
       }
@@ -556,13 +556,40 @@ function parseModel(model: string): Record<string, string> {
 function catalogModels(payload: unknown): OpencodeCatalogOption[] {
   if (payload === undefined) return [];
   const data = unwrapData(payload);
-  const providers = Array.isArray(data.providers)
-    ? data.providers
-    : Array.isArray(data.provider)
-      ? data.provider
-      : Array.isArray(payload)
-        ? payload
-        : [];
+  const rawList = Array.isArray(data)
+    ? data
+    : Array.isArray(payload)
+      ? payload
+      : Array.isArray(data.providers)
+        ? data.providers
+        : Array.isArray(data.provider)
+          ? data.provider
+          : [];
+  // Some opencode builds expose GET /api/model as a flat provider/model list:
+  // [{ providerID, modelID, name, type }] instead of providers[].models{}.
+  const flatModels = (rawList as Record<string, any>[]).filter(
+    (item) =>
+      item &&
+      typeof item === 'object' &&
+      (item.providerID ?? item.providerId) &&
+      (item.modelID ?? item.modelId ?? item.id) &&
+      !item.models,
+  );
+  if (flatModels.length > 0) {
+    return dedupeCatalog(
+      flatModels.map((model) => {
+        const providerId = stringOf(model.providerID ?? model.providerId);
+        const modelId = stringOf(model.modelID ?? model.modelId ?? model.id)!;
+        const modelName = stringOf(model.name ?? model.label) ?? modelId;
+        return {
+          value: providerId ? `${providerId}/${modelId}` : modelId,
+          label: providerId ? `${providerId} / ${modelName}` : modelName,
+          provider: providerId,
+        };
+      }),
+    );
+  }
+  const providers = rawList;
   const out: OpencodeCatalogOption[] = [];
   for (const provider of providers as Record<string, any>[]) {
     if (!provider || typeof provider !== 'object') continue;

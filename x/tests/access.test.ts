@@ -77,6 +77,10 @@ describe('access layer', () => {
       headers: { authorization: `Bearer ${webToken}` },
     });
     expect(allowed.status).toBe(200);
+
+    const cookie = login.headers.get('set-cookie')?.split(';')[0] || '';
+    const chat = await fetch(`${base}/`, { headers: { cookie } });
+    expect(await chat.text()).toContain('Agent 协作节点');
   });
 
   it('appends a follow-up to the active local turn without creating a new turn', async () => {
@@ -438,7 +442,7 @@ describe('web/admin port separation', () => {
     expect((await fetch(`${adminBase}/api/sessions`, { headers })).status).toBe(404);
 
     const webPage = await (await fetch(`${webBase}/`)).text();
-    const webApp = await (await fetch(`${webBase}/index.html`)).text();
+    const webApp = await (await fetch(`${webBase}/chat.html`)).text();
     const adminPage = await (await fetch(`${adminBase}/`)).text();
     const adminUi = await (await fetch(`${adminBase}/admin.html`)).text();
     expect(webPage).toContain('进入接入端');

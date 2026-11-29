@@ -295,7 +295,7 @@ export class AccessServer {
       return this.handleApi(req, res, url, scope);
     }
 
-    return this.serveStatic(path, res, scope);
+    return this.serveStatic(req, path, res, scope);
   }
 
   private async handleApi(req: IncomingMessage, res: ServerResponse, url: URL, scope: 'web' | 'admin'): Promise<void> {
@@ -802,8 +802,11 @@ export class AccessServer {
     }
   }
 
-  private async serveStatic(path: string, res: ServerResponse, scope: 'web' | 'admin'): Promise<void> {
-    const relative = path === '/' ? (scope === 'admin' ? 'admin-login.html' : 'web-login.html') : path.replace(/^\/+/, '');
+  private async serveStatic(req: IncomingMessage, path: string, res: ServerResponse, scope: 'web' | 'admin'): Promise<void> {
+    const loggedInWeb = scope === 'web' && this.webSessionValid(cookieValue(req, 'x-web-token'));
+    const relative = path === '/'
+      ? (scope === 'admin' ? 'admin-login.html' : loggedInWeb ? 'chat.html' : 'web-login.html')
+      : path.replace(/^\/+/, '');
     if (scope === 'web' && ['admin.html', 'admin.js', 'admin-login.html', 'admin-login.js'].includes(relative)) {
       return this.json(res, 404, { error: 'not found' });
     }
@@ -950,6 +953,7 @@ export class AccessServer {
     const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
     this.cleanupWebSessions();
     this.webSessions.set(webToken, expiresAt);
+    res.setHeader('set-cookie', `x-web-token=${webToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800`);
     return this.json(res, 200, { webToken, expiresAt, totpRequired: Boolean(secret) });
   }
 
@@ -1179,4 +1183,14 @@ function listen(server: Server | undefined, port: number, host: string): Promise
     server.once('error', reject);
     server.listen(port, host, () => resolve());
   });
+}
+
+function cookieValue(req: IncomingMessage, name: string): string {
+  const raw = req.headers.cookie ?? '';
+  for (const part of raw.split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+  }
+  return '';
 }

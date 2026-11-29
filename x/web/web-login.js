@@ -53,7 +53,7 @@ async function enter(token, code) {
     if (!data.webToken) throw new Error('服务端未返回 Web 会话');
     await verifySession(data.webToken);
     localStorage.setItem('x-token', data.webToken);
-    location.replace('/index.html');
+    location.replace('/chat.html');
   } catch (error) {
     localStorage.removeItem('x-token');
     showError(error.message);
@@ -77,7 +77,7 @@ async function boot() {
   if (!token) return;
   try {
     await verifySession(token);
-    location.replace('/index.html');
+    location.replace('/chat.html');
   } catch {
     localStorage.removeItem('x-token');
     tokenInput.value = '';

@@ -43,6 +43,14 @@ async function startV2(formFields: Record<string, unknown>[] = [{ key: 'choice',
     if (method === 'GET' && url.pathname === '/api/info') {
       return json(res, 200, { version: '2.1.0' });
     }
+    if (method === 'GET' && url.pathname === '/api/model') {
+      return json(res, 200, {
+        data: [
+          { id: 'auto', modelID: 'auto', providerID: 'qwenplatform', name: 'Auto', type: 'chat' },
+          { id: 'seaglass-alpha-free', modelID: 'seaglass-alpha-free', providerID: 'opencode', name: 'Seaglass Alpha Free', type: 'chat' },
+        ],
+      });
+    }
     if (method === 'GET' && url.pathname === '/api/config/providers') {
       return json(res, 200, {
         data: {
@@ -166,7 +174,8 @@ describe('opencode v2 client', () => {
 
     expect(await client.health()).toBe(true);
     const catalog = await client.catalog();
-    expect(catalog.models).toContainEqual({ value: 'qwenplatform/auto', label: 'Qwen Platform / Auto', provider: 'qwenplatform' });
+    expect(catalog.models).toContainEqual({ value: 'qwenplatform/auto', label: 'qwenplatform / Auto', provider: 'qwenplatform' });
+    expect(catalog.models.map((item) => item.value)).toContain('opencode/seaglass-alpha-free');
     expect(catalog.agents).toEqual([{ value: 'decision', label: 'Decision (primary)' }]);
     client.startEvents();
     await waitFor(() => fake.eventClients() > 0, 2000, 'v2 event stream');

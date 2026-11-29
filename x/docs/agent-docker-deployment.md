@@ -30,7 +30,7 @@
 | `config/profiles.json` | 运行后由 Agent 池管理生成/维护，可能含 Token |
 | `config/peers.json` | Peer 节点与公钥 |
 | `config/keys/identity.json` | 本节点 RSA 身份，必须备份 |
-| `web/index.html` | Web 接入页面（聊天） |
+| `web/chat.html` | Web 接入页面（聊天） |
 | `web/admin.html` | 管理端页面（Peer / Agent 池 / 指标） |
 | `data/x.db` | SQLite 运行数据，位于 Docker volume |
 
