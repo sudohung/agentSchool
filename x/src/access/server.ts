@@ -905,6 +905,10 @@ export class AccessServer {
     } catch {
       return { error: 'baseUrl must be a valid URL' };
     }
+    const provider = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : undefined;
+    const providerOptions = body.providerOptions && typeof body.providerOptions === 'object' && !Array.isArray(body.providerOptions)
+      ? body.providerOptions as Record<string, unknown>
+      : undefined;
     const token = typeof body.token === 'string' && body.token.trim() ? body.token.trim() : undefined;
     const password = typeof body.password === 'string' && body.password.trim() ? body.password.trim() : undefined;
     const version =
@@ -922,6 +926,8 @@ export class AccessServer {
       profile: {
         id,
         instanceId: typeof body.instanceId === 'string' && body.instanceId.trim() ? body.instanceId.trim() : id,
+        provider,
+        providerOptions,
         baseUrl,
         token,
         password,

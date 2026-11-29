@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AgentPool, type AgentClient } from '../src/pool/pool';
 import type { AgentInstanceConfig } from '../src/config/config';
-import type { OpencodeEvent } from '../src/pool/opencodeClient';
+import type { AgentEvent } from '../src/agent/types';
+import { TEST_AGENT_CAPABILITIES } from './helpers/agentCapabilities';
 import { silentLogger } from '../src/logger';
 
 class FakeClient implements AgentClient {
+  readonly provider = 'fake';
+  readonly capabilities = TEST_AGENT_CAPABILITIES;
   healthOk = true;
-  events = new Set<(event: OpencodeEvent) => void>();
+  events = new Set<(event: AgentEvent) => void>();
   prompts: string[] = [];
   async health() {
     return this.healthOk;
@@ -21,7 +24,7 @@ class FakeClient implements AgentClient {
   async abort() {}
   async replyPermission() {}
   async answerQuestion() {}
-  onEvent(listener: (event: OpencodeEvent) => void) {
+  onEvent(listener: (event: AgentEvent) => void) {
     this.events.add(listener);
     return () => this.events.delete(listener);
   }
@@ -204,6 +207,25 @@ describe('agent profiles', () => {
     expect(lease.instanceId).toBe('i-1');
     expect(lease.client).toBe(shared);
     lease.release();
+  });
+});
+
+describe('provider option hot reload', () => {
+  it('recreates the client when providerOptions change', () => {
+    let created = 0;
+    const pool = new AgentPool({
+      profiles: [{ id: 'p1', instanceId: 'i-1', provider: 'custom', providerOptions: { mode: 'a' }, baseUrl: 'http://a', tags: [], maxConcurrency: 1, enabled: true }],
+      globalConcurrency: 1,
+      logger: silentLogger,
+      clientFactory: () => {
+        created += 1;
+        return new FakeClient();
+      },
+      healthIntervalMs: 60000,
+    });
+    expect(created).toBe(1);
+    pool.upsertProfile({ id: 'p1', instanceId: 'i-1', provider: 'custom', providerOptions: { mode: 'b' }, baseUrl: 'http://a', tags: [], maxConcurrency: 1, enabled: true });
+    expect(created).toBe(2);
   });
 });
 

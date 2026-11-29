@@ -419,7 +419,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 
 ### 14.1 验证
 
-- 当前测试：34 个测试文件 / 180 个用例通过。
+- 当前测试：35 个测试文件 / 190 个用例通过。
 - 业务帧加密已验证：secure frame 编解码、篡改拒绝、跨节点 chunk 传输。
 - 覆盖：协议/信封/帧、握手与证书、连接状态机、Agent 池、路由、上下文预算、队列、SQLite、outbox/ack/resume、Federation、管理 API、插件 1.x/2.x。
 - 构建：`npm run build`、`npm run typecheck`、`npm run plugin:typecheck` 通过。

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { errorFields, silentLogger, type Logger } from '../logger';
 import type { AgentClient, AgentPool, Lease } from '../pool/pool';
-import type { OpencodeEvent, PromptReceipt } from '../pool/opencodeClient';
+import type { AgentEvent, AgentSnapshotAnchor, PromptReceipt } from '../agent/types';
 import type { CapabilityRegistry } from '../decision/registry';
 import type { RouteDecision, Router } from '../decision/router';
 import { applyContextBudget } from '../decision/contextBudget';
@@ -83,7 +83,7 @@ interface Execution {
   xSessionId: string;
   peerId?: string;
   upstreamSessionId?: string;
-  ocSessionId: string;
+  agentSessionId: string;
   instanceId: string;
   profileId: string;
   client: AgentClient;
@@ -164,7 +164,7 @@ export class SessionManager {
   private readonly pendingOpenIds = new Map<string, string>();
   private readonly remoteOutbound = new Map<string, RemoteOutbound>();
   private readonly completions = new Map<string, Completion>();
-  private readonly localSessions = new Map<string, { profileId: string; ocSessionId: string }>();
+  private readonly agentSessions = new Map<string, { profileId: string; provider: string; agentSessionId: string }>();
   private readonly queues = new Map<string, QueueState>();
   private readonly eventLog = new Map<string, SessionEvent[]>();
   private readonly lastOutcome = new Map<string, { status: SessionStatus; text?: string; error?: string }>();
@@ -227,7 +227,7 @@ export class SessionManager {
       return;
     }
     this.stopping = false;
-    this.unsubscribePool = this.options.pool.onEvent((event) => this.handleOpencodeEvent(event));
+    this.unsubscribePool = this.options.pool.onEvent((event) => this.handleAgentEvent(event));
     const interrupted = this.options.store.sessions.markRunningAsInterrupted();
     if (interrupted > 0) {
       this.log.warn('marked unfinished sessions as interrupted', { count: interrupted });
@@ -356,6 +356,7 @@ export class SessionManager {
       channel: input.channel ?? 'web',
       externalRef: input.externalRef,
       profileId: input.profileId,
+      provider: input.profileId ? (this.options.pool.getProfile(input.profileId)?.provider ?? 'opencode') : undefined,
       origin: input.origin,
       depth: input.depth ?? 0,
     });
@@ -422,7 +423,7 @@ export class SessionManager {
       data: { role: 'user', content: text, mode: 'append' },
     });
     if (execution?.kind === 'local') {
-      await execution.client.prompt(execution.ocSessionId, text, {
+      await execution.client.prompt(execution.agentSessionId, text, {
         model: this.options.pool.getProfile(execution.profileId)?.model,
         agent: this.options.pool.getProfile(execution.profileId)?.agent,
       });
@@ -642,7 +643,7 @@ export class SessionManager {
     } else if (execution?.kind === 'local') {
       execution.cancelRequested = true;
       try {
-        await execution.client.abort(execution.ocSessionId);
+        await execution.client.abort(execution.agentSessionId);
       } catch (error) {
         this.log.warn('abort failed', { error: (error as Error).message });
       }
@@ -689,8 +690,8 @@ export class SessionManager {
       pending.reject(new Error('session deleted'));
     }
     this.queues.delete(sessionId);
-    for (const key of [...this.localSessions.keys()]) {
-      if (key.startsWith(`${sessionId}:`)) this.localSessions.delete(key);
+    for (const key of [...this.agentSessions.keys()]) {
+      if (key.startsWith(`${sessionId}:`)) this.agentSessions.delete(key);
     }
     this.eventLog.delete(sessionId);
     this.lastOutcome.delete(sessionId);
@@ -733,7 +734,7 @@ export class SessionManager {
     } else if (execution?.kind === 'local') {
       execution.cancelRequested = true;
       try {
-        await execution.client.abort(execution.ocSessionId);
+        await execution.client.abort(execution.agentSessionId);
       } catch (error) {
         this.log.warn('abort failed', { error: (error as Error).message });
       }
@@ -881,9 +882,9 @@ export class SessionManager {
       const execution = this.executionsByXSession.get(sessionId);
       if (execution && execution.kind === 'local') {
         if (input.kind === 'permission') {
-          await execution.client.replyPermission(execution.ocSessionId, interaction.externalId, input.response);
+          await execution.client.replyPermission(execution.agentSessionId, interaction.externalId, input.response);
         } else {
-          await execution.client.answerQuestion(execution.ocSessionId, interaction.externalId, {
+          await execution.client.answerQuestion(execution.agentSessionId, interaction.externalId, {
             text: input.text,
             answers: input.answers,
           });
@@ -934,7 +935,7 @@ export class SessionManager {
   ): Promise<void> {
     const execution = this.executionsByXSession.get(sessionId);
     if (execution && execution.kind === 'local') {
-      await execution.client.replyPermission(execution.ocSessionId, permissionId, response);
+      await execution.client.replyPermission(execution.agentSessionId, permissionId, response);
       return;
     }
     const remote = this.remoteOutbound.get(sessionId);
@@ -956,7 +957,7 @@ export class SessionManager {
   ): Promise<void> {
     const execution = this.executionsByXSession.get(sessionId);
     if (execution && execution.kind === 'local') {
-      await execution.client.answerQuestion(execution.ocSessionId, questionId, { text, answers });
+      await execution.client.answerQuestion(execution.agentSessionId, questionId, { text, answers });
       return;
     }
     const remote = this.remoteOutbound.get(sessionId);
@@ -1462,7 +1463,7 @@ export class SessionManager {
         try {
           const inbound = this.executionsByXSession.get(`${peerId}~${payload.sessionId}`);
           if (inbound) {
-            await inbound.client.answerQuestion(inbound.ocSessionId, payload.questionId, {
+            await inbound.client.answerQuestion(inbound.agentSessionId, payload.questionId, {
               text: payload.text,
               answers: payload.answers,
             });
@@ -1486,7 +1487,7 @@ export class SessionManager {
         try {
           const inbound = this.executionsByXSession.get(`${peerId}~${payload.sessionId}`);
           if (inbound) {
-            await inbound.client.replyPermission(inbound.ocSessionId, payload.permissionId, payload.response);
+            await inbound.client.replyPermission(inbound.agentSessionId, payload.permissionId, payload.response);
           } else {
             await this.approve(payload.sessionId, payload.permissionId, payload.response);
           }
@@ -2045,12 +2046,6 @@ export class SessionManager {
   private async runLocal(sessionId: string, item: QueueItem): Promise<void> {
     const session = this.options.store.sessions.get(sessionId);
     const desiredProfile = item.decision?.agentId ?? session?.profileId ?? undefined;
-    const targetKey = desiredProfile ? `local:${desiredProfile}` : undefined;
-    const cached = targetKey ? this.localSessions.get(`${sessionId}:${targetKey}`) : undefined;
-    const persistedSession =
-      session?.agentSessionId && (!desiredProfile || !session.profileId || session.profileId === desiredProfile)
-        ? session.agentSessionId
-        : undefined;
     let lease: Lease;
     const acquire = new AbortController();
     this.acquireAborts.set(sessionId, acquire);
@@ -2073,52 +2068,63 @@ export class SessionManager {
       lease.release();
       return;
     }
-    let ocSessionId: string;
+    const currentSession = this.options.store.sessions.get(sessionId) ?? session;
+    const provider = lease.client.provider;
+    const storedProvider = currentSession?.provider ?? 'opencode';
+    const cached = this.agentSessions.get(`${sessionId}:local:${lease.profileId}`);
+    const persistedSession =
+      currentSession?.agentSessionId
+        && (!currentSession.profileId || currentSession.profileId === lease.profileId)
+        && storedProvider === provider
+        ? currentSession.agentSessionId
+        : undefined;
+    let agentSessionId: string;
     let createdNewSession = false;
     try {
-      const createOcSession = async () => {
+      const createAgentSession = async () => {
         const created = await lease.client.createSession({
           title: sessionId,
           model: lease.model,
           agent: lease.agent,
           directory: lease.workdir,
         });
-        this.localSessions.set(`${sessionId}:local:${lease.profileId}`, { profileId: lease.profileId, ocSessionId: created.id });
+        this.agentSessions.set(`${sessionId}:local:${lease.profileId}`, { profileId: lease.profileId, provider, agentSessionId: created.id });
         this.options.store.sessions.update(sessionId, {
           agentSessionId: created.id,
           profileId: lease.profileId,
+          provider,
         });
         createdNewSession = true;
         return created.id;
       };
       const ensureExisting = async (id: string) => {
-        if (!lease.client.getSessionSnapshot) return id;
+        if (!lease.client.capabilities.snapshot || !lease.client.getSessionSnapshot) return id;
         try {
           const snapshot = await lease.client.getSessionSnapshot(id, 0);
           if (snapshot.state !== 'missing') return id;
-          this.log.warn('cached opencode session missing; creating replacement', {
+          this.log.warn('cached agent session missing; creating replacement', {
             sessionId,
             oldSessionId: id,
             profileId: lease.profileId,
           });
           void lease.client.abort(id).catch(() => undefined);
-          return await createOcSession();
+          return await createAgentSession();
         } catch (error) {
-          this.log.debug('cached opencode session probe failed', {
+          this.log.debug('cached agent session probe failed', {
             ...errorFields(error),
             sessionId,
-            ocSessionId: id,
+            agentSessionId: id,
           });
           return id;
         }
       };
-      if (cached && cached.profileId === lease.profileId) {
-        ocSessionId = await ensureExisting(cached.ocSessionId);
-      } else if (persistedSession && (!session?.profileId || session.profileId === lease.profileId)) {
-        ocSessionId = await ensureExisting(persistedSession);
-        this.localSessions.set(`${sessionId}:local:${lease.profileId}`, { profileId: lease.profileId, ocSessionId });
+      if (lease.client.capabilities.sessionReuse && cached && cached.profileId === lease.profileId && cached.provider === provider) {
+        agentSessionId = await ensureExisting(cached.agentSessionId);
+      } else if (lease.client.capabilities.sessionReuse && persistedSession) {
+        agentSessionId = await ensureExisting(persistedSession);
+        this.agentSessions.set(`${sessionId}:local:${lease.profileId}`, { profileId: lease.profileId, provider, agentSessionId });
       } else {
-        ocSessionId = await createOcSession();
+        agentSessionId = await createAgentSession();
       }
     } catch (error) {
       lease.release();
@@ -2126,8 +2132,9 @@ export class SessionManager {
       return;
     }
     this.options.store.sessions.update(sessionId, {
-      agentSessionId: ocSessionId,
+      agentSessionId: agentSessionId,
       profileId: lease.profileId,
+      provider,
     });
     this.options.pool.bindSession(sessionId, lease.profileId);
 
@@ -2136,7 +2143,7 @@ export class SessionManager {
     const execution = this.createExecution({
       kind: 'local',
       xSessionId: sessionId,
-      ocSessionId,
+      agentSessionId,
       instanceId: lease.instanceId,
       profileId: lease.profileId,
       client: lease.client,
@@ -2564,7 +2571,7 @@ export class SessionManager {
     if (cached) {
       const accept = JSON.parse(cached) as PayloadByType['session.accept'];
       const execution = this.executionsByXSession.get(`${peerId}~${payload.sessionId}`);
-      if (execution && !execution.finished && execution.ocSessionId === accept.remoteSessionId) {
+      if (execution && !execution.finished && execution.agentSessionId === accept.remoteSessionId) {
         this.options.peers.sendTo(peerId, 'session.accept', accept, {
           corrId: payload.sessionId,
           traceId: envelope.traceId,
@@ -2613,7 +2620,7 @@ export class SessionManager {
     const liveExecution = this.executionsByXSession.get(baseLocalId);
     if (existing && liveExecution && !liveExecution.finished) {
       const accept: PayloadByType['session.accept'] = {
-        remoteSessionId: liveExecution.ocSessionId,
+        remoteSessionId: liveExecution.agentSessionId,
         profileId: liveExecution.profileId,
         epoch: envelope.epoch,
         features: this.options.peers.supports?.(peerId, 'ack') ? ['ack'] : [],
@@ -2652,7 +2659,7 @@ export class SessionManager {
       return;
     }
 
-    let ocSessionId: string;
+    let agentSessionId: string;
     try {
       const profile = this.options.pool.getProfile(lease.profileId);
       const created = await lease.client.createSession({
@@ -2661,7 +2668,7 @@ export class SessionManager {
         agent: profile?.agent,
         directory: profile?.workdir,
       });
-      ocSessionId = created.id;
+      agentSessionId = created.id;
     } catch (error) {
       lease.release();
       this.options.peers.sendTo(
@@ -2678,7 +2685,8 @@ export class SessionManager {
       this.options.store.sessions.update(localId, {
         status: 'running',
         profileId: lease.profileId,
-        agentSessionId: ocSessionId,
+        provider: lease.client.provider,
+        agentSessionId: agentSessionId,
         origin: payload.origin ?? envelope.origin,
         depth: payload.depth ?? envelope.depth ?? 0,
         queueState: 'idle',
@@ -2694,7 +2702,8 @@ export class SessionManager {
         channel: 'peer',
         externalRef: `${peerId}:${remoteId}`,
         profileId: lease.profileId,
-        agentSessionId: ocSessionId,
+        provider: lease.client.provider,
+        agentSessionId: agentSessionId,
         origin: payload.origin ?? envelope.origin,
         depth: payload.depth ?? envelope.depth ?? 0,
       });
@@ -2705,7 +2714,7 @@ export class SessionManager {
       kind: 'inbound',
       xSessionId: localId,
       peerId,
-      ocSessionId,
+      agentSessionId,
       instanceId: lease.instanceId,
       profileId: lease.profileId,
       client: lease.client,
@@ -2720,7 +2729,7 @@ export class SessionManager {
       execution.pendingContext = context.map((m) => `${m.role}: ${m.content}`).join('\n');
     }
     const accept: PayloadByType['session.accept'] = {
-      remoteSessionId: ocSessionId,
+      remoteSessionId: agentSessionId,
       profileId: lease.profileId,
       epoch: envelope.epoch,
       features: this.options.peers.supports?.(peerId, 'ack') ? ['ack'] : [],
@@ -2803,7 +2812,7 @@ export class SessionManager {
             agent: this.options.pool.getProfile(execution.profileId)?.agent,
           });
         } else {
-          await execution.client.prompt(execution.ocSessionId, payload.text, {
+          await execution.client.prompt(execution.agentSessionId, payload.text, {
             model: this.options.pool.getProfile(execution.profileId)?.model,
             agent: this.options.pool.getProfile(execution.profileId)?.agent,
           });
@@ -3072,7 +3081,7 @@ export class SessionManager {
 
   private async abortInboundTurn(localId: string, execution: Execution): Promise<void> {
     try {
-      await execution.client.abort(execution.ocSessionId);
+      await execution.client.abort(execution.agentSessionId);
     } catch (error) {
       this.log.warn('inbound abort failed', { error: (error as Error).message });
     }
@@ -3105,7 +3114,7 @@ export class SessionManager {
     reason = 'cancelled',
   ): Promise<void> {
     try {
-      await execution.client.abort(execution.ocSessionId);
+      await execution.client.abort(execution.agentSessionId);
     } catch {
       // ignore
     }
@@ -3114,7 +3123,7 @@ export class SessionManager {
     this.options.store.interactions.resolveAll(localId);
   }
 
-  // ----- opencode event dispatch -----
+  // ----- agent event dispatch -----
 
   private async promptWithAnchor(
     execution: Execution,
@@ -3122,9 +3131,9 @@ export class SessionManager {
     text: string,
     input: { model?: string; agent?: string },
   ): Promise<PromptReceipt> {
-    if (turn && execution.client.getSessionSnapshot) {
+    if (turn && execution.client.capabilities.snapshot && execution.client.getSessionSnapshot) {
       try {
-        const baseline = await execution.client.getSessionSnapshot(execution.ocSessionId, turn.startedAt, {
+        const baseline = await execution.client.getSessionSnapshot(execution.agentSessionId, turn.startedAt, {
           baselineMessageIds: [],
         });
         if (baseline.messageIds) turn.setBaselineMessageIds(baseline.messageIds);
@@ -3135,7 +3144,7 @@ export class SessionManager {
         });
       }
     }
-    const receipt = await execution.client.prompt(execution.ocSessionId, text, input);
+    const receipt = await execution.client.prompt(execution.agentSessionId, text, input);
     if (turn) {
       turn.setUserMessage(receipt?.messageId);
       turn.setProviderTurnId(receipt?.turnId);
@@ -3150,7 +3159,7 @@ export class SessionManager {
     kind: 'local' | 'inbound';
     xSessionId: string;
     peerId?: string;
-    ocSessionId: string;
+    agentSessionId: string;
     instanceId: string;
     profileId: string;
     client: AgentClient;
@@ -3169,7 +3178,7 @@ export class SessionManager {
       xSessionId: input.xSessionId,
       peerId: input.peerId,
       upstreamSessionId: input.upstreamSessionId,
-      ocSessionId: input.ocSessionId,
+      agentSessionId: input.agentSessionId,
       instanceId: input.instanceId,
       profileId: input.profileId,
       client: input.client,
@@ -3196,7 +3205,7 @@ export class SessionManager {
         this.log.warn('execution timeout', {
           sessionId: execution.xSessionId,
           turnId: execution.turn?.turnId,
-          ocSessionId: execution.ocSessionId,
+          agentSessionId: execution.agentSessionId,
           profileId: execution.profileId,
           timeoutMs: this.executionTimeoutMs,
         });
@@ -3204,7 +3213,7 @@ export class SessionManager {
       }, this.executionTimeoutMs);
       execution.timer.unref?.();
     }
-    this.executions.set(input.ocSessionId, execution);
+    this.executions.set(input.agentSessionId, execution);
     this.executionsByXSession.set(input.xSessionId, execution);
     return execution;
   }
@@ -3213,17 +3222,17 @@ export class SessionManager {
     await Promise.all([...this.executions.values()].map((execution) => this.reconcileExecution(execution)));
   }
 
-  private async reconcileExecution(execution: Execution): Promise<void> {
+  private async reconcileExecution(execution: Execution, force = false): Promise<void> {
     if (execution.finished || execution.reconciling) return;
     const client = execution.client;
-    if (!client.getSessionSnapshot) return;
+    if (!client.capabilities.snapshot || !client.getSessionSnapshot) return;
     const turn = execution.turn;
     if (!turn || turn.terminalAt) return;
-    if (Date.now() - turn.lastSseAt < 3000) return;
+    if (!force && Date.now() - turn.lastSseAt < 3000) return;
     execution.reconciling = true;
     try {
       const state = await client.getSessionSnapshot(
-        execution.ocSessionId,
+        execution.agentSessionId,
         turn.startedAt,
         turn.snapshotAnchor(),
       );
@@ -3236,12 +3245,12 @@ export class SessionManager {
           this.completeExecution(execution, 'snapshot');
         }
       } else if (state.state === 'error') {
-        this.finishExecution(execution, new Error(state.error ?? 'opencode execution failed'));
+        this.finishExecution(execution, new Error(state.error ?? 'agent execution failed'));
       } else if (state.state === 'missing') {
         execution.missingCount = (execution.missingCount ?? 0) + 1;
-        this.log.warn('opencode session missing', {
+        this.log.warn('agent session missing', {
           sessionId: execution.xSessionId,
-          ocSessionId: execution.ocSessionId,
+          agentSessionId: execution.agentSessionId,
           profileId: execution.profileId,
           missingCount: execution.missingCount,
           threshold: this.recoveryMissingThreshold,
@@ -3249,7 +3258,7 @@ export class SessionManager {
         if (execution.kind === 'local' && execution.missingCount >= this.recoveryMissingThreshold) {
           await this.recoverLocalSession(execution);
         } else if (execution.kind !== 'local') {
-          this.finishExecution(execution, new Error('opencode session is missing'));
+          this.finishExecution(execution, new Error('agent session is missing'));
         }
       } else if (state.state === 'running') {
         execution.missingCount = 0;
@@ -3257,7 +3266,7 @@ export class SessionManager {
     } catch (error) {
       this.log.warn('execution reconcile failed', {
         sessionId: execution.xSessionId,
-        ocSessionId: execution.ocSessionId,
+        agentSessionId: execution.agentSessionId,
         error: (error as Error).message,
       });
     } finally {
@@ -3265,37 +3274,37 @@ export class SessionManager {
     }
   }
 
-  private handleOpencodeEvent(event: OpencodeEvent): void {
+  private handleAgentEvent(event: AgentEvent): void {
     const props = event.properties ?? {};
-    const ocSessionId = extractSessionId(props);
-    if (!ocSessionId) {
+    const agentSessionId = extractSessionId(props);
+    if (!agentSessionId) {
       return;
     }
-    const execution = this.executions.get(ocSessionId);
+    const execution = this.executions.get(agentSessionId);
     if (!execution) {
-      const terminal = this.recentTerminals.get(ocSessionId);
+      const terminal = this.recentTerminals.get(agentSessionId);
       this.log.warn('late result received after execution deleted', {
-        ocSessionId,
+        agentSessionId,
         type: event.type,
         sessionId: terminal?.sessionId,
         turnId: terminal?.turnId,
       });
-      if (terminal && (event.type === 'session.idle' || event.type === 'message.updated')) {
-        void this.recoverLateTerminal(ocSessionId, terminal);
+      if (terminal && isTerminalAgentEvent(event)) {
+        void this.recoverLateTerminal(agentSessionId, terminal);
       }
       return;
     }
     const turn = execution.turn;
     if (!turn) {
-      const terminal = this.recentTerminals.get(ocSessionId);
+      const terminal = this.recentTerminals.get(agentSessionId);
       this.log.warn('late result received after turn binding removed', {
-        ocSessionId,
+        agentSessionId,
         type: event.type,
         sessionId: terminal?.sessionId,
         turnId: terminal?.turnId,
       });
-      if (terminal && (event.type === 'session.idle' || event.type === 'message.updated')) {
-        void this.recoverLateTerminal(ocSessionId, terminal);
+      if (terminal && isTerminalAgentEvent(event)) {
+        void this.recoverLateTerminal(agentSessionId, terminal);
       }
       return;
     }
@@ -3350,11 +3359,11 @@ export class SessionManager {
         return;
       }
       case 'message.updated': {
-        const messageId = String(props.messageID ?? (props.message as { id?: string } | undefined)?.id ?? '');
+        const messageId = String(props.messageID ?? '');
         const finish = typeof props.finish === 'string' ? props.finish : undefined;
         turn.observeMessageFinish(messageId, finish);
         if (finish === 'error') {
-          this.finishExecution(execution, new Error(turn.messageError ?? 'opencode message failed'));
+          this.finishExecution(execution, new Error(turn.messageError ?? 'agent message failed'));
         }
         return;
       }
@@ -3376,36 +3385,16 @@ export class SessionManager {
         return;
       }
       case 'session.error': {
-        const message = extractErrorMessage(props) ?? 'opencode session error';
+        const message = extractErrorMessage(props) ?? 'agent session error';
         this.finishExecution(execution, new Error(message));
         return;
       }
       case 'session.idle': {
-        const idleMessageId = extractMessageId(props);
-        if (turn.isBaselineMessage(idleMessageId)) {
-          this.log.debug('ignored previous-turn idle', {
-            sessionId: execution.xSessionId,
-            turnId: turn.turnId,
-            messageId: idleMessageId,
-          });
-          return;
-        }
-        if (turn.anchor.baselineMessageIds.length > 0 && (!turn.hasOutput() || !turn.finalMessageId)) {
-          // The previous turn's idle can arrive just after this turn starts.
-          // With an established anchor, require a stop message before writing
-          // a terminal state; the snapshot path can provide that proof.
-          void this.reconcileExecution(execution);
-          return;
-        }
-        if (execution.kind === 'inbound') {
-          this.completeInboundTurn(execution);
-        } else {
-          this.completeExecution(execution);
-        }
+        this.handleIdleEvent(execution, turn, extractMessageId(props));
         return;
       }
       case 'session.interrupted': {
-        this.finishExecution(execution, new Error('opencode execution interrupted'), 'interrupted');
+        this.finishExecution(execution, new Error('agent execution interrupted'), 'interrupted');
         return;
       }
       default:
@@ -3413,10 +3402,33 @@ export class SessionManager {
     }
   }
 
+  private handleIdleEvent(execution: Execution, turn: TurnRuntime, idleMessageId?: string): void {
+    if (turn.isBaselineMessage(idleMessageId)) {
+      this.log.debug('ignored previous-turn idle', {
+        sessionId: execution.xSessionId,
+        turnId: turn.turnId,
+        messageId: idleMessageId,
+      });
+      return;
+    }
+    if (turn.anchor.baselineMessageIds.length > 0 && (!turn.hasOutput() || !turn.finalMessageId)) {
+      // The previous turn's idle can arrive just after this turn starts.
+      // With an established anchor, require a stop message before writing
+      // a terminal state; the snapshot path can provide that proof.
+      void this.reconcileExecution(execution, true);
+      return;
+    }
+    if (execution.kind === 'inbound') {
+      this.completeInboundTurn(execution);
+    } else {
+      this.completeExecution(execution);
+    }
+  }
+
   private async recoverLocalSession(execution: Execution): Promise<void> {
     if (execution.finished || execution.recovering) return;
     execution.recovering = true;
-    const oldSessionId = execution.ocSessionId;
+    const oldSessionId = execution.agentSessionId;
     try {
       const profile = this.options.pool.getProfile(execution.profileId);
       const created = await execution.client.createSession({
@@ -3429,23 +3441,25 @@ export class SessionManager {
       this.log.info('execution deleted', {
         sessionId: execution.xSessionId,
         turnId: execution.turn?.turnId,
-        ocSessionId: oldSessionId,
+        agentSessionId: oldSessionId,
         profileId: execution.profileId,
-        reason: 'opencode session recovered',
+        reason: 'agent session recovered',
         outcome: 'recovered',
       });
-      execution.ocSessionId = created.id;
+      execution.agentSessionId = created.id;
       this.executions.set(created.id, execution);
-      this.localSessions.set(`${execution.xSessionId}:local:${execution.profileId}`, {
+      this.agentSessions.set(`${execution.xSessionId}:local:${execution.profileId}`, {
         profileId: execution.profileId,
-        ocSessionId: created.id,
+        provider: execution.client.provider,
+        agentSessionId: created.id,
       });
       this.options.store.sessions.update(execution.xSessionId, {
         agentSessionId: created.id,
         profileId: execution.profileId,
+        provider: execution.client.provider,
       });
       void execution.client.abort(oldSessionId).catch(() => undefined);
-      this.log.warn('opencode session recovered', {
+      this.log.warn('agent session recovered', {
         sessionId: execution.xSessionId,
         oldSessionId,
         newSessionId: created.id,
@@ -3456,17 +3470,17 @@ export class SessionManager {
         sessionId: execution.xSessionId,
         turnId: execution.turn?.turnId,
         at: Date.now(),
-        data: { status: 'running', stage: 'opencode-recovered' },
+        data: { status: 'running', stage: 'agent-recovered' },
       });
       this.finishExecution(execution, new Error('OPENCODE_SESSION_RECOVERED'), 'interrupted');
     } catch (error) {
-      this.log.error('opencode session recovery failed', {
+      this.log.error('agent session recovery failed', {
         ...errorFields(error),
         sessionId: execution.xSessionId,
         oldSessionId,
         profileId: execution.profileId,
       });
-      this.finishExecution(execution, new Error('opencode session is missing'));
+      this.finishExecution(execution, new Error('agent session is missing'));
     } finally {
       execution.recovering = false;
     }
@@ -3514,12 +3528,12 @@ export class SessionManager {
     const result = turn.result();
     this.rememberTerminal(execution, turn, result.text);
     execution.sink.done(result.text, turn);
-    this.executions.delete(execution.ocSessionId);
+    this.executions.delete(execution.agentSessionId);
     this.executionsByXSession.delete(execution.xSessionId);
     this.log.info('execution deleted', {
       sessionId: execution.xSessionId,
       turnId: turn.turnId,
-      ocSessionId: execution.ocSessionId,
+      agentSessionId: execution.agentSessionId,
       profileId: execution.profileId,
       reason: 'completed',
       terminalSource: source,
@@ -3528,7 +3542,7 @@ export class SessionManager {
   }
 
   private rememberTerminal(execution: Execution, turn: TurnRuntime, text: string): void {
-    this.recentTerminals.set(execution.ocSessionId, {
+    this.recentTerminals.set(execution.agentSessionId, {
       sessionId: execution.xSessionId,
       turnId: turn.turnId,
       client: execution.client,
@@ -3544,14 +3558,14 @@ export class SessionManager {
   }
 
   private async recoverLateTerminal(
-    ocSessionId: string,
+    agentSessionId: string,
     terminal: { sessionId: string; turnId: string; client: AgentClient; anchor: ReturnType<TurnRuntime['snapshotAnchor']>; text: string; recovered: boolean; recovering: boolean; at: number },
   ): Promise<void> {
-    if (terminal.recovered || terminal.recovering || !terminal.client.getSessionSnapshot) return;
+    if (terminal.recovered || terminal.recovering || !terminal.client.capabilities.snapshot || !terminal.client.getSessionSnapshot) return;
     terminal.recovering = true;
     try {
       const snapshot = await terminal.client.getSessionSnapshot(
-        ocSessionId,
+        agentSessionId,
         Date.now() - 10 * 60 * 1000,
         terminal.anchor,
       );
@@ -3628,12 +3642,12 @@ export class SessionManager {
     }
     this.failAssistantDraft(execution.xSessionId, turn?.turnId, outcome === 'cancelled' ? 'cancelled' : 'error');
     if (notify) execution.sink.error(error.message, outcome, turn);
-    this.executions.delete(execution.ocSessionId);
+    this.executions.delete(execution.agentSessionId);
     this.executionsByXSession.delete(execution.xSessionId);
     this.log.info('execution deleted', {
       sessionId: execution.xSessionId,
       turnId: turn?.turnId,
-      ocSessionId: execution.ocSessionId,
+      agentSessionId: execution.agentSessionId,
       profileId: execution.profileId,
       reason: error.message,
       outcome,
@@ -3707,6 +3721,10 @@ function lastAssistantText(messages: { role: string; content: string }[]): strin
   return '';
 }
 
+function isTerminalAgentEvent(event: AgentEvent): boolean {
+  return event.type === 'session.idle' || event.type === 'message.updated';
+}
+
 function extractSessionId(props: Record<string, unknown>): string | undefined {
   const direct = props.sessionID ?? props.sessionId;
   if (typeof direct === 'string') {
@@ -3725,8 +3743,6 @@ function extractSessionId(props: Record<string, unknown>): string | undefined {
 function extractMessageId(props: Record<string, unknown>): string | undefined {
   const direct = props.messageID ?? props.messageId;
   if (typeof direct === 'string') return direct;
-  const message = props.message as { id?: string } | undefined;
-  if (typeof message?.id === 'string') return message.id;
   const part = props.part as { messageID?: string; messageId?: string } | undefined;
   return typeof part?.messageID === 'string' ? part.messageID : typeof part?.messageId === 'string' ? part.messageId : undefined;
 }

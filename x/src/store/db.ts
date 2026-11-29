@@ -282,6 +282,7 @@ function ensureColumns(db: Database): void {
     ['channel', "TEXT NOT NULL DEFAULT 'web'"],
     ['external_ref', 'TEXT'],
     ['profile_id', 'TEXT'],
+    ['provider', 'TEXT'],
     ['agent_session_id', 'TEXT'],
     ['queue_state', "TEXT NOT NULL DEFAULT 'idle'"],
     ['turn_id', 'TEXT'],

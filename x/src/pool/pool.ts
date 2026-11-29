@@ -8,27 +8,35 @@ import {
 import { deriveProfiles } from '../config/config';
 import { createLogger, silentLogger, type Logger } from '../logger';
 import type { CapabilityEntry } from '../protocol/types';
+import type {
+  AgentCapabilities,
+  AgentCatalog,
+  AgentCreateSessionInput,
+  AgentEvent,
+  AgentPromptInput,
+  AgentSessionId,
+  AgentSnapshot,
+  AgentSnapshotAnchor,
+  PromptReceipt,
+} from '../agent/types';
+import { AgentBackendRegistry } from '../agent/registry';
 import { CircuitBreaker } from './circuitBreaker';
-import {
-  OpencodeClient,
-  type OpencodeEvent,
-  type OpencodeSessionSnapshot,
-  type OpencodeSnapshotAnchor,
-  type PromptReceipt,
-} from './opencodeClient';
 import { Semaphore } from './semaphore';
 
 export type { AgentProviderAdapter, ProviderSnapshotAnchor } from './providerAdapter';
 
 export interface AgentClient {
+  readonly provider: string;
+  readonly capabilities: AgentCapabilities;
   health(): Promise<boolean>;
-  createSession(input?: { title?: string; directory?: string; model?: string; agent?: string }): Promise<{ id: string }>;
-  prompt(sessionId: string, text: string, input?: { agent?: string; model?: string }): Promise<PromptReceipt>;
-  abort(sessionId: string): Promise<void>;
-  replyPermission(sessionId: string, permissionId: string, response: 'once' | 'always' | 'reject'): Promise<void>;
-  answerQuestion(sessionId: string, questionId: string, input: string | { text?: string; answers?: Record<string, unknown> }): Promise<void>;
-  getSessionSnapshot?(sessionId: string, startedAt?: number, anchor?: OpencodeSnapshotAnchor): Promise<OpencodeSessionSnapshot>;
-  onEvent(listener: (event: OpencodeEvent) => void): () => void;
+  createSession(input?: AgentCreateSessionInput): Promise<{ id: AgentSessionId }>;
+  prompt(sessionId: AgentSessionId, text: string, input?: AgentPromptInput): Promise<PromptReceipt>;
+  abort(sessionId: AgentSessionId): Promise<void>;
+  replyPermission(sessionId: AgentSessionId, permissionId: string, response: 'once' | 'always' | 'reject'): Promise<void>;
+  answerQuestion(sessionId: AgentSessionId, questionId: string, input: string | { text?: string; answers?: Record<string, unknown> }): Promise<void>;
+  getSessionSnapshot?(sessionId: AgentSessionId, startedAt?: number, anchor?: AgentSnapshotAnchor): Promise<AgentSnapshot>;
+  catalog?(): Promise<AgentCatalog>;
+  onEvent(listener: (event: AgentEvent) => void): () => void;
   startEvents(): void;
   stopEvents(): void;
 }
@@ -42,6 +50,8 @@ export class NoAgentAvailableError extends Error {
 
 interface InstanceRuntime {
   instanceId: string;
+  provider: string;
+  providerOptions: string;
   baseUrl: string;
   token?: string;
   password?: string;
@@ -122,6 +132,7 @@ export interface AgentPoolOptions {
   globalConcurrency?: number;
   logger?: Logger;
   clientFactory?: (profile: AgentProfileConfig, logger: Logger) => AgentClient;
+  backendRegistry?: AgentBackendRegistry;
   healthIntervalMs?: number;
   healthTimeoutMs?: number;
   acquireTimeoutMs?: number;
@@ -139,6 +150,7 @@ export class AgentPool {
   private readonly healthTimeoutMs: number;
   private readonly acquireTimeoutMs: number;
   private readonly maxQueueSize: number;
+  private readonly backendRegistry: AgentBackendRegistry;
   private readonly waiters: PoolWaiter[] = [];
   private readonly reconnectListeners = new Set<(profileId: string, client: AgentClient) => void>();
   private healthTimer?: NodeJS.Timeout;
@@ -151,6 +163,7 @@ export class AgentPool {
     this.healthTimeoutMs = options.healthTimeoutMs ?? 5000;
     this.acquireTimeoutMs = options.acquireTimeoutMs ?? 60000;
     this.maxQueueSize = options.maxQueueSize ?? 50;
+    this.backendRegistry = options.backendRegistry ?? new AgentBackendRegistry();
     const profiles = options.profiles ?? deriveProfiles(options.instances ?? []);
     for (const profile of profiles) {
       this.configs.set(profile.id, cloneProfile(profile));
@@ -165,14 +178,16 @@ export class AgentPool {
     let previousRuntime: InstanceRuntime | undefined;
     if (
       runtime &&
-      (runtime.baseUrl !== profile.baseUrl ||
+      (runtime.provider !== (profile.provider ?? 'opencode') ||
+        runtime.providerOptions !== stableJson(profile.providerOptions ?? {}) ||
+        runtime.baseUrl !== profile.baseUrl ||
         runtime.token !== profile.token ||
         runtime.password !== profile.password ||
         normalizeVersion(runtime.version) !== normalizeVersion(profile.version))
     ) {
       const siblings = [...this.profiles.values()].filter((entry) => entry.runtime === runtime);
       if (siblings.length > 0) {
-        throw new Error(`instance ${profile.instanceId} is already configured with different baseUrl/token/password/version`);
+        throw new Error(`instance ${profile.instanceId} is already configured with different provider/baseUrl/token/password/version`);
       }
       previousRuntime = runtime;
       runtime = undefined;
@@ -182,11 +197,7 @@ export class AgentPool {
       if (this.options.clientFactory) {
         client = this.options.clientFactory(profile, this.logger);
       } else {
-        client = new OpencodeClient({
-          baseUrl: profile.baseUrl,
-          token: profile.token,
-          password: profile.password,
-          version: profile.version,
+        client = this.backendRegistry.create(profile, {
           logger: this.logger,
           onStreamOpen: () => this.recordStreamOpen(profile.id),
           onStreamFailure: (error) => this.recordStreamFailure(profile.id, error),
@@ -195,6 +206,8 @@ export class AgentPool {
       }
       runtime = {
         instanceId: profile.instanceId,
+        provider: profile.provider ?? 'opencode',
+        providerOptions: stableJson(profile.providerOptions ?? {}),
         baseUrl: profile.baseUrl,
         token: profile.token,
         password: profile.password,
@@ -290,6 +303,8 @@ export class AgentPool {
       existing &&
       (existing.semaphore.activeCount > 0 || existing.semaphore.queuedCount > 0) &&
       (existing.config.instanceId !== next.instanceId ||
+        (existing.config.provider ?? 'opencode') !== (next.provider ?? 'opencode') ||
+        stableJson(existing.config.providerOptions ?? {}) !== stableJson(next.providerOptions ?? {}) ||
         existing.config.baseUrl !== next.baseUrl ||
         existing.config.token !== next.token ||
         existing.config.password !== next.password ||
@@ -301,6 +316,8 @@ export class AgentPool {
     const runtimeChanged =
       !existing ||
       existing.config.instanceId !== next.instanceId ||
+      (existing.config.provider ?? 'opencode') !== (next.provider ?? 'opencode') ||
+      stableJson(existing.config.providerOptions ?? {}) !== stableJson(next.providerOptions ?? {}) ||
       existing.config.baseUrl !== next.baseUrl ||
       existing.config.token !== next.token ||
       existing.config.password !== next.password ||
@@ -465,7 +482,7 @@ export class AgentPool {
     }
   }
 
-  onEvent(listener: (event: OpencodeEvent) => void): () => void {
+  onEvent(listener: (event: AgentEvent) => void): () => void {
     const seen = new Set<InstanceRuntime>();
     const disposers: (() => void)[] = [];
     for (const runtime of this.runtimes.values()) {
@@ -773,4 +790,12 @@ function cloneProfile(profile: AgentProfileConfig): AgentProfileConfig {
 
 function normalizeVersion(version: AgentProfileConfig['version']): AgentProfileConfig['version'] {
   return version ?? 'auto';
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value as Record<string, unknown>).sort().map((key) => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'undefined';
 }

@@ -6,6 +6,7 @@ export type OpencodeVersion = 'auto' | 'v1' | 'v2';
 
 export interface AgentInstanceConfig {
   id: string;
+  provider?: string;
   baseUrl: string;
   token?: string;
   password?: string;
@@ -21,6 +22,8 @@ export interface AgentProfileConfig {
   id: string;
   internal?: boolean;
   instanceId: string;
+  provider?: string;
+  providerOptions?: Record<string, unknown>;
   baseUrl: string;
   token?: string;
   password?: string;
@@ -198,6 +201,7 @@ const agentsFileSchema = z.object({
   instances: z.array(
     z.object({
       id: z.string().min(1),
+      provider: z.string().min(1).optional(),
       baseUrl: z.string().url(),
       token: z.string().optional(),
       password: z.string().optional(),
@@ -240,6 +244,8 @@ export const profilesFileSchema = z.object({
     z.object({
       id: z.string().min(1),
       instanceId: z.string().min(1).optional(),
+      provider: z.string().min(1).optional(),
+      providerOptions: z.record(z.unknown()).optional(),
       baseUrl: z.string().url(),
       token: z.string().optional(),
       password: z.string().optional(),
@@ -261,6 +267,7 @@ export function deriveProfiles(agents: AgentInstanceConfig[]): AgentProfileConfi
   return agents.map((agent) => ({
     id: agent.id,
     instanceId: agent.id,
+    provider: agent.provider,
     baseUrl: agent.baseUrl,
     token: agent.token,
     password: agent.password,

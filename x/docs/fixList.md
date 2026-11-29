@@ -305,3 +305,44 @@
 - [x] FIX-029 append 终态/无 turn 处理
 - [x] FIX-030 启动清理 streaming 消息
 - [x] FIX-031 late recovery 并发与过早标记
+
+## Round 5（多 Agent 会话状态与 target 切换复查）
+
+### FIX-032: 跨 Provider 复用旧 agentSessionId
+
+**File**: `src/store/dao.ts`, `src/store/db.ts`, `src/session/sessionManager.ts` `runLocal`
+
+**Problem**: session 只持久化 `profileId/agentSessionId`，没有 provider。同一 profileId 切换到不同 Agent Backend 后，旧 agentSessionId 可能被新 Backend 复用；无 snapshot 能力的 Backend 尤其容易把无效 session 带入下一轮。
+
+**Fix**: sessions 表新增 `provider`；`agentSessions` 缓存同时保存 provider；仅当 profileId 和 provider 都匹配时才复用 agentSessionId。已修复。
+
+### FIX-033: providerOptions 变化不重建 AgentClient
+
+**File**: `src/pool/pool.ts` `ensureEntry`
+
+**Problem**: InstanceRuntime 只比较 provider/baseUrl/token/password/version，修改 providerOptions 不会重建 Backend client，配置热更新后仍使用旧连接参数。
+
+**Fix**: 增加稳定 JSON 指纹比较 providerOptions，变化时重建 runtime。已修复。
+
+### FIX-034: v1 idle 无最终消息时 target 延迟解锁
+
+**File**: `src/session/sessionManager.ts` `handleIdleEvent/reconcileExecution`
+
+**Problem**: v1 `session.status.idle` 到达但未收到 message.updated 时，idle 触发 reconcile；reconcile 因 3 秒 SSE 防抖直接返回，target 最坏要等 15 秒周期巡检才释放。
+
+**Fix**: idle 终态信号触发强制 reconcile，绕过 3 秒防抖。已修复。
+
+### FIX-035: opencode 自动探测仍固定使用 v2 认证
+
+**File**: `src/providers/opencode/registry.ts`
+
+**Problem**: auto 探测 `/api/info` 固定使用 v2 Basic 认证；未来 v3 若认证方式变化，需要改 registry 共享逻辑。
+
+**Fix**: 后续将探测认证下沉到 ProtocolDescriptor.probe；当前 v1/v2 行为不受影响，保留为已知扩展项。
+
+### Round 5 清单
+
+- [x] FIX-032 跨 Provider 不复用旧 agentSessionId
+- [x] FIX-033 providerOptions 变化重建 client
+- [x] FIX-034 idle 强制 reconcile 释放 target
+- [ ] FIX-035 v3 探测认证下沉（后续）

@@ -9,6 +9,8 @@ export interface FakeOpencodeOptions {
   questionFields?: Record<string, unknown>[];
   delayMs?: number;
   autoIdle?: boolean;
+  idleEvent?: 'idle' | 'status' | 'none';
+  emitMessageUpdated?: boolean;
   echo?: boolean;
 }
 
@@ -120,13 +122,14 @@ export async function startFakeOpencode(options: FakeOpencodeOptions = {}): Prom
 
   async function emitSequence(sessionId: string, overrideChunks?: string[]): Promise<void> {
     const output = overrideChunks ?? chunks;
+    const messageID = `msg-${randomUUID()}`;
     let text = '';
     let reasoningText = '';
     for (const delta of reasoning) {
       reasoningText += delta;
       send({
         type: 'message.part.updated',
-        properties: { part: { id: 'r1', sessionID: sessionId, type: 'reasoning', text: reasoningText } },
+        properties: { part: { id: 'r1', sessionID: sessionId, messageID, type: 'reasoning', text: reasoningText } },
       });
       await sleep(delay);
     }
@@ -134,9 +137,23 @@ export async function startFakeOpencode(options: FakeOpencodeOptions = {}): Prom
       text += delta;
       send({
         type: 'message.part.updated',
-        properties: { part: { id: 'p1', sessionID: sessionId, type: 'text', text } },
+        properties: { part: { id: 'p1', sessionID: sessionId, messageID, type: 'text', text } },
       });
       await sleep(delay);
+    }
+    if (options.emitMessageUpdated) {
+      send({
+        type: 'message.updated',
+        properties: {
+          info: {
+            id: messageID,
+            sessionID: sessionId,
+            role: 'assistant',
+            finish: 'stop',
+            time: { created: Date.now(), completed: Date.now() },
+          },
+        },
+      });
     }
     if (options.emitPermission) {
       send({ type: 'permission.asked', properties: { id: 'perm-1', sessionID: sessionId, title: 'run tests' } });
@@ -147,8 +164,13 @@ export async function startFakeOpencode(options: FakeOpencodeOptions = {}): Prom
         properties: { id: 'q-1', sessionID: sessionId, text: 'which env?', fields: options.questionFields },
       });
     }
-    if (options.autoIdle !== false) {
+    const idleEvent = options.idleEvent ?? (options.autoIdle === false ? 'none' : 'idle');
+    if (idleEvent === 'idle') {
       send({ type: 'session.idle', properties: { sessionID: sessionId } });
+    } else if (idleEvent === 'status') {
+      send({ type: 'session.status', properties: { sessionID: sessionId, status: { type: 'idle' } } });
+    }
+    if (idleEvent !== 'none') {
       activePrompts = Math.max(0, activePrompts - 1);
     }
   }

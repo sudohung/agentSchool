@@ -56,10 +56,11 @@ describe('store', () => {
       depth: 1,
     });
     expect(store.sessions.findByExternalRef('feishu', 'bot:chat')?.id).toBe(session.id);
-    store.sessions.update(session.id, { agentSessionId: 'oc-s', queueState: 'running' });
+    store.sessions.update(session.id, { agentSessionId: 'oc-s', provider: 'custom', queueState: 'running' });
     const updated = store.sessions.get(session.id)!;
     expect(updated.channel).toBe('feishu');
     expect(updated.agentSessionId).toBe('oc-s');
+    expect(updated.provider).toBe('custom');
     expect(updated.queueState).toBe('running');
   });
 

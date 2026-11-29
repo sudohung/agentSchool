@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { loadConfig, BUILTIN_DECISION_INSTANCE_ID, BUILTIN_DECISION_TAGS } from '../src/config/config';
 import { AgentPool } from '../src/pool/pool';
 import { silentLogger } from '../src/logger';
+import { TEST_AGENT_CAPABILITIES } from './helpers/agentCapabilities';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -109,6 +110,8 @@ describe('built-in decision profile', () => {
       }],
       logger: silentLogger,
       clientFactory: () => new (class {
+        readonly provider = 'fake';
+        readonly capabilities = TEST_AGENT_CAPABILITIES;
         async health() { return true; }
         async createSession() { return { id: 's' }; }
         async prompt() { return {}; }

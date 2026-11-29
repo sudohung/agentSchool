@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { AgentPool, type AgentClient } from '../src/pool/pool';
 import { AgentPoolDecisionModule, buildPrompt, parseDecision } from '../src/decision/agentPoolDecision';
 import { silentLogger } from '../src/logger';
-import type { OpencodeEvent } from '../src/pool/opencodeClient';
+import type { AgentEvent } from '../src/agent/types';
+import { TEST_AGENT_CAPABILITIES } from './helpers/agentCapabilities';
 import type { PeerCandidate } from '../src/decision/peerDecision';
 
 class DecisionClient implements AgentClient {
-  listeners = new Set<(event: OpencodeEvent) => void>();
+  readonly provider = 'fake';
+  readonly capabilities = TEST_AGENT_CAPABILITIES;
+  listeners = new Set<(event: AgentEvent) => void>();
   response: string;
   created?: { title?: string; model?: string; agent?: string };
   constructor(response: string) {
@@ -27,13 +30,13 @@ class DecisionClient implements AgentClient {
   async abort() {}
   async replyPermission() {}
   async answerQuestion() {}
-  onEvent(listener: (event: OpencodeEvent) => void) {
+  onEvent(listener: (event: AgentEvent) => void) {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
   startEvents() {}
   stopEvents() {}
-  private emit(event: OpencodeEvent) {
+  private emit(event: AgentEvent) {
     for (const listener of this.listeners) listener(event);
   }
 }

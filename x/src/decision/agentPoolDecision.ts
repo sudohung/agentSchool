@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { silentLogger, type Logger } from '../logger';
 import type { AgentPool } from '../pool/pool';
-import type { OpencodeEvent } from '../pool/opencodeClient';
+import type { AgentEvent } from '../agent/types';
 import type { PeerCandidate, PeerDecision, PeerDecisionInput, PeerDecisionModule } from './peerDecision';
 
 export interface AgentPoolDecisionOptions {
@@ -187,7 +187,7 @@ export function parseDecision(text: string, candidates: PeerCandidate[]): PeerDe
   }
 }
 
-function eventSessionId(event: OpencodeEvent): string | undefined {
+function eventSessionId(event: AgentEvent): string | undefined {
   const properties = event.properties ?? {};
   const direct = properties.sessionID ?? properties.sessionId;
   if (typeof direct === 'string') return direct;
