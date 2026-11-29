@@ -218,6 +218,37 @@ describe('admin topology API', () => {
 });
 
 
+describe('admin agent color palette', () => {
+  it('persists the default agent response palette', async () => {
+    const fake = await startFakeOpencode({ chunks: ['x'] });
+    cleanups.push(() => fake.close());
+    const node = await createTestNode({
+      nodeId: 'x-agent-colors',
+      authToken: 'admin-token',
+      agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local'], maxConcurrency: 1 }],
+    });
+    cleanups.push(() => node.close());
+    writeFileSync(join(node.config.configDir, 'x.json'), JSON.stringify({ nodeId: node.nodeId, authToken: 'admin-token' }));
+    const base = apiBase(node);
+    const current = await fetch(`${base}/api/admin/ui/agent-colors`, { headers: authHeaders() });
+    expect(current.status).toBe(200);
+    const currentBody = (await current.json()) as { palette: string[] };
+    expect(currentBody.palette.length).toBeGreaterThan(0);
+
+    const palette = ['#112233', '#abcdef'];
+    const save = await fetch(`${base}/api/admin/ui/agent-colors`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ palette }),
+    });
+    expect(save.status).toBe(200);
+    const loaded = await fetch(`${base}/api/admin/ui/agent-colors`, { headers: authHeaders() });
+    expect((await loaded.json()) as { palette: string[] }).toEqual({ palette });
+    const saved = JSON.parse(readFileSync(join(node.config.configDir, 'x.json'), 'utf8')) as { agentColorPalette?: string[] };
+    expect(saved.agentColorPalette).toEqual(palette);
+  });
+});
+
 describe('admin login without TOTP', () => {
   it('accepts the login-issued admin token and keeps authToken compatibility', async () => {
     const fake = await startFakeOpencode({ chunks: ['x'] });

@@ -451,3 +451,31 @@
 ### Round 9 清单
 
 - [x] FIX-044 turn 内按 last updated time 展示
+
+## Round 10（Agent 消息染色）
+
+### FIX-045: assistant 消息缺少 agent 视觉区分
+
+**File**: `web/app.js`, `web/styles.css`, `src/access/server.ts`, `src/config/config.ts`
+
+**Problem**: 多 agent 响应在同一会话中无法直观区分，也没有默认配色配置入口。
+
+**Fix**: assistant 消息按 agentId 稳定映射到配色；Admin 新增外观设置，可配置 1-24 个默认颜色并持久化到 x.json；Web 通过 hello/agent.colors 实时应用。已修复。
+
+### Round 10 清单
+
+- [x] FIX-045 assistant 消息按 agent 染色
+- [x] FIX-045 Admin 可配置默认配色
+
+## Round 10（Agent 消息染色）
+
+### FIX-045: assistant 消息缺少 agent 视觉区分
+
+**File**: `web/app.js`, `web/styles.css`, `src/access/server.ts`, `src/config/config.ts`
+
+**Fix**: assistant 消息按 agentId 稳定映射到配色；admin 可配置默认 palette 并持久化到 x.json；Web 通过 hello/agent.colors 实时应用。已修复。
+
+### Round 10 清单
+
+- [x] FIX-045 assistant 消息按 agent 染色
+- [x] FIX-045 admin 可配置默认配色

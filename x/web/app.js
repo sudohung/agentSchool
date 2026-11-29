@@ -15,6 +15,8 @@ function persistTargets() {
   }
 }
 
+const DEFAULT_AGENT_PALETTE = ['#6b7cff', '#22c3a6', '#f59e0b', '#ec4899', '#06b6d4', '#a78bfa', '#84cc16'];
+
 const state = {
   token: localStorage.getItem('x-token') || '',
   interactions: new Map(),
@@ -25,6 +27,12 @@ const state = {
   sessionScope: 'local',
   sessions: [],
   capabilities: [],
+  agentPalette: [...DEFAULT_AGENT_PALETTE],
+  routeByTurn: new Map(),
+  sessionMessages: [],
+  sessionAgentIds: new Set(),
+  mention: null,
+  assistantTurnId: null,
   assistantEl: null,
   assistantText: '',
   userMessageEls: new Map(),
@@ -428,6 +436,8 @@ async function selectSession(sessionId) {
   cancelAssistantRender();
   state.assistantEl = null;
   state.assistantText = '';
+  state.assistantTurnId = null;
+  state.routeByTurn.clear();
   $('routeCard').classList.add('hidden');
   clearQuote();
   renderSessions();
@@ -442,9 +452,18 @@ async function selectSession(sessionId) {
     $('chatSessionId').title = data.session.id || sessionId;
     const remote = data.session.channel === 'peer';
     setChatSub(`${data.session.status}${data.session.status === 'frozen' ? ' · 远端已删除，仅可删除本地副本' : ''}${remote ? ' · 远端接入 peer:' + (data.session.peerId || '') : data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
+    state.sessionMessages = data.messages || [];
+    state.sessionAgentIds = new Set(
+      state.sessionMessages
+        .filter((message) => message.role === 'assistant' && message.agentId)
+        .map((message) => message.agentId),
+    );
     messagesEl.innerHTML = '';
     for (const message of data.messages || []) {
-      appendMessage(message.role || 'user', message.content);
+      appendMessage(message.role || 'user', message.content, {
+        agentId: message.agentId || (message.role === 'assistant' ? (data.session.remoteAgentId || data.session.profileId) : undefined),
+        createdAt: message.createdAt,
+      });
     }
     if (!data.messages || data.messages.length === 0) {
       messagesEl.innerHTML = '<div class="empty">发第一条消息开始</div>';
@@ -463,6 +482,11 @@ function clearChat() {
   cancelAssistantRender();
   state.assistantEl = null;
   state.assistantText = '';
+  state.assistantTurnId = null;
+  state.routeByTurn.clear();
+  state.sessionMessages = [];
+  state.sessionAgentIds = new Set();
+  closeMentionPanel();
   $('chatTitle').textContent = '未选择会话';
   clearQuote();
   resetSessionTitleEditor();
@@ -520,12 +544,14 @@ function clearQuote() {
   state.quote = null;
   $('quoteBar').classList.add('hidden');
   $('quotePreview').textContent = '';
+  $('quoteLabel').textContent = '引用';
 }
 
-function setQuote(text) {
+function setQuote(text, label = '引用') {
   const value = String(text ?? '').trim().slice(0, 8000);
   if (!value) return;
   state.quote = value;
+  $('quoteLabel').textContent = label;
   $('quotePreview').textContent = value.length > 260 ? `${value.slice(0, 260)}…` : value;
   $('quotePreview').title = value;
   $('quoteBar').classList.remove('hidden');
@@ -575,6 +601,41 @@ messagesEl.addEventListener('contextmenu', (event) => {
   openQuoteMenu(event.clientX, event.clientY, message);
 });
 
+function agentColor(agentId) {
+  const palette = state.agentPalette.length > 0 ? state.agentPalette : DEFAULT_AGENT_PALETTE;
+  if (!agentId) return palette[0];
+  let hash = 0;
+  for (let i = 0; i < agentId.length; i += 1) hash = (hash * 31 + agentId.charCodeAt(i)) >>> 0;
+  return palette[hash % palette.length];
+}
+
+function agentForTurn(turnId) {
+  if (turnId) {
+    const route = state.routeByTurn.get(turnId);
+    if (route?.agentId) return route.agentId;
+  }
+  return state.currentSession?.remoteAgentId || state.currentSession?.profileId || '';
+}
+
+function applyAgentColor(el, agentId) {
+  if (!el || !el.classList.contains('assistant')) return;
+  const color = agentColor(agentId);
+  el.dataset.agentId = agentId || '';
+  el.style.setProperty('--agent-color', color);
+  el.classList.add('agent-colored');
+  const meta = el.querySelector('.msg-meta');
+  if (meta) {
+    meta.textContent = agentId ? `assistant · ${agentId}` : 'assistant';
+    meta.style.color = color;
+  }
+}
+
+function recolorAgentMessages() {
+  for (const el of messagesEl.querySelectorAll('.msg.assistant')) {
+    applyAgentColor(el, el.dataset.agentId || '');
+  }
+}
+
 function appendMessage(role, text, options = {}) {
   clearEmpty();
   const el = document.createElement('div');
@@ -619,6 +680,7 @@ function appendMessage(role, text, options = {}) {
     };
     el.appendChild(quote);
   }
+  if (role === 'assistant') applyAgentColor(el, options.agentId);
   messagesEl.appendChild(el);
   messagesEl.scrollTop = messagesEl.scrollHeight;
   return el;
@@ -649,6 +711,7 @@ function ensureAssistant() {
   el.querySelector('details')?.addEventListener('toggle', (event) => {
     if (event.target.open) scrollProcessToBottom(el);
   });
+  applyAgentColor(el, agentForTurn(state.assistantTurnId));
   messagesEl.appendChild(el);
   state.assistantEl = el;
   state.assistantText = '';
@@ -1057,7 +1120,14 @@ function handleMessage(message) {
   }
   if (message.type === 'hello') {
     $('nodeInfo').textContent = `${message.nodeId} · ${(message.capabilities || []).filter((c) => c.source === 'local').length} agents · ${(message.peers || []).length} peers`;
+    if (Array.isArray(message.agentColorPalette)) state.agentPalette = message.agentColorPalette;
     renderCapabilities(message.capabilities || []);
+    recolorAgentMessages();
+    return;
+  }
+  if (message.type === 'agent.colors') {
+    if (Array.isArray(message.palette)) state.agentPalette = message.palette;
+    recolorAgentMessages();
     return;
   }
   if (message.type === 'session_created') {
@@ -1118,6 +1188,7 @@ function handleMessage(message) {
       }
       break;
     case 'route': {
+      if (message.turnId) state.routeByTurn.set(message.turnId, message.data);
       showRoute(message.data);
       const kind = message.data?.kind;
       setUserMessageStatus(
@@ -1133,12 +1204,20 @@ function handleMessage(message) {
       }
       refreshSessions();
       break;
-    case 'chunk':
+    case 'chunk': {
+      if (message.turnId) state.assistantTurnId = message.turnId;
+      const assistant = ensureAssistant();
+      applyAgentColor(assistant, agentForTurn(state.assistantTurnId));
       appendChunk(message.data.kind, message.data.text);
       break;
-    case 'tool':
+    }
+    case 'tool': {
+      if (message.turnId) state.assistantTurnId = message.turnId;
+      const assistant = ensureAssistant();
+      applyAgentColor(assistant, agentForTurn(state.assistantTurnId));
       appendTool(message.data);
       break;
+    }
     case 'question':
       if (message.data?.questionId === 'route') {
         appendMessage('system', `需要指定执行者：${message.data.text || ''}`);
@@ -1151,17 +1230,32 @@ function handleMessage(message) {
       break;
     case 'done': {
       setUserMessageStatus(message.turnId, '已完成', 'ok');
+      if (message.turnId) state.assistantTurnId = message.turnId;
       const el = ensureAssistant();
+      applyAgentColor(el, agentForTurn(state.assistantTurnId));
       if (!state.assistantText && message.data && message.data.text) {
         state.assistantText = message.data.text;
       }
       flushAssistantRender(el);
       updateProcessSummary(el, true);
+      const doneAgent = agentForTurn(message.turnId) || message.data?.agentId || '';
+      const doneText = message.data?.text || state.assistantText;
+      if (message.turnId && doneText && !state.sessionMessages.some((item) => item.role === 'assistant' && item.turnId === message.turnId)) {
+        state.sessionMessages.push({
+          role: 'assistant',
+          content: doneText,
+          agentId: doneAgent,
+          turnId: message.turnId,
+          createdAt: Date.now(),
+        });
+      }
+      if (doneAgent) state.sessionAgentIds.add(doneAgent);
       // Keep the final assistant bubble at the bottom to match updated_at order.
       messagesEl.appendChild(el);
       messagesEl.scrollTop = messagesEl.scrollHeight;
       state.assistantEl = null;
       state.assistantText = '';
+      state.assistantTurnId = null;
       refreshSessions();
       break;
     }
@@ -1449,7 +1543,155 @@ $('appendBtn').onclick = () => {
   void submitMessage('append');
 };
 
+function currentTargetAgentId() {
+  const raw = $('target').value.trim();
+  if (!raw) return '';
+  const colon = raw.indexOf(':');
+  if (colon < 0) return '';
+  const scope = raw.slice(0, colon);
+  const rest = raw.slice(colon + 1);
+  try {
+    if (scope === 'local') return decodeURIComponent(rest);
+    if (scope === 'peer') {
+      const slash = rest.indexOf('/');
+      return slash >= 0 ? decodeURIComponent(rest.slice(slash + 1)) : '';
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function mentionCandidates(query) {
+  const targetAgent = currentTargetAgentId();
+  const counts = new Map();
+  for (const message of state.sessionMessages) {
+    if (message.role !== 'assistant' || !message.agentId) continue;
+    counts.set(message.agentId, (counts.get(message.agentId) || 0) + 1);
+  }
+  for (const agentId of state.sessionAgentIds) {
+    if (!counts.has(agentId)) counts.set(agentId, 0);
+  }
+  const needle = query.toLowerCase();
+  return [...counts.entries()]
+    .filter(([agentId]) => agentId !== targetAgent && agentId.toLowerCase().includes(needle))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([agentId, count]) => ({ agentId, count }));
+}
+
+function parseMentionInput() {
+  const input = $('input');
+  const caret = input.selectionStart ?? input.value.length;
+  const before = input.value.slice(0, caret);
+  const match = before.match(/(^|\s)@([^\s@]*)$/);
+  if (!match) return null;
+  const query = match[2];
+  return {
+    query,
+    start: caret - query.length - 1,
+    end: caret,
+  };
+}
+
+function closeMentionPanel() {
+  state.mention = null;
+  $('mentionPanel').classList.add('hidden');
+  $('mentionPanel').innerHTML = '';
+}
+
+function renderMentionPanel() {
+  const panel = $('mentionPanel');
+  const mention = state.mention;
+  if (!mention || mention.candidates.length === 0) {
+    closeMentionPanel();
+    return;
+  }
+  panel.innerHTML = '';
+  mention.candidates.forEach((candidate, index) => {
+    const item = document.createElement('div');
+    item.className = `mention-item${index === mention.index ? ' active' : ''}`;
+    const name = document.createElement('span');
+    name.textContent = `@${candidate.agentId}`;
+    const count = document.createElement('span');
+    count.className = 'mention-count';
+    count.textContent = `${candidate.count} 条回复`;
+    item.append(name, count);
+    item.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      selectMention(candidate.agentId);
+    });
+    panel.appendChild(item);
+  });
+  panel.classList.remove('hidden');
+}
+
+function updateMentionPanel() {
+  const parsed = parseMentionInput();
+  if (!parsed) {
+    closeMentionPanel();
+    return;
+  }
+  const candidates = mentionCandidates(parsed.query);
+  if (candidates.length === 0) {
+    closeMentionPanel();
+    return;
+  }
+  const previous = state.mention;
+  const index = previous
+    ? Math.min(previous.index, candidates.length - 1)
+    : 0;
+  state.mention = { ...parsed, candidates, index };
+  renderMentionPanel();
+}
+
+function selectMention(agentId) {
+  const mention = state.mention;
+  const input = $('input');
+  if (!mention) return;
+  const value = input.value;
+  input.value = value.slice(0, mention.start) + value.slice(mention.end);
+  input.setSelectionRange(mention.start, mention.start);
+  closeMentionPanel();
+  const history = state.sessionMessages
+    .filter((message) => message.role === 'assistant' && message.agentId === agentId)
+    .map((message, index) => `#${index + 1}\n${message.content}`)
+    .join('\n\n');
+  if (!history) {
+    toast(`Agent ${agentId} 暂无历史回复`);
+    input.focus();
+    return;
+  }
+  setQuote(`【Agent ${agentId} 在本会话的历史回复】\n\n${history}`, `引用 ${agentId}`);
+  input.focus();
+}
+
+function mentionKeydown(event) {
+  if (!state.mention) return false;
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    const count = state.mention.candidates.length;
+    state.mention.index = (state.mention.index + delta + count) % count;
+    renderMentionPanel();
+    return true;
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    selectMention(state.mention.candidates[state.mention.index].agentId);
+    return true;
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeMentionPanel();
+    return true;
+  }
+  return false;
+}
+
+$('input').addEventListener('input', updateMentionPanel);
+
 $('input').addEventListener('keydown', (event) => {
+  if (mentionKeydown(event)) return;
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
     if (!$('appendBtn').disabled) void submitMessage('append');

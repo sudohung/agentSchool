@@ -4,6 +4,16 @@ import { z } from 'zod';
 
 export type OpencodeVersion = 'auto' | 'v1' | 'v2';
 
+export const DEFAULT_AGENT_COLOR_PALETTE = [
+  '#6b7cff',
+  '#22c3a6',
+  '#f59e0b',
+  '#ec4899',
+  '#06b6d4',
+  '#a78bfa',
+  '#84cc16',
+];
+
 export interface AgentInstanceConfig {
   id: string;
   provider?: string;
@@ -192,6 +202,7 @@ export interface XConfig {
   authToken?: string;
   adminTotpSecret?: string;
   adminTotpEnabled?: boolean;
+  agentColorPalette?: string[];
   peerPsk?: string;
   peerPskId?: string;
   peerFrameEncryption?: 'off' | 'preferred' | 'required';
@@ -350,6 +361,7 @@ const mainFileSchema = z.object({
   authToken: z.string().optional(),
   adminTotpSecret: z.string().min(1).optional(),
   adminTotpEnabled: z.boolean().optional(),
+  agentColorPalette: z.array(z.string().regex(/^#[0-9a-f]{6}$/i)).min(1).max(24).optional(),
   peerPsk: z.string().min(1).optional(),
   peerPskId: z.string().min(1).optional(),
   peerFrameEncryption: z.enum(['off', 'preferred', 'required']).default('preferred'),
@@ -430,6 +442,10 @@ function buildBuiltinDecisionProfile(
 export interface LoadConfigOptions {
   configDir?: string;
   requireIdentity?: boolean;
+}
+
+export function saveAgentColorPalette(configDir: string, palette: string[]): void {
+  saveAdminTotpConfig(configDir, { agentColorPalette: [...palette] });
 }
 
 export function saveAdminTotpSecret(configDir: string, secret: string): void {
@@ -527,6 +543,7 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
     authToken: envToken ?? main.authToken,
     adminTotpSecret: envAdminTotpSecret ?? main.adminTotpSecret,
     adminTotpEnabled: envAdminTotpSecret ? true : main.adminTotpEnabled,
+    agentColorPalette: main.agentColorPalette ?? [...DEFAULT_AGENT_COLOR_PALETTE],
     peerPsk: envPeerPsk ?? main.peerPsk,
     peerPskId: envPeerPskId ?? main.peerPskId,
     peerFrameEncryption: envPeerFrameEncryption ?? main.peerFrameEncryption,
