@@ -428,6 +428,16 @@ export class AccessServer {
         }
         return this.json(res, 200, { sessions: this.options.sessions.listSessions() });
       }
+      if (method === 'PATCH' && parts.length === 3 && parts[1] === 'sessions') {
+        const sessionId = decodeURIComponent(parts[2]);
+        const body = await this.readJson(req);
+        try {
+          const session = this.options.sessions.renameSession(sessionId, String(body.title ?? ''));
+          return this.json(res, 200, { session });
+        } catch (error) {
+          return this.json(res, 400, { error: (error as Error).message });
+        }
+      }
       if (method === 'POST' && url.pathname === '/api/sessions') {
         const body = await this.readJson(req);
         const result = await this.webSessionAdapter.execute({
@@ -918,6 +928,7 @@ export class AccessServer {
         version,
         model: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined,
         agent: typeof body.agent === 'string' && body.agent.trim() ? body.agent.trim() : undefined,
+        workdir: typeof body.workdir === 'string' && body.workdir.trim() ? body.workdir.trim() : undefined,
         tags,
         maxConcurrency: Math.floor(maxConcurrency),
         readOnly: body.readOnly === true,

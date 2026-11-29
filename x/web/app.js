@@ -49,6 +49,7 @@ function escapeHtml(value) {
 
 function inlineMarkdown(raw) {
   const code = [];
+  const links = [];
   let text = escapeHtml(raw);
   text = text.replace(/`([^`\n]+)`/g, (_, value) => {
     const token = `\u0000${code.length}\u0000`;
@@ -58,12 +59,26 @@ function inlineMarkdown(raw) {
   text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, label, url) => {
     const normalized = url.replace(/&amp;/g, '&');
     if (!/^(https?:\/\/|mailto:|\/|#)/i.test(normalized)) return match;
-    return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    const token = `\u0001${links.length}\u0001`;
+    links.push(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    return token;
+  });
+  text = text.replace(/(^|[\s(（])((?:https?:\/\/|www\.)[^\s<（()）]+)/gi, (_, prefix, rawUrl) => {
+    let url = rawUrl;
+    let trailing = '';
+    while (/[.,;:!?，。；：！？）)]$/.test(url)) {
+      trailing = url.slice(-1) + trailing;
+      url = url.slice(0, -1);
+    }
+    if (!url) return _;
+    const href = /^www\./i.test(url) ? `http://${url}` : url;
+    return `${prefix}<a href="${href}" target="_blank" rel="noopener noreferrer">${url}</a>${trailing}`;
   });
   text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   text = text.replace(/__([^_]+)__/g, '<strong>$1</strong>');
   text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
   text = text.replace(/\u0000(\d+)\u0000/g, (_, index) => code[Number(index)]);
+  text = text.replace(/\u0001(\d+)\u0001/g, (_, index) => links[Number(index)] || '');
   return text;
 }
 
@@ -419,6 +434,9 @@ async function selectSession(sessionId) {
     applySessionMode();
     $('target').value = state.targetBySession.get(sessionId) || '';
     $('chatTitle').textContent = data.session.title || sessionId;
+    resetSessionTitleEditor();
+    $('chatSessionId').textContent = data.session.id || sessionId;
+    $('chatSessionId').title = data.session.id || sessionId;
     const remote = data.session.channel === 'peer';
     setChatSub(`${data.session.status}${data.session.status === 'frozen' ? ' · 远端已删除，仅可删除本地副本' : ''}${remote ? ' · 远端接入 peer:' + (data.session.peerId || '') : data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
     messagesEl.innerHTML = '';
@@ -443,6 +461,9 @@ function clearChat() {
   state.assistantEl = null;
   state.assistantText = '';
   $('chatTitle').textContent = '未选择会话';
+  resetSessionTitleEditor();
+  $('chatSessionId').textContent = '-';
+  $('chatSessionId').title = '';
   setChatSub('');
   messagesEl.innerHTML = '<div class="empty">连接后新建会话开始</div>';
   $('interactionPanel').classList.add('hidden');
@@ -675,11 +696,23 @@ function renderInteractions() {
 
 function fieldValues(payload) {
   const fields = Array.isArray(payload.fields) ? payload.fields : [];
-  if (fields.length) return fields;
+  if (fields.length) {
+    const suggestions = Array.isArray(payload.suggestions) ? payload.suggestions : undefined;
+    return fields.map((field) =>
+      suggestions && !field.suggestions && (field.type === 'text' || field.type === 'textarea' || !field.type)
+        ? { ...field, suggestions }
+        : field,
+    );
+  }
   if (Array.isArray(payload.options) && payload.options.length) {
     return [{ key: 'answer', type: 'select', title: payload.text || '请选择', options: payload.options }];
   }
-  return [{ key: 'answer', type: 'text', title: payload.text || '请输入回答' }];
+  return [{
+    key: 'answer',
+    type: 'text',
+    title: payload.text || '请输入回答',
+    suggestions: Array.isArray(payload.suggestions) ? payload.suggestions : undefined,
+  }];
 }
 
 function optionValue(option) {
@@ -721,77 +754,128 @@ function buildInteractionCard(item) {
     const progress = document.createElement('div');
     progress.className = 'i-progress';
     const updateProgress = () => {
-      const filled = controls.filter(({ control }) => {
-        if (control.type === 'checkbox') return true;
-        if (control.multiple) return control.selectedOptions.length > 0;
-        return String(control.value || '').trim() !== '';
-      }).length;
+      const filled = controls.filter(({ isEmpty }) => !isEmpty()).length;
       progress.textContent = `已填写 ${filled}/${controls.length}`;
     };
     for (const field of fields) {
       const label = document.createElement('label');
+      label.className = 'i-field';
       label.textContent = `${field.title || field.label || field.key || '回答'}${field.required ? ' *' : ''}`;
-      let control;
-      if (field.type === 'select' || field.type === 'multiselect') {
-        control = document.createElement('select');
-        if (field.type === 'multiselect') control.multiple = true;
-        for (const option of field.options || []) {
-          const opt = optionValue(option);
-          const el = document.createElement('option');
-          el.value = opt.value;
-          el.textContent = opt.label;
-          control.appendChild(el);
+      const key = field.key || 'answer';
+      const type = field.type || 'text';
+      let getValue;
+      let isEmpty;
+      if ((type === 'select' || type === 'multiselect') && Array.isArray(field.options) && field.options.length) {
+        const group = document.createElement('div');
+        group.className = 'i-choice-group';
+        const selected = new Set();
+        const choices = (field.options || []).map(optionValue);
+        const sync = () => {
+          for (const button of group.querySelectorAll('.i-choice')) {
+            const active = selected.has(button.dataset.value);
+            button.classList.toggle('selected', active);
+            button.setAttribute('aria-pressed', active ? 'true' : 'false');
+          }
+          updateProgress();
+        };
+        for (const option of choices) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'i-choice';
+          button.dataset.value = option.value;
+          button.textContent = option.label;
+          button.onclick = () => {
+            if (type === 'multiselect') {
+              if (selected.has(option.value)) selected.delete(option.value);
+              else selected.add(option.value);
+            } else {
+              selected.clear();
+              selected.add(option.value);
+            }
+            sync();
+          };
+          group.appendChild(button);
         }
-      } else if (field.type === 'boolean') {
-        control = document.createElement('input');
-        control.type = 'checkbox';
-      } else if (field.type === 'number') {
-        control = document.createElement('input');
-        control.type = 'number';
-      } else if (field.type === 'textarea') {
-        control = document.createElement('textarea');
-        control.rows = 2;
+        label.appendChild(group);
+        getValue = () => type === 'multiselect' ? [...selected] : [...selected][0] || '';
+        isEmpty = () => selected.size === 0;
       } else {
-        control = document.createElement('input');
-        control.type = 'text';
+        let control;
+        if (type === 'boolean') {
+          control = document.createElement('input');
+          control.type = 'checkbox';
+        } else if (type === 'number') {
+          control = document.createElement('input');
+          control.type = 'number';
+        } else if (type === 'textarea') {
+          control = document.createElement('textarea');
+          control.rows = 3;
+        } else {
+          control = document.createElement('input');
+          control.type = 'text';
+        }
+        control.dataset.key = key;
+        control.dataset.type = type;
+        control.dataset.required = field.required ? '1' : '0';
+        control.addEventListener('input', updateProgress);
+        control.addEventListener('change', updateProgress);
+        label.appendChild(control);
+        getValue = () => {
+          if (type === 'boolean') return control.checked;
+          if (type === 'number') {
+            if (control.value === '') return '';
+            const number = Number(control.value);
+            return Number.isFinite(number) ? number : NaN;
+          }
+          return control.value.trim();
+        };
+        isEmpty = () => {
+          if (type === 'boolean') return false;
+          return String(control.value || '').trim() === '';
+        };
+        const suggestions = (field.suggestions || (Array.isArray(field.options) ? field.options : []))
+          .map(optionValue)
+          .filter((option) => option.value);
+        if (suggestions.length > 0) {
+          const box = document.createElement('div');
+          box.className = 'i-suggestions';
+          for (const option of suggestions) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'i-suggestion';
+            button.textContent = option.label;
+            button.onclick = () => {
+              control.value = option.value;
+              control.dispatchEvent(new Event('input', { bubbles: true }));
+            };
+            box.appendChild(button);
+          }
+          label.appendChild(box);
+        }
       }
-      control.dataset.key = field.key || 'answer';
-      control.dataset.type = field.type || 'text';
-      control.dataset.required = field.required ? '1' : '0';
-      control.addEventListener('input', updateProgress);
-      control.addEventListener('change', updateProgress);
-      label.appendChild(control);
       fieldBox.appendChild(label);
-      controls.push({ control, field });
+      controls.push({ field, key, getValue, isEmpty });
     }
     fieldBox.appendChild(progress);
     updateProgress();
     card.appendChild(fieldBox);
     const submit = document.createElement('button');
-    submit.className = 'primary';
-    submit.textContent = disabled ? '提交中…' : '回答';
+    submit.className = 'primary i-submit';
+    submit.textContent = disabled ? '提交中…' : '提交回答';
     submit.disabled = disabled;
     submit.onclick = () => {
       const answers = {};
       let first = '';
-      for (const { control, field } of controls) {
-        let value;
-        if (control.type === 'checkbox') {
-          value = control.checked;
-        } else if (control.multiple) {
-          value = [...control.selectedOptions].map((option) => option.value);
-        } else if (field.type === 'number') {
-          value = control.value === '' ? '' : Number(control.value);
-          if (value !== '' && !Number.isFinite(value)) return toast('请输入有效数字');
-        } else {
-          value = control.value.trim();
+      for (const { field, key, getValue: read, isEmpty: empty } of controls) {
+        const value = read();
+        if (value === null || value === undefined || (typeof value === 'number' && Number.isNaN(value))) {
+          if (field.type === 'number' && field.required) return toast(`请输入有效数字：${field.title || key}`);
         }
-        const empty = value === '' || value === null || value === undefined || (Array.isArray(value) && value.length === 0);
-        if (field.required && empty) return toast(`请填写：${field.title || field.key}`);
-        answers[control.dataset.key] = value;
-        if (!first && !empty) first = Array.isArray(value) ? value[0] || '' : String(value);
+        if (field.required && empty()) return toast(`请填写：${field.title || key}`);
+        answers[key] = value;
+        if (!first && !empty()) first = Array.isArray(value) ? value[0] || '' : String(value);
       }
-      if (!first && !controls.some(({ field }) => field.type === 'boolean' || field.required)) {
+      if (!first && controls.every(({ field }) => field.required)) {
         return toast('请填写回答');
       }
       respondInteraction(item, { kind: 'question', text: first, answers });
@@ -919,6 +1003,10 @@ function handleMessage(message) {
       if (message.data?.deleted) {
         if (state.currentSessionId === message.sessionId) clearChat();
         refreshSessions();
+      } else if (state.currentSessionId === message.sessionId && message.data?.title) {
+        state.currentSession = { ...(state.currentSession || {}), ...message.data };
+        $('chatTitle').textContent = message.data.title;
+        refreshSessions();
       }
       break;
     case 'route': {
@@ -1024,6 +1112,46 @@ function renderCapabilities(entries) {
   }
 }
 
+let editingSessionTitle = false;
+
+function resetSessionTitleEditor() {
+  editingSessionTitle = false;
+  $('chatTitleInput').classList.add('hidden');
+  $('chatTitle').classList.remove('hidden');
+  $('renameSessionBtn').textContent = '重命名';
+}
+
+function beginSessionRename() {
+  if (!state.currentSessionId) return;
+  editingSessionTitle = true;
+  $('chatTitleInput').value = state.currentSession?.title || '';
+  $('chatTitle').classList.add('hidden');
+  $('chatTitleInput').classList.remove('hidden');
+  $('renameSessionBtn').textContent = '保存';
+  $('chatTitleInput').focus();
+  $('chatTitleInput').select();
+}
+
+async function commitSessionRename() {
+  if (!editingSessionTitle || !state.currentSessionId) return;
+  const title = $('chatTitleInput').value.trim();
+  if (!title) return toast('会话名称不能为空');
+  try {
+    const data = await api(`/api/sessions/${encodeURIComponent(state.currentSessionId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    });
+    state.currentSession = data.session;
+    $('chatTitle').textContent = data.session.title || state.currentSessionId;
+    resetSessionTitleEditor();
+    await refreshSessions();
+    toast('会话名称已更新');
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+
 async function createSession() {
   if (state.sessionScope === 'remote') {
     toast('远端接入会话不能手动新建');
@@ -1062,6 +1190,29 @@ $('connectBtn').onclick = async () => {
 };
 
 $('newSession').onclick = createSession;
+$('renameSessionBtn').onclick = () => {
+  if (editingSessionTitle) void commitSessionRename();
+  else beginSessionRename();
+};
+$('chatTitleInput').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    void commitSessionRename();
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    resetSessionTitleEditor();
+  }
+});
+$('copySessionId').onclick = async () => {
+  const value = $('chatSessionId').textContent.trim();
+  if (!value || value === '-') return;
+  try {
+    await navigator.clipboard.writeText(value);
+    toast('Session ID 已复制');
+  } catch {
+    toast('复制失败，请手动选中');
+  }
+};
 $('sidebarToggle').onclick = () => setSidebarOpen(!document.body.classList.contains('sidebar-open'));
 $('sidebarBackdrop').onclick = () => setSidebarOpen(false);
 window.addEventListener('resize', () => {

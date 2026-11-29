@@ -43,6 +43,7 @@ export class AgentPoolDecisionModule implements PeerDecisionModule {
         title: `peer-decision-${randomUUID().slice(0, 8)}`,
         model: lease.model,
         agent: lease.agent,
+        directory: lease.workdir,
       });
       sessionId = created.id;
       const texts = new Map<string, string>();

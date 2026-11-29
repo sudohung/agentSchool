@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>X · Agent 协作节点</title>
-<link rel="stylesheet" href="styles.css?v=2">
+<link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body>
 <header class="topbar">
@@ -39,8 +39,17 @@
   <main class="chat">
     <div class="chat-head">
       <div>
-        <div class="chat-title" id="chatTitle">未选择会话</div>
+        <div class="chat-title-row">
+          <div class="chat-title" id="chatTitle">未选择会话</div>
+          <input class="chat-title-input hidden" id="chatTitleInput" maxlength="120" autocomplete="off" aria-label="会话名称">
+          <button class="ghost chat-title-edit" id="renameSessionBtn" type="button" title="重命名会话">重命名</button>
+        </div>
         <div class="chat-sub" id="chatStatus"></div>
+        <div class="chat-id-row">
+          <span class="chat-id-label">Session ID</span>
+          <span class="chat-id mono" id="chatSessionId">-</span>
+          <button class="ghost chat-id-copy" id="copySessionId" type="button" title="复制 Session ID">复制</button>
+        </div>
       </div>
       <div class="actions">
         <select id="target" class="target-input" title="选择执行者">
@@ -65,6 +74,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="app.js?v=2"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

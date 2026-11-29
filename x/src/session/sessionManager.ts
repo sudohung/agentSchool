@@ -314,6 +314,18 @@ export class SessionManager {
     return this.options.store.turnEvents.list(sessionId, turnId);
   }
 
+  renameSession(sessionId: string, title: string): SessionRecord {
+    const session = this.options.store.sessions.get(sessionId);
+    if (!session) throw new Error(`session ${sessionId} not found`);
+    const nextTitle = title.trim();
+    if (!nextTitle) throw new Error('session title is required');
+    if (nextTitle.length > 120) throw new Error('session title is too long');
+    this.options.store.sessions.update(sessionId, { title: nextTitle });
+    const updated = this.options.store.sessions.get(sessionId)!;
+    this.emit({ type: 'session', sessionId, at: Date.now(), data: updated });
+    return updated;
+  }
+
   getPendingInteractions(sessionId?: string): InteractionView[] {
     return this.interactions.listActive(sessionId);
   }
@@ -1976,7 +1988,12 @@ export class SessionManager {
         ocSessionId = persistedSession;
         this.localSessions.set(sessionId, { profileId: lease.profileId, ocSessionId });
       } else {
-        const created = await lease.client.createSession({ title: sessionId, model: lease.model, agent: lease.agent });
+        const created = await lease.client.createSession({
+          title: sessionId,
+          model: lease.model,
+          agent: lease.agent,
+          directory: lease.workdir,
+        });
         ocSessionId = created.id;
         this.localSessions.set(sessionId, { profileId: lease.profileId, ocSessionId });
         this.options.store.sessions.update(sessionId, {
@@ -2509,7 +2526,12 @@ export class SessionManager {
     let ocSessionId: string;
     try {
       const profile = this.options.pool.getProfile(lease.profileId);
-      const created = await lease.client.createSession({ title: remoteId, model: profile?.model, agent: profile?.agent });
+      const created = await lease.client.createSession({
+        title: remoteId,
+        model: profile?.model,
+        agent: profile?.agent,
+        directory: profile?.workdir,
+      });
       ocSessionId = created.id;
     } catch (error) {
       lease.release();

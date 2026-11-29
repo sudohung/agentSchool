@@ -22,9 +22,16 @@ export interface OpencodeCatalogOption {
   provider?: string;
 }
 
+export interface OpencodePathOption {
+  value: string;
+  label: string;
+  projectID?: string;
+}
+
 export interface OpencodeCatalog {
   models: OpencodeCatalogOption[];
   agents: OpencodeCatalogOption[];
+  paths: OpencodePathOption[];
 }
 
 export interface OpencodeSnapshotAnchor {
@@ -156,9 +163,32 @@ export class OpencodeClient {
         break;
       }
     }
+    const projectPayload = await this.getOptionalJson(`${base}/project`, version);
+    const paths = catalogProjectPaths(projectPayload);
+    if (version === 'v2') {
+      for (const project of catalogProjects(projectPayload)) {
+        if (!project.id) continue;
+        const worktreePayload = await this.getOptionalJson(
+          `${base}/worktree?projectID=${encodeURIComponent(project.id)}`,
+          version,
+        );
+        if (worktreePayload === undefined) continue;
+        const worktreeData = unwrapData(worktreePayload);
+        const worktrees = Array.isArray(worktreeData)
+          ? worktreeData
+          : Array.isArray(worktreeData.worktrees)
+            ? worktreeData.worktrees
+            : [];
+        for (const worktree of worktrees as Record<string, any>[]) {
+          const directory = stringOf(worktree?.directory ?? worktree?.path);
+          if (directory) paths.push({ value: directory, label: directory, projectID: project.id });
+        }
+      }
+    }
     return {
       models: catalogModels(providersPayload),
       agents: catalogAgents(agentsPayload),
+      paths: dedupePaths(paths),
     };
   }
 
@@ -563,6 +593,49 @@ function parseModel(model: string): Record<string, string> {
     return { providerID: model.slice(0, slash), id: model.slice(slash + 1) };
   }
   return { id: model };
+}
+
+function catalogProjects(payload: unknown): { id?: string; value?: string; label?: string }[] {
+  if (payload === undefined) return [];
+  const data = unwrapData(payload);
+  const projects = Array.isArray(data)
+    ? data
+    : Array.isArray(data.projects)
+      ? data.projects
+      : Array.isArray(payload)
+        ? payload
+        : [];
+  return (projects as Record<string, any>[])
+    .filter((project) => project && typeof project === 'object')
+    .map((project) => {
+      const value = stringOf(project.canonical ?? project.directory ?? project.path);
+      return {
+        id: stringOf(project.id),
+        value,
+        label: value
+          ? (stringOf(project.name) ? `${String(project.name)} · ${value}` : value)
+          : undefined,
+      };
+    });
+}
+
+function catalogProjectPaths(payload: unknown): OpencodePathOption[] {
+  return catalogProjects(payload)
+    .filter((project) => project.value)
+    .map((project) => ({
+      value: project.value!,
+      label: project.label ?? project.value!,
+      projectID: project.id,
+    }));
+}
+
+function dedupePaths(paths: OpencodePathOption[]): OpencodePathOption[] {
+  const seen = new Set<string>();
+  return paths.filter((item) => {
+    if (seen.has(item.value)) return false;
+    seen.add(item.value);
+    return true;
+  });
 }
 
 function catalogModels(payload: unknown): OpencodeCatalogOption[] {

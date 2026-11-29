@@ -474,6 +474,29 @@ describe('session scopes', () => {
   });
 });
 
+describe('session rename', () => {
+  it('renames a session through the HTTP API', async () => {
+    const { node } = await setupNode();
+    const headers = { authorization: 'Bearer secret-token', 'content-type': 'application/json' };
+    const base = `http://127.0.0.1:${node.port}`;
+    const created = await fetch(`${base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ title: 'old title' }),
+    });
+    const { session } = (await created.json()) as { session: { id: string } };
+    const renamed = await fetch(`${base}/api/sessions/${session.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ title: 'new title' }),
+    });
+    expect(renamed.status).toBe(200);
+    const body = (await renamed.json()) as { session: { title: string } };
+    expect(body.session.title).toBe('new title');
+    expect(node.sessions.getSession(session.id)?.title).toBe('new title');
+  });
+});
+
 describe('session deletion', () => {
   it('deletes a session and its messages through the HTTP API', async () => {
     const { node } = await setupNode();

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>X · 管理端</title>
-<link rel="stylesheet" href="styles.css?v=2">
+<link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body class="admin-page">
 <header class="topbar">
@@ -170,6 +170,7 @@
       </label>
       <label>模型<input id="agentModel" list="agentModelOptions" placeholder="可选，如 provider/model"></label>
       <label>Agent<input id="agentName" list="agentAgentOptions" placeholder="可选 Agent 名称"></label>
+      <label>工作目录<input id="agentWorkdir" list="agentWorkdirOptions" placeholder="/workspace/project"></label>
       <label>标签（逗号分隔）<input id="agentTags" placeholder="java, backend"></label>
       <label>最大并发<input id="agentMaxConcurrency" type="number" min="1" value="1"></label>
       <label class="check"><span>启用</span><input id="agentEnabled" type="checkbox" checked></label>
@@ -183,6 +184,7 @@
       <div id="agentCatalogStatus" class="muted"></div>
       <datalist id="agentModelOptions"></datalist>
       <datalist id="agentAgentOptions"></datalist>
+      <datalist id="agentWorkdirOptions"></datalist>
     </form>
   </div>
 </section>
@@ -224,6 +226,6 @@
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>
-<script src="admin.js?v=2"></script>
+<script src="admin.js?v=3"></script>
 </body>
 </html>

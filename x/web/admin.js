@@ -464,7 +464,7 @@ function renderAgents(profiles) {
     row.innerHTML = `
       <td><div class="mono">${escapeHtml(profile.id)}</div><div class="muted mono">${escapeHtml(profile.instanceId)}</div>${labels}</td>
       <td class="mono">${escapeHtml(profile.baseUrl)}</td>
-      <td>${(profile.tags || []).map(escapeHtml).join(' · ') || '<span class="muted">no tags</span>'}${profile.model ? '<div class="muted mono">' + escapeHtml(profile.model) + '</div>' : ''}</td>
+      <td>${(profile.tags || []).map(escapeHtml).join(' · ') || '<span class="muted">no tags</span>'}${profile.model ? '<div class="muted mono">' + escapeHtml(profile.model) + '</div>' : ''}${profile.workdir ? '<div class="muted mono">cwd: ' + escapeHtml(profile.workdir) + '</div>' : ''}</td>
       <td>${profile.active ?? 0} / ${profile.maxConcurrency}<div class="muted">排队 ${profile.queued ?? 0}</div></td>
       <td><span class="badge ${badgeClass}">${escapeHtml(status)}</span><div class="muted">${breaker}</div></td>
       <td class="peer-actions"></td>`;
@@ -499,6 +499,7 @@ function setBuiltinFields(builtin) {
 function clearCatalogOptions() {
   $('agentModelOptions').innerHTML = '';
   $('agentAgentOptions').innerHTML = '';
+  $('agentWorkdirOptions').innerHTML = '';
   $('agentCatalogStatus').textContent = '';
 }
 
@@ -522,7 +523,7 @@ async function loadAgentCatalog(options = {}) {
   const button = $('agentLoadCatalog');
   const status = $('agentCatalogStatus');
   if (button) button.disabled = true;
-  if (status) status.textContent = '正在连接 opencode 并加载模型/Agent…';
+  if (status) status.textContent = '正在连接 opencode 并加载模型/Agent/工作目录…';
   try {
     const data = await api('/api/admin/agents/catalog', {
       method: 'POST',
@@ -536,8 +537,9 @@ async function loadAgentCatalog(options = {}) {
     });
     fillCatalogOptions('agentModelOptions', data.models);
     fillCatalogOptions('agentAgentOptions', data.agents);
+    fillCatalogOptions('agentWorkdirOptions', data.paths);
     if (status) {
-      status.textContent = `已加载 ${data.models?.length || 0} 个模型、${data.agents?.length || 0} 个 Agent`;
+      status.textContent = `已加载 ${data.models?.length || 0} 个模型、${data.agents?.length || 0} 个 Agent、${data.paths?.length || 0} 个工作目录`;
     }
   } catch (error) {
     if (status) status.textContent = `加载失败：${error.message}`;
@@ -563,6 +565,7 @@ function editAgent(profile) {
   $('agentVersion').value = profile.version || 'auto';
   $('agentModel').value = profile.model || '';
   $('agentName').value = profile.agent || '';
+  $('agentWorkdir').value = profile.workdir || '';
   $('agentTags').value = (profile.tags || []).join(', ');
   $('agentMaxConcurrency').value = profile.maxConcurrency || 1;
   $('agentEnabled').checked = profile.enabled !== false;
@@ -642,6 +645,7 @@ $('agentForm').onsubmit = async (event) => {
     version: $('agentVersion').value,
     model: $('agentModel').value.trim() || undefined,
     agent: $('agentName').value.trim() || undefined,
+    workdir: $('agentWorkdir').value.trim() || undefined,
     tags: $('agentTags').value.split(',').map((tag) => tag.trim()).filter(Boolean),
     maxConcurrency: Number($('agentMaxConcurrency').value) || 1,
     enabled: $('agentEnabled').checked,

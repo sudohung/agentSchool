@@ -77,6 +77,7 @@ export interface Lease {
   instanceId: string;
   model?: string;
   agent?: string;
+  workdir?: string;
   client: AgentClient;
   release: () => void;
 }
@@ -659,6 +660,7 @@ export class AgentPool {
           instanceId: waiter.entry.config.instanceId,
           model: waiter.entry.config.model,
           agent: waiter.entry.config.agent,
+          workdir: waiter.entry.config.workdir,
           client: waiter.entry.runtime.client,
           release,
         });

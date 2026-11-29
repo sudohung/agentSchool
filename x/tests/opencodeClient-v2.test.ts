@@ -43,6 +43,12 @@ async function startV2(formFields: Record<string, unknown>[] = [{ key: 'choice',
     if (method === 'GET' && url.pathname === '/api/info') {
       return json(res, 200, { version: '2.1.0' });
     }
+    if (method === 'GET' && url.pathname === '/api/project') {
+      return json(res, 200, { data: [{ id: 'project-1', name: 'Demo', canonical: '/workspace/demo' }] });
+    }
+    if (method === 'GET' && url.pathname === '/api/worktree') {
+      return json(res, 200, { data: [{ directory: '/workspace/demo-worktree' }] });
+    }
     if (method === 'GET' && url.pathname === '/api/model') {
       return json(res, 200, {
         data: [
@@ -177,6 +183,7 @@ describe('opencode v2 client', () => {
     expect(catalog.models).toContainEqual({ value: 'qwenplatform/auto', label: 'qwenplatform / Auto', provider: 'qwenplatform' });
     expect(catalog.models.map((item) => item.value)).toContain('opencode/seaglass-alpha-free');
     expect(catalog.agents).toEqual([{ value: 'decision', label: 'Decision (primary)' }]);
+    expect(catalog.paths.map((item) => item.value)).toEqual(expect.arrayContaining(['/workspace/demo', '/workspace/demo-worktree']));
     client.startEvents();
     await waitFor(() => fake.eventClients() > 0, 2000, 'v2 event stream');
 

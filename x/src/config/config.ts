@@ -27,6 +27,7 @@ export interface AgentProfileConfig {
   version?: OpencodeVersion;
   model?: string;
   agent?: string;
+  workdir?: string;
   tags: string[];
   maxConcurrency: number;
   prompt?: string;
@@ -265,6 +266,7 @@ export const profilesFileSchema = z.object({
       version: z.enum(['auto', 'v1', 'v2']).optional(),
       model: z.string().optional(),
       agent: z.string().optional(),
+      workdir: z.string().optional(),
       tags: z.array(z.string()).default([]),
       maxConcurrency: z.number().int().positive().default(1),
       prompt: z.string().optional(),
@@ -284,6 +286,7 @@ export function deriveProfiles(agents: AgentInstanceConfig[]): AgentProfileConfi
     password: agent.password,
     version: agent.version,
     model: agent.model,
+    workdir: agent.workdir,
     tags: agent.tags,
     maxConcurrency: agent.maxConcurrency,
     enabled: agent.enabled,
@@ -399,6 +402,7 @@ function buildBuiltinDecisionProfile(
     version: current?.version,
     model: current?.model,
     agent: current?.agent,
+    workdir: current?.workdir,
     tags: current ? [...current.tags] : [...BUILTIN_DECISION_TAGS],
     maxConcurrency: current?.maxConcurrency ?? 1,
     internal: current?.internal ?? true,
