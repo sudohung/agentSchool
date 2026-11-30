@@ -354,17 +354,18 @@ function connect() {
   }
   const ws = new WebSocket(wsUrl());
   state.ws = ws;
-  $('connectBtn').textContent = '连接中…';
+  const connectButton = $('connectBtn');
+  if (connectButton) connectButton.textContent = '连接中…';
   ws.onopen = () => {
     if (state.ws !== ws) return;
-    $('connectBtn').textContent = '已连接';
+    if (connectButton) connectButton.textContent = '已连接';
     setChatSub('connected');
     refreshSessions();
     if (state.currentSessionId) void selectSession(state.currentSessionId);
   };
   ws.onclose = (event) => {
     if (state.ws !== ws) return;
-    $('connectBtn').textContent = '连接';
+    if (connectButton) connectButton.textContent = '连接';
     $('nodeInfo').textContent = '未连接';
     if (event.code === 4001) {
       storageRemove('x-token');
@@ -407,28 +408,66 @@ async function refreshSessions() {
   }
 }
 
+function buildSessionItem(session, variant = 'strip') {
+  const el = document.createElement('div');
+  el.className = `${variant === 'sheet' ? 'sheet-session-item' : 'session-item'}${session.id === state.currentSessionId ? ' active' : ''}`;
+  const source = session.channel === 'peer' ? 'peer:' + escapeHtml(session.peerId || '') : 'local';
+  const pending = activeInteractions(session.id).length;
+  el.innerHTML = `
+    <div class="s-title">${escapeHtml(session.title || session.id)}${pending ? ` <span class="badge off">待处理 ${pending}</span>` : ''}</div>
+    <div class="s-meta"><span>${escapeHtml(session.status)}</span><span>${source}</span></div>
+    <button type="button" class="session-delete" title="删除会话">×</button>`;
+  el.onclick = () => {
+    closeSessionSheet();
+    void selectSession(session.id);
+  };
+  el.querySelector('.session-delete').onclick = (event) => {
+    event.stopPropagation();
+    void deleteSession(session.id);
+  };
+  return el;
+}
+
+function updateSessionMoreButton() {
+  const button = $('sessionMoreBtn');
+  if (!button) return;
+  const overflow = state.sessions.length > 0 && sessionListEl.scrollWidth > sessionListEl.clientWidth + 6;
+  button.classList.toggle('hidden', !overflow);
+}
+
+function renderSessionSheet() {
+  const list = $('sessionSheetList');
+  if (!list) return;
+  list.innerHTML = '';
+  if (state.sessions.length === 0) {
+    list.innerHTML = '<div class="muted" style="padding:16px">暂无会话</div>';
+    return;
+  }
+  for (const session of state.sessions) list.appendChild(buildSessionItem(session, 'sheet'));
+  const meta = $('sessionSheetMeta');
+  if (meta) meta.textContent = `${state.sessionScope === 'remote' ? '远端接入' : '本机会话'} · ${state.sessions.length} 个`;
+}
+
+function openSessionSheet() {
+  renderSessionSheet();
+  $('sessionSheet').classList.remove('hidden');
+}
+
+function closeSessionSheet() {
+  $('sessionSheet')?.classList.add('hidden');
+}
+
 function renderSessions() {
   sessionListEl.innerHTML = '';
   if (state.sessions.length === 0) {
     sessionListEl.innerHTML = '<div class="session-item"><div class="s-meta">暂无会话</div></div>';
+    updateSessionMoreButton();
+    renderSessionSheet();
     return;
   }
-  for (const session of state.sessions) {
-    const el = document.createElement('div');
-    el.className = `session-item${session.id === state.currentSessionId ? ' active' : ''}`;
-    const source = session.channel === 'peer' ? 'peer:' + escapeHtml(session.peerId || '') : 'local';
-    const pending = activeInteractions(session.id).length;
-    el.innerHTML = `
-      <div class="s-title">${escapeHtml(session.title || session.id)}${pending ? ` <span class="badge off">待处理 ${pending}</span>` : ''}</div>
-      <div class="s-meta"><span>${escapeHtml(session.status)}</span><span>${source}</span></div>
-      <button type="button" class="session-delete" title="删除会话">×</button>`;
-    el.onclick = () => selectSession(session.id);
-    el.querySelector('.session-delete').onclick = (event) => {
-      event.stopPropagation();
-      deleteSession(session.id);
-    };
-    sessionListEl.appendChild(el);
-  }
+  for (const session of state.sessions) sessionListEl.appendChild(buildSessionItem(session));
+  requestAnimationFrame(updateSessionMoreButton);
+  renderSessionSheet();
 }
 
 function setChatSub(text) {
@@ -468,6 +507,8 @@ function setSidebarOpen(open) {
 }
 
 async function selectSession(sessionId) {
+  closeSessionSheet();
+  closeMobileAgentSheet();
   setSidebarOpen(false);
   state.currentSessionId = sessionId;
   cancelAssistantRender();
@@ -475,7 +516,7 @@ async function selectSession(sessionId) {
   state.assistantText = '';
   state.assistantTurnId = null;
   state.routeByTurn.clear();
-  $('routeCard').classList.add('hidden');
+  $('routeInfo').classList.add('hidden');
   clearQuote();
   renderSessions();
   try {
@@ -535,7 +576,7 @@ function clearChat() {
   setChatSub('');
   messagesEl.innerHTML = '<div class="empty">连接后新建会话开始</div>';
   $('interactionPanel').classList.add('hidden');
-  $('routeCard').classList.add('hidden');
+  $('routeInfo').classList.add('hidden');
   renderInteractions();
   applySessionMode();
   renderSessions();
@@ -907,15 +948,16 @@ function appendTool(data) {
 }
 
 function showRoute(decision) {
-  const card = $('routeCard');
-  card.classList.remove('hidden');
+  const info = $('routeInfo');
+  if (!info) return;
+  info.classList.remove('hidden');
   const target = decision.kind === 'peer'
     ? `peer:${decision.peerId}/${decision.agentId || '?'}`
     : decision.agentId || '-';
-  card.innerHTML = `
-    <div class="r-head">路由：${escapeHtml(decision.kind)} → ${escapeHtml(target)}${decision.decisionSource ? ` · ${escapeHtml(decision.decisionSource)}` : ''}${typeof decision.confidence === 'number' ? ` · confidence ${decision.confidence.toFixed(2)}` : ''}</div>
-    <div class="r-reason">${escapeHtml(decision.reason)}</div>
-    <div class="r-candidates">候选：${(decision.candidates || []).map((c) => `${escapeHtml(c.agentId)}${c.peerId ? '@' + escapeHtml(c.peerId) : ''}`).join('，') || '无'}</div>`;
+  const source = decision.decisionSource ? ` · ${decision.decisionSource}` : '';
+  const confidence = typeof decision.confidence === 'number' ? ` · ${decision.confidence.toFixed(2)}` : '';
+  info.innerHTML = `<span class="route-pill">路由 ${escapeHtml(decision.kind)}</span><span class="route-target">→ ${escapeHtml(target)}</span><span class="route-meta">${escapeHtml(source + confidence)}</span>`;
+  info.title = decision.reason || '';
 }
 
 function activeInteractions(sessionId) {
@@ -1404,6 +1446,40 @@ function preferredTarget(sessionId) {
   return defaultTarget();
 }
 
+function syncMobileAgentList() {
+  const list = $('mobileAgentList');
+  const select = $('target');
+  if (!list || !select) return;
+  list.innerHTML = '';
+  for (const option of [...select.options]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `mobile-agent-option${option.value === select.value ? ' active' : ''}`;
+    const label = document.createElement('span');
+    label.className = 'agent-option-label';
+    label.textContent = option.textContent || option.value || '自动选择';
+    const check = document.createElement('span');
+    check.className = 'agent-option-check';
+    check.textContent = option.value === select.value ? '✓' : '';
+    button.append(label, check);
+    button.onclick = () => {
+      select.value = option.value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      closeMobileAgentSheet();
+    };
+    list.appendChild(button);
+  }
+}
+
+function openMobileAgentSheet() {
+  syncMobileAgentList();
+  $('mobileAgentSheet').classList.remove('hidden');
+}
+
+function closeMobileAgentSheet() {
+  $('mobileAgentSheet')?.classList.add('hidden');
+}
+
 function renderTargetOptions(entries) {
   const select = $('target');
   const preferred = preferredTarget(state.currentSessionId);
@@ -1432,6 +1508,7 @@ function renderTargetOptions(entries) {
   auto.textContent = '自动选择';
   select.appendChild(auto);
   select.value = preferred;
+  syncMobileAgentList();
 }
 
 function renderCapabilities(entries) {
@@ -1521,19 +1598,6 @@ async function verifyToken(token) {
   }
 }
 
-$('connectBtn').onclick = async () => {
-  const token = $('token').value.trim();
-  if (!token) return toast('请输入访问 Token');
-  try {
-    await verifyToken(token);
-    state.token = token;
-    storageSet('x-token', token);
-    connect();
-  } catch (error) {
-    toast(error.message);
-  }
-};
-
 $('newSession').onclick = createSession;
 $('renameSessionBtn').onclick = () => {
   if (editingSessionTitle) void commitSessionRename();
@@ -1558,7 +1622,13 @@ $('copySessionId').onclick = async () => {
     toast('复制失败，请手动选中');
   }
 };
-$('sidebarToggle').onclick = () => setSidebarOpen(!document.body.classList.contains('sidebar-open'));
+$('mobileAgentBtn').onclick = openMobileAgentSheet;
+$('mobileAgentBackdrop').onclick = closeMobileAgentSheet;
+$('closeMobileAgent').onclick = closeMobileAgentSheet;
+$('mobileSessionDetails').onclick = () => {
+  closeMobileAgentSheet();
+  setSidebarOpen(true);
+};
 $('sidebarBackdrop').onclick = () => setSidebarOpen(false);
 window.addEventListener('resize', () => {
   if (window.innerWidth > 860) setSidebarOpen(false);
@@ -1641,7 +1711,7 @@ async function submitMessage(mode = 'queue') {
     state.assistantEl = null;
     state.assistantText = '';
   }
-  $('routeCard').classList.add('hidden');
+  $('routeInfo').classList.add('hidden');
   clearQuote();
   input.value = '';
 }
@@ -1824,6 +1894,15 @@ function mentionKeydown(event) {
 
 $('input').addEventListener('input', updateMentionPanel);
 
+function resizeComposerInput() {
+  const input = $('input');
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+}
+
+$('input').addEventListener('input', resizeComposerInput);
+
+
 $('input').addEventListener('keydown', (event) => {
   if (mentionKeydown(event)) return;
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
@@ -1852,8 +1931,10 @@ $('target').addEventListener('change', async () => {
     persistTargets();
     renderTargetOptions(state.capabilities);
     $('target').value = preferredTarget(sessionId);
+    syncMobileAgentList();
   } catch (error) {
     $('target').value = previous;
+    syncMobileAgentList();
     toast(error.message);
   }
 });
@@ -1890,6 +1971,11 @@ function scheduleWebExpiry() {
   webExpiryTimer.unref?.();
 }
 
+$('sessionMoreBtn').onclick = openSessionSheet;
+$('closeSessionSheet').onclick = closeSessionSheet;
+$('sessionSheetBackdrop').onclick = closeSessionSheet;
+window.addEventListener('resize', updateSessionMoreButton);
+
 async function boot() {
   if (!state.token) {
     location.replace('/');
@@ -1904,7 +1990,6 @@ async function boot() {
     location.replace('/');
     return;
   }
-  $('token').value = state.token;
   scheduleWebExpiry();
   connect();
 }

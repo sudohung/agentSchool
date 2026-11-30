@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>X · Agent 协作节点</title>
-<link rel="stylesheet" href="styles.css?v=9">
+<link rel="stylesheet" href="styles.css?v=15">
 </head>
-<body>
+<body class="chat-page">
 <header class="topbar">
   <div class="brand">
     <span class="logo">X</span>
@@ -16,51 +16,56 @@
     </div>
   </div>
   <div class="token-box">
-    <button id="sidebarToggle" class="ghost mobile-only" type="button" aria-label="打开会话列表">会话</button>
-    <input id="token" type="password" placeholder="访问 Token" autocomplete="off">
-    <button id="connectBtn" class="primary">连接</button>
+    <button id="mobileAgentBtn" class="ghost mobile-only" type="button" aria-label="选择 Agent">Agent</button>
   </div>
 </header>
 
 <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
 <div id="chatView" class="layout">
   <aside class="sidebar">
-    <button id="newSession" class="primary wide">＋ 新建会话</button>
-    <div class="section-label">会话</div>
-    <div class="session-scope-tabs">
-      <button type="button" data-scope="local" class="active">本机会话</button>
-      <button type="button" data-scope="remote">远端接入</button>
+    <div class="sidebar-current">
+      <div class="section-label">当前会话</div>
+      <div class="chat-title-row">
+        <div class="chat-title" id="chatTitle">未选择会话</div>
+        <input class="chat-title-input hidden" id="chatTitleInput" maxlength="120" autocomplete="off" aria-label="会话名称">
+        <button class="ghost chat-title-edit" id="renameSessionBtn" type="button" title="重命名会话">重命名</button>
+      </div>
+      <div class="chat-sub" id="chatStatus"></div>
+      <div class="chat-id-row">
+        <span class="chat-id-label">Session ID</span>
+        <span class="chat-id mono" id="chatSessionId">-</span>
+        <button class="ghost chat-id-copy" id="copySessionId" type="button" title="复制 Session ID">复制</button>
+      </div>
+      <div id="routeInfo" class="chat-route-info hidden"></div>
+      <div class="sidebar-session-actions">
+        <select id="target" class="target-input" title="选择执行者">
+          <option value="">自动路由</option>
+        </select>
+        <div class="sidebar-action-row">
+          <span id="remoteSessionBadge" class="badge ok hidden">远端会话</span>
+          <button id="abortBtn" class="ghost" type="button">中断</button>
+          <button id="cancelBtn" class="ghost" type="button">取消</button>
+        </div>
+      </div>
     </div>
-    <div id="sessionList" class="session-list"></div>
     <div class="section-label">Agent / Peer</div>
     <div id="capabilities" class="capability-list"></div>
   </aside>
 
   <main class="chat">
-    <div class="chat-head">
-      <div>
-        <div class="chat-title-row">
-          <div class="chat-title" id="chatTitle">未选择会话</div>
-          <input class="chat-title-input hidden" id="chatTitleInput" maxlength="120" autocomplete="off" aria-label="会话名称">
-          <button class="ghost chat-title-edit" id="renameSessionBtn" type="button" title="重命名会话">重命名</button>
+    <div class="session-dock">
+      <div class="session-dock-top">
+        <div class="session-scope-tabs">
+          <button type="button" data-scope="local" class="active">本机会话</button>
+          <button type="button" data-scope="remote">远端接入</button>
         </div>
-        <div class="chat-sub" id="chatStatus"></div>
-        <div class="chat-id-row">
-          <span class="chat-id-label">Session ID</span>
-          <span class="chat-id mono" id="chatSessionId">-</span>
-          <button class="ghost chat-id-copy" id="copySessionId" type="button" title="复制 Session ID">复制</button>
-        </div>
+        <button id="newSession" class="primary compact" type="button">＋ 新建会话</button>
       </div>
-      <div class="actions">
-        <select id="target" class="target-input" title="选择执行者">
-          <option value="">自动路由</option>
-        </select>
-        <span id="remoteSessionBadge" class="badge ok hidden">远端会话</span>
-        <button id="abortBtn" class="ghost">中断</button>
-        <button id="cancelBtn" class="ghost">取消</button>
+      <div class="session-strip-wrap">
+        <div id="sessionList" class="session-list session-strip"></div>
+        <button id="sessionMoreBtn" class="session-more hidden" type="button" title="查看全部会话">…</button>
       </div>
     </div>
-    <div id="routeCard" class="route-card hidden"></div>
     <div id="interactionPanel" class="interaction-panel hidden"></div>
     <div id="messages" class="messages">
       <div class="empty">连接后新建会话开始</div>
@@ -82,7 +87,38 @@
   </main>
 </div>
 
+<div id="sessionSheet" class="session-sheet hidden">
+  <div id="sessionSheetBackdrop" class="session-sheet-backdrop"></div>
+  <section class="session-sheet-card" role="dialog" aria-modal="true" aria-label="全部会话">
+    <header class="session-sheet-head">
+      <div>
+        <div class="session-sheet-title">全部会话</div>
+        <div id="sessionSheetMeta" class="muted">选择要打开的会话</div>
+      </div>
+      <button id="closeSessionSheet" class="ghost" type="button" title="关闭">×</button>
+    </header>
+    <div id="sessionSheetList" class="session-sheet-list"></div>
+  </section>
+</div>
+
+<div id="mobileAgentSheet" class="session-sheet mobile-agent-sheet hidden">
+  <div id="mobileAgentBackdrop" class="session-sheet-backdrop"></div>
+  <section class="session-sheet-card mobile-agent-card" role="dialog" aria-modal="true" aria-label="选择 Agent">
+    <header class="session-sheet-head">
+      <div>
+        <div class="session-sheet-title">选择 Agent</div>
+        <div class="muted">发送消息时使用的执行者</div>
+      </div>
+      <button id="closeMobileAgent" class="ghost" type="button" title="关闭">×</button>
+    </header>
+    <div id="mobileAgentList" class="mobile-agent-list"></div>
+    <div class="mobile-agent-foot">
+      <button id="mobileSessionDetails" class="ghost" type="button">会话详情</button>
+    </div>
+  </section>
+</div>
+
 <div id="toast" class="toast hidden"></div>
-<script src="app.js?v=16"></script>
+<script src="app.js?v=23"></script>
 </body>
 </html>
