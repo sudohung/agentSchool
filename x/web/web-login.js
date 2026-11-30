@@ -52,10 +52,14 @@ async function enter(token, code) {
     }
     if (!data.webToken) throw new Error('服务端未返回 Web 会话');
     await verifySession(data.webToken);
-    localStorage.setItem('x-token', data.webToken);
+    try { localStorage.setItem('x-token', data.webToken); } catch { /* storage unavailable */ }
+    try {
+      if (data.expiresAt) localStorage.setItem('x-token-expires', String(data.expiresAt));
+      else localStorage.removeItem('x-token-expires');
+    } catch { /* storage unavailable */ }
     location.replace('/chat.html');
   } catch (error) {
-    localStorage.removeItem('x-token');
+    try { localStorage.removeItem('x-token'); localStorage.removeItem('x-token-expires'); } catch { /* ignore */ }
     showError(error.message);
     setLoading(false);
     tokenInput.focus();
@@ -73,13 +77,14 @@ document.getElementById('loginForm').onsubmit = async (event) => {
 
 async function boot() {
   await loadGateConfig();
-  const token = localStorage.getItem('x-token') || '';
+  let token = '';
+  try { token = localStorage.getItem('x-token') || ''; } catch { /* storage unavailable */ }
   if (!token) return;
   try {
     await verifySession(token);
     location.replace('/chat.html');
   } catch {
-    localStorage.removeItem('x-token');
+    try { localStorage.removeItem('x-token'); } catch { /* ignore */ }
     tokenInput.value = '';
   }
 }

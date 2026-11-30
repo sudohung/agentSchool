@@ -495,3 +495,43 @@
 - [x] FIX-046 turn 保存完整 AgentIdentity
 - [x] FIX-046 消息展示远程 X / 实例 / agent
 - [x] FIX-046 @ 引用支持远程 agent 与来源标注
+
+## Round 12（远端 Turn 超时反杀）
+
+### FIX-047: done 后迟到事件重新武装 remote timeout
+
+**File**: `src/session/sessionManager.ts`, `web/app.js`, `src/access/server.ts`
+
+**Problem**: 所有带 sessionId 的 peer 信封都会 touchRemote；done 后 remoteOutbound 未终态化，10 分钟 idle error 或迟到 ack/chunk 会重新 arm 30 分钟 timer，最终把已完成 turn 改成 remote turn timeout。
+
+**Fix**: RemoteOutbound 增加 running/done/error/cancelled 状态和 terminalAt；仅 chunk/chunk.batch/tool/question/permission 续期；done/error 使用 settleRemote 且幂等；timeout 仅 running 且 session/turn 非终态时生效；done 后迟到 error 忽略。前端 done 使用服务端更长 final text；接入服务端 WS ping/pong 保活。已修复。
+
+### Round 12 清单
+
+- [x] FIX-047 remote turn 终态不可逆
+- [x] FIX-047 仅进度事件续期
+- [x] FIX-047 timeout 终态保护
+- [x] FIX-047 前端 done 全文纠正
+- [x] FIX-047 WS ping/pong 保活
+
+## Round 13（浏览器本地状态治理）
+
+### FIX-048: target 只存在 localStorage，导致多浏览器 target 漂移
+
+**File**: `src/store/dao.ts`, `src/session/sessionManager.ts`, `src/access/server.ts`, `web/app.js`
+
+**Problem**: target 仅保存在浏览器 `x-targets`，第二个浏览器打开同一 session 会回落本机第一个实例；运行中发送会 TARGET_LOCKED，完成后发送可能切错 target。
+
+**Fix**: session 持久化 target；新增 PATCH `/api/sessions/:id` target；sendMessage/PATCH 更新服务端 target 并广播 session 事件；前端优先使用 session.target，localStorage 仅保留迁移兜底。已修复。
+
+### FIX-049: 登录态跨标签不同步
+
+**File**: `web/app.js`, `web/admin.js`, `web/web-login.js`, `web/admin-login.js`
+
+**Fix**: 增加 storage 事件同步 token 删除/更新；Web token 增加 expires 时间主动过期；localStorage 访问统一安全兜底。已修复。
+
+### Round 13 清单
+
+- [x] FIX-048 target 服务端持久化
+- [x] FIX-048 多浏览器 target 一致
+- [x] FIX-049 token 跨标签同步与过期处理

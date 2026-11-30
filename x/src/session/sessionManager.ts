@@ -7,7 +7,7 @@ import type { CapabilityRegistry } from '../decision/registry';
 import type { RouteDecision, Router } from '../decision/router';
 import { applyContextBudget } from '../decision/contextBudget';
 import { classifyPeerMessage } from '../decision/peerMessagePolicy';
-import { parseTarget, peerTarget } from '../decision/target';
+import { localTarget, parseTarget, peerTarget } from '../decision/target';
 import type { ChatMessage, Envelope, MessageType, PayloadByType, QuestionField } from '../protocol/types';
 import type { SendMeta } from '../connection/peerLink';
 import type { SessionChannel, SessionRecord, SessionStatus, StoredMessage, Store } from '../store/dao';
@@ -104,6 +104,14 @@ interface Execution {
   recovering?: boolean;
 }
 
+const REMOTE_PROGRESS_EVENTS = new Set<MessageType>([
+  'chunk',
+  'chunk.batch',
+  'tool',
+  'question',
+  'permission',
+]);
+
 interface PendingRemoteOpen {
   resolve: (remoteSessionId: string) => void;
   reject: (error: Error) => void;
@@ -120,6 +128,8 @@ interface RemoteOutbound {
   promptId: string;
   startedAt: number;
   lastActivityAt: number;
+  state: 'running' | 'done' | 'error' | 'cancelled';
+  terminalAt?: number;
   timer?: NodeJS.Timeout;
 }
 
@@ -348,6 +358,7 @@ export class SessionManager {
     tags?: string[];
     channel?: SessionChannel;
     externalRef?: string;
+    target?: string;
     profileId?: string;
     origin?: string;
     depth?: number;
@@ -359,6 +370,7 @@ export class SessionManager {
       status: 'routing',
       channel: input.channel ?? 'web',
       externalRef: input.externalRef,
+      target: input.target ?? (input.channel === 'peer' ? undefined : input.profileId ? localTarget(input.profileId) : undefined),
       profileId: input.profileId,
       provider: input.profileId ? (this.options.pool.getProfile(input.profileId)?.provider ?? 'opencode') : undefined,
       origin: input.origin,
@@ -380,6 +392,38 @@ export class SessionManager {
       return existing;
     }
     return this.createSession(input);
+  }
+
+  private canonicalTarget(target: string): string | undefined {
+    const parsed = parseTarget(target);
+    if (!parsed) return undefined;
+    if (parsed.kind === 'local') {
+      const entry = this.options.registry.snapshot().find(
+        (candidate) => candidate.source === 'local' && candidate.agentId === parsed.agentId && candidate.status !== 'down',
+      );
+      return entry ? localTarget(entry.agentId) : undefined;
+    }
+    const selected = parsed.agentId
+      ? this.options.registry.snapshot().find(
+          (entry) => entry.source === 'peer' && entry.peerId === parsed.peerId && entry.agentId === parsed.agentId && entry.status !== 'down',
+        )
+      : this.options.router.resolvePeerAgent(parsed.peerId);
+    return selected && selected.peerId ? peerTarget(selected.peerId, selected.agentId) : undefined;
+  }
+
+  setSessionTarget(sessionId: string, target: string): SessionRecord {
+    const session = this.options.store.sessions.get(sessionId);
+    if (!session) throw new Error(`session ${sessionId} not found`);
+    if (session.channel === 'peer' && session.peerId) throw new Error('REMOTE_SESSION_TARGET_LOCKED');
+    const next = target.trim();
+    const active = this.currentActiveTarget(sessionId);
+    if (active && next !== active) throw new Error(`TARGET_LOCKED: current turn is running on ${active}`);
+    const canonical = next ? this.canonicalTarget(next) : '';
+    if (next && !canonical) throw new Error('TARGET_UNAVAILABLE');
+    const updated = this.options.store.sessions.update(sessionId, { target: canonical });
+    const record = this.options.store.sessions.get(sessionId) ?? { ...session, target: canonical };
+    this.emit({ type: 'session', sessionId, at: Date.now(), data: record });
+    return record;
   }
 
   private async appendToCurrentTurn(
@@ -457,7 +501,7 @@ export class SessionManager {
         depth: session.depth,
       });
       remote.promptId = promptId;
-      this.touchRemote(session.id);
+      this.touchRemote(session.id, 'chunk');
     }
     this.emit({
       type: 'status',
@@ -616,8 +660,20 @@ export class SessionManager {
       return this.appendToCurrentTurn(session, text, options);
     }
     const activeTarget = this.currentActiveTarget(sessionId);
-    if (activeTarget && options.target && options.target !== activeTarget) {
+    const requestedTarget = options.target !== undefined
+      ? options.target.trim()
+      : (session.target ?? '').trim();
+    const canonicalTarget = requestedTarget ? this.canonicalTarget(requestedTarget) : '';
+    if (requestedTarget && !canonicalTarget) {
+      throw new Error('TARGET_UNAVAILABLE');
+    }
+    if (activeTarget && requestedTarget && canonicalTarget !== activeTarget) {
       throw new Error(`TARGET_LOCKED: current turn is running on ${activeTarget}`);
+    }
+    if (options.target !== undefined) {
+      this.options.store.sessions.update(sessionId, { target: canonicalTarget });
+      const updatedSession = this.options.store.sessions.get(sessionId);
+      if (updatedSession) this.emit({ type: 'session', sessionId, at: Date.now(), data: updatedSession });
     }
     const existingQueue = this.queues.get(sessionId);
     if (existingQueue?.running && existingQueue.items.length >= this.maxQueuePerSession) {
@@ -644,7 +700,7 @@ export class SessionManager {
           text,
           traceId,
           tags: options.tags ?? session.tags,
-          target: options.target,
+          target: canonicalTarget || undefined,
           recentMessages,
         });
     this.emit({ type: 'route', sessionId, turnId, at: Date.now(), data: decision });
@@ -1194,7 +1250,9 @@ export class SessionManager {
       return;
     }
     const envelopeSessionId = (envelope.payload as { sessionId?: unknown } | undefined)?.sessionId;
-    if (typeof envelopeSessionId === 'string') this.touchRemote(envelopeSessionId);
+    if (typeof envelopeSessionId === 'string' && REMOTE_PROGRESS_EVENTS.has(envelope.type)) {
+      this.touchRemote(envelopeSessionId, envelope.type);
+    }
     switch (envelope.type) {
       case 'session.open':
         await this.handleSessionOpen(envelope, peerId);
@@ -2416,6 +2474,8 @@ export class SessionManager {
         promptId: item.promptId,
         startedAt: Date.now(),
         lastActivityAt: Date.now(),
+        state: 'running',
+        terminalAt: undefined,
       };
       this.remoteOutbound.set(sessionId, remote);
     } else {
@@ -2424,7 +2484,10 @@ export class SessionManager {
       remote.promptId = item.promptId;
       remote.startedAt = Date.now();
       remote.lastActivityAt = Date.now();
+      remote.state = 'running';
+      remote.terminalAt = undefined;
     }
+    if (!remote) return;
     this.armRemoteTimeout(sessionId, remote);
     const session = this.options.store.sessions.get(sessionId);
     const promptPayload: PayloadByType['prompt'] = {
@@ -2454,6 +2517,7 @@ export class SessionManager {
   }
 
   private armRemoteTimeout(sessionId: string, remote: RemoteOutbound): void {
+    if (remote.state !== 'running') return;
     if (remote.timer) clearTimeout(remote.timer);
     remote.lastActivityAt = Date.now();
     remote.timer = setTimeout(() => this.onRemoteTimeout(sessionId, remote.turnId), this.executionTimeoutMs);
@@ -2468,15 +2532,38 @@ export class SessionManager {
     }
   }
 
-  private touchRemote(sessionId: string): void {
+  private settleRemote(remote: RemoteOutbound, state: 'done' | 'error' | 'cancelled'): boolean {
+    if (remote.state !== 'running') return false;
+    remote.state = state;
+    remote.terminalAt = Date.now();
+    if (remote.timer) {
+      clearTimeout(remote.timer);
+      remote.timer = undefined;
+    }
+    return true;
+  }
+
+  private touchRemote(sessionId: string, type: MessageType): void {
+    if (!REMOTE_PROGRESS_EVENTS.has(type)) return;
     const remote = this.remoteOutbound.get(sessionId);
-    if (!remote) return;
+    if (!remote || remote.state !== 'running') return;
     this.armRemoteTimeout(sessionId, remote);
   }
 
   private onRemoteTimeout(sessionId: string, turnId: string): void {
     const remote = this.remoteOutbound.get(sessionId);
-    if (!remote || remote.turnId !== turnId) return;
+    if (!remote || remote.turnId !== turnId || remote.state !== 'running') return;
+    const session = this.options.store.sessions.get(sessionId);
+    if (session && isTerminal(session.status)) {
+      this.settleRemote(remote, session.status === 'done' ? 'done' : 'error');
+      return;
+    }
+    const turn = this.options.store.turns.get(turnId);
+    if (turn && ['done', 'error', 'cancelled', 'interrupted'].includes(turn.status)) {
+      this.settleRemote(remote, turn.status === 'done' ? 'done' : 'error');
+      return;
+    }
+    if (!this.settleRemote(remote, 'error')) return;
     this.clearRemoteTimeout(sessionId);
     this.remoteOutbound.delete(sessionId);
     this.failPendingOutbox(sessionId, remote.peerId);
@@ -2627,6 +2714,22 @@ export class SessionManager {
       this.log.debug('late done ignored', { sessionId, turnId: payload.turnId, currentTurn });
       return;
     }
+    if (remote) {
+      if (!this.settleRemote(remote, 'done')) {
+        this.log.debug('late done ignored after terminal', {
+          sessionId,
+          turnId: payload.turnId ?? currentTurn,
+          state: remote.state,
+        });
+        return;
+      }
+    } else {
+      const session = this.options.store.sessions.get(sessionId);
+      if (session && isTerminal(session.status)) {
+        this.log.debug('late done ignored after session terminal', { sessionId, status: session.status });
+        return;
+      }
+    }
     this.clearRemoteTimeout(sessionId);
     const draft = this.drafts.get(this.draftKey(sessionId, payload.turnId ?? currentTurn ?? 'legacy'));
     if (draft && payload.textLength !== undefined && payload.textLength < draft.text.length) {
@@ -2672,6 +2775,18 @@ export class SessionManager {
     if (turnId && remote?.turnId && turnId !== remote.turnId) {
       this.log.debug('late remote error ignored', { sessionId, turnId, currentTurn: remote.turnId });
       return;
+    }
+    if (remote) {
+      if (remote.state === 'done' || !this.settleRemote(remote, 'error')) {
+        this.log.debug('late remote error ignored after terminal', { sessionId, turnId, state: remote.state });
+        return;
+      }
+    } else {
+      const session = this.options.store.sessions.get(sessionId);
+      if (session && isTerminal(session.status)) {
+        this.log.debug('late remote error ignored after session terminal', { sessionId, status: session.status });
+        return;
+      }
     }
     this.clearPendingPrompt(sessionId);
     this.clearRemoteTimeout(sessionId);
@@ -3699,7 +3814,9 @@ export class SessionManager {
     execution.sink.done(result.text, turn);
     execution.turn = undefined;
     execution.idleTimer = setTimeout(() => {
-      this.finishExecution(execution, new Error('session idle timeout'));
+      // The turn already completed; idle cleanup must not emit a turn-level
+      // error or re-arm the upstream remote timeout.
+      this.finishExecution(execution, new Error('session idle timeout'), 'error', false);
     }, execution.idleTtlMs);
     execution.idleTimer.unref?.();
   }

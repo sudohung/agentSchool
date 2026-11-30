@@ -1,6 +1,18 @@
+function storageGet(key) {
+  try { return localStorage.getItem(key) || ''; } catch { return ''; }
+}
+
+function storageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* storage unavailable */ }
+}
+
+function storageRemove(key) {
+  try { localStorage.removeItem(key); } catch { /* storage unavailable */ }
+}
+
 function loadTargetBySession() {
   try {
-    const raw = JSON.parse(localStorage.getItem('x-targets') || '{}');
+    const raw = JSON.parse(storageGet('x-targets') || '{}');
     return new Map(Object.entries(raw && typeof raw === 'object' ? raw : {}));
   } catch {
     return new Map();
@@ -9,7 +21,7 @@ function loadTargetBySession() {
 
 function persistTargets() {
   try {
-    localStorage.setItem('x-targets', JSON.stringify(Object.fromEntries(state.targetBySession)));
+    storageSet('x-targets', JSON.stringify(Object.fromEntries(state.targetBySession)));
   } catch {
     // localStorage may be unavailable in private modes
   }
@@ -18,7 +30,7 @@ function persistTargets() {
 const DEFAULT_AGENT_PALETTE = ['#6b7cff', '#22c3a6', '#f59e0b', '#ec4899', '#06b6d4', '#a78bfa', '#84cc16'];
 
 const state = {
-  token: localStorage.getItem('x-token') || '',
+  token: storageGet('x-token'),
   interactions: new Map(),
   targetBySession: loadTargetBySession(),
   ws: null,
@@ -316,7 +328,8 @@ async function api(path, options = {}) {
   });
   const data = await response.json().catch(() => ({}));
   if (response.status === 401) {
-    localStorage.removeItem('x-token');
+    storageRemove('x-token');
+    storageRemove('x-token-expires');
     state.token = '';
     location.replace('/');
     throw new Error(data.error || '登录已失效');
@@ -354,7 +367,8 @@ function connect() {
     $('connectBtn').textContent = '连接';
     $('nodeInfo').textContent = '未连接';
     if (event.code === 4001) {
-      localStorage.removeItem('x-token');
+      storageRemove('x-token');
+      storageRemove('x-token-expires');
       state.token = '';
       location.replace('/');
       return;
@@ -531,6 +545,8 @@ async function deleteSession(sessionId) {
   if (!confirm('删除该会话及其本地消息？')) return;
   try {
     await api(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+    state.targetBySession.delete(sessionId);
+    persistTargets();
     if (state.currentSessionId === sessionId) clearChat();
     await refreshSessions();
     toast('会话已删除');
@@ -1271,9 +1287,13 @@ function handleMessage(message) {
       if (message.data?.deleted) {
         if (state.currentSessionId === message.sessionId) clearChat();
         refreshSessions();
-      } else if (state.currentSessionId === message.sessionId && message.data?.title) {
+      } else if (state.currentSessionId === message.sessionId) {
         state.currentSession = { ...(state.currentSession || {}), ...message.data };
-        $('chatTitle').textContent = message.data.title;
+        if (message.data?.title) $('chatTitle').textContent = message.data.title;
+        if (typeof message.data?.target === 'string') {
+          renderTargetOptions(state.capabilities);
+          $('target').value = preferredTarget(message.sessionId);
+        }
         refreshSessions();
       }
       break;
@@ -1323,8 +1343,9 @@ function handleMessage(message) {
       if (message.turnId) state.assistantTurnId = message.turnId;
       const el = ensureAssistant();
       applyAgentColor(el, agentForTurn(state.assistantTurnId));
-      if (!state.assistantText && message.data && message.data.text) {
-        state.assistantText = message.data.text;
+      const serverText = message.data?.text || '';
+      if (serverText && serverText.length >= state.assistantText.length) {
+        state.assistantText = serverText;
       }
       flushAssistantRender(el);
       updateProcessSummary(el, true);
@@ -1376,6 +1397,9 @@ function defaultTarget(entries = state.capabilities) {
 
 function preferredTarget(sessionId) {
   if (!sessionId) return defaultTarget();
+  if (state.currentSession?.id === sessionId && typeof state.currentSession.target === 'string') {
+    return state.currentSession.target;
+  }
   if (state.targetBySession.has(sessionId)) return state.targetBySession.get(sessionId) || '';
   return defaultTarget();
 }
@@ -1503,7 +1527,7 @@ $('connectBtn').onclick = async () => {
   try {
     await verifyToken(token);
     state.token = token;
-    localStorage.setItem('x-token', token);
+    storageSet('x-token', token);
     connect();
   } catch (error) {
     toast(error.message);
@@ -1597,14 +1621,12 @@ async function submitMessage(mode = 'queue') {
     ? state.currentSession?.turnId || crypto.randomUUID()
     : crypto.randomUUID();
   const target = $('target').value.trim();
-  state.targetBySession.set(sessionId, target);
-  persistTargets();
   const outgoingText = state.quote ? quotePrompt(state.quote, text) : text;
   const sent = send({
     type: 'message',
     sessionId,
     text: outgoingText,
-    target: target || undefined,
+    target,
     mode: effectiveMode,
     turnId,
   });
@@ -1815,12 +1837,58 @@ $('input').addEventListener('keydown', (event) => {
   }
 });
 
-$('target').addEventListener('change', () => {
+$('target').addEventListener('change', async () => {
   if (!state.currentSessionId) return;
+  const sessionId = state.currentSessionId;
   const target = $('target').value.trim();
-  state.targetBySession.set(state.currentSessionId, target);
-  persistTargets();
+  const previous = preferredTarget(sessionId);
+  try {
+    const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ target }),
+    });
+    state.currentSession = data.session;
+    state.targetBySession.delete(sessionId);
+    persistTargets();
+    renderTargetOptions(state.capabilities);
+    $('target').value = preferredTarget(sessionId);
+  } catch (error) {
+    $('target').value = previous;
+    toast(error.message);
+  }
 });
+
+window.addEventListener('storage', (event) => {
+  if (event.key === 'x-token') {
+    const next = event.newValue || '';
+    if (!next) {
+      state.token = '';
+      location.replace('/');
+      return;
+    }
+    if (next !== state.token) location.reload();
+    return;
+  }
+  if (event.key === 'x-token-expires') {
+    scheduleWebExpiry();
+  }
+});
+
+let webExpiryTimer = null;
+function scheduleWebExpiry() {
+  if (webExpiryTimer) clearTimeout(webExpiryTimer);
+  const expiresAt = Number(storageGet('x-token-expires') || 0);
+  if (!expiresAt) return;
+  const delay = expiresAt - Date.now();
+  if (delay <= 0) {
+    storageRemove('x-token');
+    storageRemove('x-token-expires');
+    location.replace('/');
+    return;
+  }
+  webExpiryTimer = setTimeout(scheduleWebExpiry, Math.min(delay, 2_147_000_000));
+  webExpiryTimer.unref?.();
+}
 
 async function boot() {
   if (!state.token) {
@@ -1830,12 +1898,14 @@ async function boot() {
   try {
     await verifyToken(state.token);
   } catch {
-    localStorage.removeItem('x-token');
+    storageRemove('x-token');
+    storageRemove('x-token-expires');
     state.token = '';
     location.replace('/');
     return;
   }
   $('token').value = state.token;
+  scheduleWebExpiry();
   connect();
 }
 

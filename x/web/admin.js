@@ -1,5 +1,17 @@
+function adminStorageGet(key) {
+  try { return localStorage.getItem(key) || ''; } catch { return ''; }
+}
+
+function adminStorageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* storage unavailable */ }
+}
+
+function adminStorageRemove(key) {
+  try { localStorage.removeItem(key); } catch { /* storage unavailable */ }
+}
+
 const state = {
-  token: localStorage.getItem('x-admin-token') || '',
+  token: adminStorageGet('x-admin-token'),
   editingAgentId: null,
   expired: false,
 };
@@ -22,8 +34,8 @@ function forceAdminLogout() {
   if (state.expired) return;
   state.expired = true;
   state.token = '';
-  localStorage.removeItem('x-admin-token');
-  localStorage.removeItem('x-admin-token-expires');
+  adminStorageRemove('x-admin-token');
+  adminStorageRemove('x-admin-token-expires');
   document.body.classList.add('admin-expired');
   const content = $('adminContent');
   if (content) content.classList.add('hidden');
@@ -144,7 +156,7 @@ async function confirmTotp() {
     });
     if (data.adminToken) {
       state.token = data.adminToken;
-      localStorage.setItem('x-admin-token', data.adminToken);
+      adminStorageSet('x-admin-token', data.adminToken);
     }
     totpSetupId = '';
     $('totpSetup').classList.add('hidden');
@@ -777,8 +789,8 @@ document.addEventListener('click', (event) => {
 }, true);
 
 $('logoutBtn').onclick = () => {
-  localStorage.removeItem('x-admin-token');
-  localStorage.removeItem('x-admin-token-expires');
+  adminStorageRemove('x-admin-token');
+  adminStorageRemove('x-admin-token-expires');
   state.token = '';
   location.replace('/');
 };
@@ -786,7 +798,7 @@ $('logoutBtn').onclick = () => {
 let adminExpiryTimer = null;
 function scheduleAdminExpiry() {
   if (adminExpiryTimer) clearTimeout(adminExpiryTimer);
-  const expiresAt = Number(localStorage.getItem('x-admin-token-expires') || 0);
+  const expiresAt = Number(adminStorageGet('x-admin-token-expires') || 0);
   if (!expiresAt) return;
   const delay = expiresAt - Date.now();
   if (delay <= 0) {
@@ -795,7 +807,7 @@ function scheduleAdminExpiry() {
   }
   adminExpiryTimer = setTimeout(() => {
     adminExpiryTimer = null;
-    const currentExpiry = Number(localStorage.getItem('x-admin-token-expires') || 0);
+    const currentExpiry = Number(adminStorageGet('x-admin-token-expires') || 0);
     if (currentExpiry > Date.now()) {
       scheduleAdminExpiry();
       return;
@@ -816,11 +828,26 @@ async function boot() {
     setupAdminNav();
     await loadAll();
   } catch (error) {
-    localStorage.removeItem('x-admin-token');
+    adminStorageRemove('x-admin-token');
     state.token = '';
     location.replace('/');
   }
 }
+
+window.addEventListener('storage', (event) => {
+  if (event.key === 'x-admin-token') {
+    const next = event.newValue || '';
+    if (!next) {
+      forceAdminLogout();
+      return;
+    }
+    if (next !== state.token) location.reload();
+    return;
+  }
+  if (event.key === 'x-admin-token-expires') {
+    scheduleAdminExpiry();
+  }
+});
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && state.token && !state.expired) loadAdmin().catch(() => {});

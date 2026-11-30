@@ -40,6 +40,7 @@ export interface SessionRecord {
   contextState?: string;
   channel: SessionChannel;
   externalRef?: string;
+  target?: string;
   profileId?: string;
   provider?: string;
   agentSessionId?: string;
@@ -244,6 +245,7 @@ export interface CreateSessionInput {
   contextState?: string;
   channel?: SessionChannel;
   externalRef?: string;
+  target?: string;
   profileId?: string;
   provider?: string;
   agentSessionId?: string;
@@ -272,6 +274,7 @@ export class SessionStore {
       contextState: input.contextState,
       channel: input.channel ?? 'web',
       externalRef: input.externalRef,
+      target: input.target,
       profileId: input.profileId,
       provider: input.provider,
       agentSessionId: input.agentSessionId,
@@ -286,9 +289,9 @@ export class SessionStore {
       .prepare(
         `INSERT INTO sessions (
           id, owner_node, peer_id, remote_session_id, remote_agent_id, remote_instance_id, remote_profile_id, title, tags, status, context_state,
-          created_at, updated_at, channel, external_ref, profile_id, provider, agent_session_id,
+          created_at, updated_at, channel, external_ref, target, profile_id, provider, agent_session_id,
           queue_state, turn_id, origin, depth
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.id,
@@ -306,6 +309,7 @@ export class SessionStore {
         record.updatedAt,
         record.channel,
         record.externalRef ?? null,
+        record.target ?? null,
         record.profileId ?? null,
         record.provider ?? null,
         record.agentSessionId ?? null,
@@ -326,7 +330,7 @@ export class SessionStore {
     this.db
       .prepare(
         `UPDATE sessions SET peer_id=?, remote_session_id=?, remote_agent_id=?, remote_instance_id=?, remote_profile_id=?, title=?, tags=?, status=?, context_state=?,
-          channel=?, external_ref=?, profile_id=?, provider=?, agent_session_id=?, queue_state=?, turn_id=?, origin=?, depth=?, updated_at=?
+          channel=?, external_ref=?, target=?, profile_id=?, provider=?, agent_session_id=?, queue_state=?, turn_id=?, origin=?, depth=?, updated_at=?
          WHERE id = ?`,
       )
       .run(
@@ -341,6 +345,7 @@ export class SessionStore {
         next.contextState ?? null,
         next.channel,
         next.externalRef ?? null,
+        next.target ?? null,
         next.profileId ?? null,
         next.provider ?? null,
         next.agentSessionId ?? null,
@@ -403,6 +408,7 @@ function mapSession(row: Record<string, unknown>): SessionRecord {
     contextState: row.context_state ? String(row.context_state) : undefined,
     channel: (row.channel as SessionChannel) ?? 'web',
     externalRef: row.external_ref ? String(row.external_ref) : undefined,
+    target: row.target === null || row.target === undefined ? undefined : String(row.target),
     profileId: row.profile_id ? String(row.profile_id) : undefined,
     provider: row.provider ? String(row.provider) : undefined,
     agentSessionId: row.agent_session_id ? String(row.agent_session_id) : undefined,

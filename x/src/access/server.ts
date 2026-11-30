@@ -44,6 +44,7 @@ interface WsClientMetrics {
   bytesOut: number;
   lastSeenAt: number;
   lastMessageType?: string;
+  awaitingPong?: boolean;
 }
 
 function rawSize(raw: unknown): number {
@@ -81,6 +82,7 @@ export class AccessServer {
   private wsBytesIn = 0;
   private wsBytesOut = 0;
   private readonly totpSetups = new Map<string, { secret: string; expiresAt: number }>();
+  private wsKeepaliveTimer?: NodeJS.Timeout;
   private unsubscribe?: () => void;
 
   constructor(private readonly options: AccessServerOptions) {
@@ -151,6 +153,18 @@ export class AccessServer {
     });
 
     this.unsubscribe = this.options.sessions.subscribe((event) => this.broadcast(event));
+    this.wsKeepaliveTimer = setInterval(() => {
+      for (const [ws, metrics] of [...this.clients.entries()]) {
+        if (metrics.awaitingPong) {
+          try { ws.terminate(); } catch { /* ignore */ }
+          this.clients.delete(ws);
+          continue;
+        }
+        metrics.awaitingPong = true;
+        try { ws.ping(); } catch { /* closed */ }
+      }
+    }, 25000);
+    this.wsKeepaliveTimer.unref?.();
 
     await Promise.all([
       listen(this.server, config.port, config.host),
@@ -162,6 +176,10 @@ export class AccessServer {
 
   async stop(): Promise<void> {
     this.unsubscribe?.();
+    if (this.wsKeepaliveTimer) {
+      clearInterval(this.wsKeepaliveTimer);
+      this.wsKeepaliveTimer = undefined;
+    }
     this.eventLoopDelay.disable();
     for (const client of this.clients.keys()) {
       try {
@@ -199,6 +217,11 @@ export class AccessServer {
       bytesIn: 0,
       bytesOut: 0,
       lastSeenAt: Date.now(),
+      awaitingPong: false,
+    });
+    ws.on('pong', () => {
+      const metrics = this.clients.get(ws);
+      if (metrics) metrics.awaitingPong = false;
     });
     ws.on('error', (error) => {
       const metrics = this.clients.get(ws);
@@ -471,10 +494,16 @@ export class AccessServer {
         const sessionId = decodeURIComponent(parts[2]);
         const body = await this.readJson(req);
         try {
+          if (typeof body.target === 'string') {
+            const session = this.options.sessions.setSessionTarget(sessionId, body.target);
+            return this.json(res, 200, { session });
+          }
           const session = this.options.sessions.renameSession(sessionId, String(body.title ?? ''));
           return this.json(res, 200, { session });
         } catch (error) {
-          return this.json(res, 400, { error: (error as Error).message });
+          const message = (error as Error).message;
+          const status = message.startsWith('TARGET_LOCKED') ? 409 : message === 'TARGET_UNAVAILABLE' ? 400 : 400;
+          return this.json(res, status, { error: message });
         }
       }
       if (method === 'POST' && url.pathname === '/api/sessions') {

@@ -497,6 +497,35 @@ describe('session rename', () => {
   });
 });
 
+describe('session target', () => {
+  it('persists a target on the session for other browsers', async () => {
+    const { node } = await setupNode();
+    const headers = { authorization: 'Bearer secret-token', 'content-type': 'application/json' };
+    const base = `http://127.0.0.1:${node.port}`;
+    const created = await fetch(`${base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ title: 'target session' }),
+    });
+    const { session } = (await created.json()) as { session: { id: string } };
+    const saved = await fetch(`${base}/api/sessions/${session.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ target: 'local:oc-1' }),
+    });
+    expect(saved.status).toBe(200);
+    expect(((await saved.json()) as { session: { target: string } }).session.target).toBe('local:oc-1');
+    expect(node.sessions.getSession(session.id)?.target).toBe('local:oc-1');
+    const auto = await fetch(`${base}/api/sessions/${session.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ target: '' }),
+    });
+    expect(auto.status).toBe(200);
+    expect(((await auto.json()) as { session: { target: string } }).session.target).toBe('');
+  });
+});
+
 describe('session deletion', () => {
   it('deletes a session and its messages through the HTTP API', async () => {
     const { node } = await setupNode();

@@ -331,6 +331,7 @@ function ensureColumns(db: Database): void {
   const additions: [string, string][] = [
     ['channel', "TEXT NOT NULL DEFAULT 'web'"],
     ['external_ref', 'TEXT'],
+    ['target', 'TEXT'],
     ['remote_agent_id', 'TEXT'],
     ['remote_instance_id', 'TEXT'],
     ['remote_profile_id', 'TEXT'],

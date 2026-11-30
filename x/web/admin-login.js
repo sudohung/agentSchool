@@ -22,12 +22,15 @@ async function verify(token, code) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || (response.status === 401 ? 'Token 或验证码错误' : `验证失败（HTTP ${response.status}）`));
     if (!data.adminToken) throw new Error('服务端未返回管理会话');
-    localStorage.setItem('x-admin-token', data.adminToken);
-    if (data.expiresAt) localStorage.setItem('x-admin-token-expires', String(data.expiresAt));
-    else localStorage.removeItem('x-admin-token-expires');
+    try {
+      localStorage.setItem('x-admin-token', data.adminToken);
+      if (data.expiresAt) localStorage.setItem('x-admin-token-expires', String(data.expiresAt));
+      else localStorage.removeItem('x-admin-token-expires');
+    } catch { /* storage unavailable */ }
     location.replace('/admin.html');
   } catch (error) {
-    localStorage.removeItem('x-admin-token'); showError(error.message); setLoading(false); tokenInput.focus();
+    try { localStorage.removeItem('x-admin-token'); } catch { /* ignore */ }
+    showError(error.message); setLoading(false); tokenInput.focus();
   }
 }
 document.getElementById('loginForm').onsubmit = async (event) => {
@@ -43,7 +46,8 @@ async function boot() {
   if (new URLSearchParams(location.search).get('expired') === '1') {
     showError('管理会话已过期，请重新登录');
   }
-  const adminToken = localStorage.getItem('x-admin-token') || '';
+  let adminToken = '';
+  try { adminToken = localStorage.getItem('x-admin-token') || ''; } catch { /* ignore */ }
   if (!adminToken) return;
   try {
     const response = await fetch('/api/admin/identity', { headers: { authorization: `Bearer ${adminToken}` } });

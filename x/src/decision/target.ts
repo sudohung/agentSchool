@@ -25,6 +25,10 @@ export function parseTarget(target: string): ParsedTarget | undefined {
   return { kind: 'local', agentId: raw };
 }
 
+export function localTarget(agentId: string): string {
+  return `local:${encodeURIComponent(agentId)}`;
+}
+
 export function peerTarget(peerId: string, agentId?: string): string {
   return agentId
     ? `peer:${encodeURIComponent(peerId)}/${encodeURIComponent(agentId)}`
