@@ -647,3 +647,45 @@
 - [x] FIX-057 粗细按流量百分比、hover 展示数字
 - [x] FIX-057 无管理端访问停止，恢复访问继续
 - [x] FIX-057 不可见/后台暂停与并发上限
+
+## Round 19（Agent 染色与实例 ID 唯一性）
+
+### FIX-058: Agent 染色改为 X ID + Agent 实例 ID 的 MD5 映射
+
+**File**: `web/md5.js`, `web/app.js`, `web/chat.html`, `src/config/config.ts`, `src/access/server.ts`, `web/admin.html`, `web/admin.js`, `tests/admin.test.ts`
+
+**Problem**: Agent 颜色由完整 agentKey 做简单 hash，并且管理端提供可配置 palette，规则不稳定且需要额外 admin 模块。
+
+**Fix**: 移除管理端 Agent 配色模块、配置字段、接口和 WebSocket `agent.colors` 广播；Web 使用 `xId + agent instanceId` 的 MD5 前 8 位映射固定色板。local agent 使用当前 X nodeId，peer agent 使用对端 peerId。已修复。
+
+### FIX-059: Agent 管理允许重复实例 ID 静默覆盖
+
+**File**: `src/access/server.ts`, `web/admin.js`, `web/admin.html`, `tests/admin.test.ts`
+
+**Problem**: `POST /api/admin/agents` 同时承担新增和更新，输入已存在的 Profile ID 会静默更新；新增 Profile 也可以复用其他 Agent 的实例 ID，容易打乱实例配置。
+
+**Fix**: 新增请求增加 `mode=create|update`。create 遇到已存在 Profile 返回 409；update 找不到 Profile 返回 404；create 使用其他 Profile 的 instanceId 返回 409；update 只有变更到他人 instanceId 才拒绝，保留已有同实例多 Profile 配置的兼容性。管理端默认实例 ID 改为全局唯一语义。已修复。
+
+### Round 19 清单
+
+- [x] FIX-058 MD5(X ID + Agent 实例 ID) 稳定染色
+- [x] FIX-058 移除 Admin 配色模块与配置
+- [x] FIX-059 create/update 模式区分
+- [x] FIX-059 重复实例 ID 与静默覆盖拦截
+
+## Round 20（前端双主题配色）
+
+### FIX-060: 前端只有单一深色风格，缺少可切换配饰主题
+
+**File**: `web/theme.js`, `web/chat.html`, `web/admin.html`, `web/web-login.html`, `web/admin-login.html`, `web/styles.css`
+
+**Problem**: Web 对话、管理端和登录页只有默认深色配色，无法按偏好切换更轻盈或更专业的界面风格。
+
+**Fix**: 新增 `theme.js`，用 `localStorage.x-theme` 持久化并在页面间同步主题；在对话、管理端和登录页增加“曜石 / 春风 / 科技”切换器。新增两套配饰主题：`spring` 使用薄荷绿、暖杏色和柔和光晕，`tech` 使用深海军蓝、青色网格和更克制的边框/圆角。已修复。
+
+### Round 20 清单
+
+- [x] FIX-060 主题切换与持久化
+- [x] FIX-060 春风轻盈配色
+- [x] FIX-060 科技严谨配色
+- [x] FIX-060 对话/管理端/登录页统一生效

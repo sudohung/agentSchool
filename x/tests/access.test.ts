@@ -710,6 +710,7 @@ describe('built-in decision agent admin API', () => {
       headers,
       body: JSON.stringify({
         id: 'x-router',
+        mode: 'update',
         instanceId: 'hacked',
         baseUrl: fake.url,
         tags: ['hacked'],

@@ -473,6 +473,12 @@ describe('federation', () => {
       'B agent healthy',
     );
     await waitForEventStream(fakeB);
+    let healthy = false;
+    for (let attempt = 0; attempt < 5 && !healthy; attempt += 1) {
+      healthy = await nodeB.pool.testProfile('oc-b');
+      if (!healthy) await sleep(100);
+    }
+    expect(healthy).toBe(true);
 
     const localId = 'x-restart-a~restart-session';
     nodeB.store.sessions.create({

@@ -14,7 +14,7 @@ import type { SessionManager, SessionEvent } from '../session/sessionManager';
 import type { PeerManager } from '../connection/peerManager';
 import type { PeerConfigStore } from '../config/peerConfigStore';
 import type { ProfileConfigStore } from '../config/profileConfigStore';
-import { BUILTIN_DECISION_INSTANCE_ID, DEFAULT_AGENT_COLOR_PALETTE, isBuiltinDecisionProfile, saveAdminTotpEnabled, saveAdminTotpSecret, saveAgentColorPalette, type AgentProfileConfig } from '../config/config';
+import { BUILTIN_DECISION_INSTANCE_ID, isBuiltinDecisionProfile, saveAdminTotpEnabled, saveAdminTotpSecret, type AgentProfileConfig } from '../config/config';
 import { fingerprintOfPublicKey } from '../connection/crypto';
 import QRCode from 'qrcode';
 import { generateTotpSecret, totpUri, verifyTotp } from './totp';
@@ -268,7 +268,6 @@ export class AccessServer {
       nodeId: this.options.config.nodeId,
       capabilities: this.options.registry.snapshot(),
       peers: this.options.peers.getActivePeerIds(),
-      agentColorPalette: this.agentPalette(),
     });
     this.send(ws, {
       type: 'interaction.snapshot',
@@ -463,26 +462,6 @@ export class AccessServer {
         this.options.config.adminTotpEnabled = false;
         this.totpSetups.clear();
         return this.json(res, 200, { ok: true, totpRequired: false });
-      }
-      if (method === 'GET' && url.pathname === '/api/admin/ui/agent-colors') {
-        return this.json(res, 200, { palette: this.agentPalette() });
-      }
-      if (method === 'POST' && url.pathname === '/api/admin/ui/agent-colors') {
-        const body = await this.readJson(req);
-        const palette = Array.isArray(body.palette)
-          ? body.palette.map((color) => String(color).trim().toLowerCase()).filter(Boolean)
-          : [];
-        if (palette.length < 1 || palette.length > 24 || palette.some((color) => !/^#[0-9a-f]{6}$/i.test(color))) {
-          return this.json(res, 400, { error: 'palette must be 1-24 hex colors like #6b7cff' });
-        }
-        try {
-          saveAgentColorPalette(this.options.config.configDir, palette);
-        } catch (error) {
-          return this.json(res, 500, { error: (error as Error).message });
-        }
-        this.options.config.agentColorPalette = palette;
-        this.broadcastAgentPalette();
-        return this.json(res, 200, { palette });
       }
       if (method === 'GET' && url.pathname === '/api/interactions') {
         const status = url.searchParams.get('status');
@@ -695,12 +674,29 @@ export class AccessServer {
         if ('error' in parsed) {
           return this.json(res, 400, { error: parsed.error });
         }
+        const profile = this.withBuiltinProfile(parsed.profile);
+        const existing = this.options.pool.getProfile(profile.id);
+        if (parsed.mode === 'create' && existing) {
+          return this.json(res, 409, { error: `agent ${profile.id} already exists; use update mode` });
+        }
+        if (parsed.mode === 'update' && !existing) {
+          return this.json(res, 404, { error: `agent ${profile.id} not found` });
+        }
+        const instanceConflict = this.options.pool.listProfiles().find(
+          (candidate) => candidate.id !== profile.id && candidate.instanceId === profile.instanceId,
+        );
+        const changesInstance = !existing || existing.instanceId !== profile.instanceId;
+        if (instanceConflict && (parsed.mode === 'create' || changesInstance)) {
+          return this.json(res, 409, {
+            error: `agent instance id ${profile.instanceId} is already used by ${instanceConflict.id}`,
+          });
+        }
         try {
-          this.options.pool.upsertProfile(this.withBuiltinProfile(parsed.profile));
+          this.options.pool.upsertProfile(profile);
           this.options.profileConfigs.save(this.options.pool.exportProfiles());
           this.afterPoolChange();
           return this.json(res, 201, {
-            profile: this.options.pool.listProfiles().find((profile) => profile.id === parsed.profile.id),
+            profile: this.options.pool.listProfiles().find((item) => item.id === profile.id),
           });
         } catch (error) {
           return this.json(res, 409, { error: (error as Error).message });
@@ -988,11 +984,15 @@ export class AccessServer {
     }
   }
 
-  private parseProfileInput(body: Record<string, unknown>): { profile: AgentProfileConfig } | { error: string } {
+  private parseProfileInput(body: Record<string, unknown>): { profile: AgentProfileConfig; mode: 'create' | 'update' } | { error: string } {
     const id = typeof body.id === 'string' ? body.id.trim() : '';
     const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim().replace(/\/+$/, '') : '';
     if (!id) return { error: 'id is required' };
     if (!baseUrl) return { error: 'baseUrl is required' };
+    if (body.mode !== undefined && body.mode !== 'create' && body.mode !== 'update') {
+      return { error: 'mode must be create or update' };
+    }
+    const mode = body.mode === 'update' ? 'update' : 'create';
     try {
       const url = new URL(baseUrl);
       if (url.protocol !== 'http:' && url.protocol !== 'https:') {
@@ -1019,6 +1019,7 @@ export class AccessServer {
       return { error: 'maxConcurrency must be a positive number' };
     }
     return {
+      mode,
       profile: {
         id,
         instanceId: typeof body.instanceId === 'string' && body.instanceId.trim() ? body.instanceId.trim() : id,
@@ -1129,17 +1130,6 @@ export class AccessServer {
     this.cleanupAdminSessions();
     this.adminSessions.set(adminToken, expiresAt);
     return this.json(res, 200, { adminToken, expiresAt });
-  }
-
-  private agentPalette(): string[] {
-    const palette = this.options.config.agentColorPalette;
-    return palette && palette.length > 0 ? [...palette] : [...DEFAULT_AGENT_COLOR_PALETTE];
-  }
-
-  private broadcastAgentPalette(): void {
-    for (const client of this.clients.keys()) {
-      this.send(client, { type: 'agent.colors', palette: this.agentPalette() });
-    }
   }
 
   private totpEnabled(): boolean {

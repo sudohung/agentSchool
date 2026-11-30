@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>X · Agent 协作节点</title>
-<link rel="stylesheet" href="styles.css?v=22">
+<link rel="stylesheet" href="styles.css?v=23">
+<script src="theme.js?v=1"></script>
 </head>
 <body class="chat-page">
 <header class="topbar">
@@ -16,6 +17,11 @@
     </div>
   </div>
   <div class="token-box">
+    <div class="theme-switch" role="group" aria-label="界面主题">
+      <button type="button" data-theme-choice="default" aria-pressed="true">曜石</button>
+      <button type="button" data-theme-choice="spring" aria-pressed="false">春风</button>
+      <button type="button" data-theme-choice="tech" aria-pressed="false">科技</button>
+    </div>
     <button id="mobileAgentBtn" class="ghost mobile-only" type="button" aria-label="选择 Agent">Agent</button>
   </div>
 </header>
@@ -126,6 +132,7 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="app.js?v=30"></script>
+<script src="md5.js?v=1"></script>
+<script src="app.js?v=31"></script>
 </body>
 </html>

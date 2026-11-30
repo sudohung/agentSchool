@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>X · 管理端</title>
-<link rel="stylesheet" href="styles.css?v=10">
+<link rel="stylesheet" href="styles.css?v=13">
+<script src="theme.js?v=1"></script>
 </head>
 <body class="admin-page">
 <header class="topbar">
@@ -17,6 +18,11 @@
   </div>
   <div class="token-box">
     <span id="adminStatus" class="status-pill idle">连接中</span>
+    <div class="theme-switch" role="group" aria-label="界面主题">
+      <button type="button" data-theme-choice="default" aria-pressed="true">曜石</button>
+      <button type="button" data-theme-choice="spring" aria-pressed="false">春风</button>
+      <button type="button" data-theme-choice="tech" aria-pressed="false">科技</button>
+    </div>
     <button id="logoutBtn" class="ghost">退出管理端</button>
   </div>
 </header>
@@ -30,7 +36,6 @@
       <button type="button" data-target="adminView">连接管理</button>
       <button type="button" data-target="agentsView">Agent 池</button>
       <button type="button" data-target="securityView">安全设置</button>
-      <button type="button" data-target="appearanceView">外观设置</button>
     </aside>
     <div class="admin-main">
 <section id="topologyView">
@@ -159,7 +164,7 @@
     <div class="panel-title" id="agentFormTitle">添加 opencode 实例</div>
     <form id="agentForm" class="agent-form">
       <label>Profile ID<input id="agentId" required placeholder="oc-java-1"></label>
-      <label>实例 ID<input id="agentInstanceId" placeholder="默认同 Profile ID；同一进程复用相同值"></label>
+      <label>实例 ID<input id="agentInstanceId" placeholder="全局唯一；默认同 Profile ID"></label>
       <label>Base URL<input id="agentBaseUrl" required placeholder="http://host:4096"></label>
       <label>Token（v1 Bearer）<input id="agentToken" type="password" autocomplete="off" placeholder="留空表示不修改 / 无 Token"></label>
       <label>密码（v1/v2 Basic）<input id="agentPassword" type="password" autocomplete="off" placeholder="OpenCode 2.x Basic Auth 密码"></label>
@@ -228,27 +233,11 @@
   </div>
 </section>
 
-<section id="appearanceView">
-  <div class="admin-head">
-    <div>
-      <h2>外观设置</h2>
-      <p class="muted">配置 Agent 消息染色的默认配色。Web 端会按 agent 自动分配颜色。</p>
-    </div>
-    <button id="refreshAppearance" class="ghost refresh-btn" type="button">刷新</button>
-  </div>
-  <div class="panel">
-    <div class="panel-title">Agent 消息配色</div>
-    <p class="muted">输入 1-24 个十六进制颜色，用逗号或空格分隔。保存后 Web 端会实时应用。</p>
-    <input id="agentPaletteInput" class="mono palette-input" type="text" placeholder="#6b7cff, #22c3a6, #f59e0b">
-    <div id="agentPalettePreview" class="agent-palette-preview"></div>
-    <div class="panel-actions"><button id="saveAgentPalette" class="primary" type="button">保存配色</button></div>
-  </div>
-</section>
     </div>
   </div>
 </div>
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 <script src="topology-flow.js?v=2"></script>
-<script src="admin.js?v=10"></script>
+<script src="admin.js?v=12"></script>
 </body>
 </html>

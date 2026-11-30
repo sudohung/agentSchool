@@ -86,7 +86,7 @@ async function api(path, options = {}) {
 }
 
 async function loadAll() {
-  await Promise.all([loadAdmin(), loadAgents(), loadTopology(), loadSecurity(), loadAppearance(), loadResources()]);
+  await Promise.all([loadAdmin(), loadAgents(), loadTopology(), loadSecurity(), loadResources()]);
 }
 
 let totpSetupId = '';
@@ -104,51 +104,6 @@ async function loadSecurity() {
   if (required || managed) $('totpSetup').classList.add('hidden');
 }
 
-async function loadAppearance() {
-  const data = await api('/api/admin/ui/agent-colors');
-  const palette = Array.isArray(data.palette) ? data.palette : [];
-  $('agentPaletteInput').value = palette.join(', ');
-  renderAgentPalettePreview(palette);
-}
-
-function renderAgentPalettePreview(palette) {
-  const box = $('agentPalettePreview');
-  box.innerHTML = '';
-  for (const color of palette) {
-    const chip = document.createElement('span');
-    chip.className = 'agent-color-chip';
-    chip.style.background = color;
-    chip.textContent = color;
-    box.appendChild(chip);
-  }
-}
-
-async function saveAgentPalette() {
-  const palette = $('agentPaletteInput').value
-    .split(/[\s,]+/)
-    .map((color) => color.trim().toLowerCase())
-    .filter(Boolean);
-  if (!palette.length || palette.some((color) => !/^#[0-9a-f]{6}$/i.test(color))) {
-    return toast('请输入 1-24 个 #RRGGBB 颜色');
-  }
-  const button = $('saveAgentPalette');
-  button.disabled = true;
-  try {
-    const data = await api('/api/admin/ui/agent-colors', {
-      method: 'POST',
-      body: JSON.stringify({ palette }),
-    });
-    renderAgentPalettePreview(data.palette || palette);
-    toast('Agent 配色已保存');
-  } catch (error) {
-    toast(error.message);
-  } finally {
-    button.disabled = false;
-  }
-}
-
-bindRefresh('refreshAppearance', loadAppearance);
-$('saveAgentPalette').onclick = saveAgentPalette;
 
 async function startTotpSetup() {
   $('enableTotp').disabled = true;
@@ -753,6 +708,7 @@ $('agentForm').onsubmit = async (event) => {
   const password = $('agentPassword').value.trim();
   const payload = {
     id: $('agentId').value.trim(),
+    mode: state.editingAgentId ? 'update' : 'create',
     instanceId: $('agentInstanceId').value.trim() || undefined,
     baseUrl: $('agentBaseUrl').value.trim(),
     version: $('agentVersion').value,

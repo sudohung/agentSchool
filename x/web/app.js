@@ -40,7 +40,7 @@ function persistSeenSessions() {
   storageSet('x-session-seen', JSON.stringify(Object.fromEntries(state.seenBySession)));
 }
 
-const DEFAULT_AGENT_PALETTE = ['#6b7cff', '#22c3a6', '#f59e0b', '#ec4899', '#06b6d4', '#a78bfa', '#84cc16'];
+const AGENT_COLOR_PALETTE = ['#6b7cff', '#22c3a6', '#f59e0b', '#ec4899', '#06b6d4', '#a78bfa', '#84cc16'];
 const INITIAL_MESSAGE_LIMIT = 5;
 const OLDER_MESSAGE_LIMIT = 20;
 
@@ -52,6 +52,7 @@ const state = {
   seenBySession: loadSeenBySession(),
   seenInitialized: false,
   ws: null,
+  nodeId: '',
   currentSessionId: null,
   currentSession: null,
   sessionLoadToken: 0,
@@ -62,7 +63,6 @@ const state = {
   sessionScope: 'local',
   sessions: [],
   capabilities: [],
-  agentPalette: [...DEFAULT_AGENT_PALETTE],
   routeByTurn: new Map(),
   sessionMessages: [],
   sessionAgents: new Map(),
@@ -540,7 +540,7 @@ function buildSessionItem(session, variant = 'strip') {
     && ['done', 'error', 'cancelled', 'interrupted', 'frozen'].includes(session.status)
     && (state.seenBySession.get(session.id) || 0) < Number(session.updatedAt || 0);
   const identity = agentForSession(session);
-  const dotColor = agentColor(identity?.key || '');
+  const dotColor = agentColor(identity);
   const dot = running || unread
     ? `<span class="session-state-dot ${running ? 'running' : 'unread'}" style="--agent-color:${dotColor}"></span>`
     : '';
@@ -1003,12 +1003,19 @@ function agentLabel(identity) {
     : `local / ${identity.instanceId || identity.agentId} / ${identity.agentId}`;
 }
 
-function agentColor(agentKey) {
-  const palette = state.agentPalette.length > 0 ? state.agentPalette : DEFAULT_AGENT_PALETTE;
-  if (!agentKey) return palette[0];
-  let hash = 0;
-  for (let i = 0; i < agentKey.length; i += 1) hash = (hash * 31 + agentKey.charCodeAt(i)) >>> 0;
-  return palette[hash % palette.length];
+function agentColor(identity) {
+  const palette = AGENT_COLOR_PALETTE;
+  if (!identity?.agentId && !identity?.instanceId) return palette[0];
+  const xId = identity.scope === 'peer' ? (identity.peerId || state.nodeId || '') : (state.nodeId || '');
+  const instanceId = identity.instanceId || identity.agentId || '';
+  const seed = `${xId}:${instanceId}`;
+  const digest = window.xMd5 ? window.xMd5(seed) : '';
+  if (!digest) {
+    let hash = 0;
+    for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+    return palette[hash % palette.length];
+  }
+  return palette[parseInt(digest.slice(0, 8), 16) % palette.length];
 }
 
 function agentForTurn(turnId) {
@@ -1052,10 +1059,14 @@ function agentForSession(session) {
 function applyAgentColor(el, identity) {
   if (!el || !el.classList.contains('assistant')) return;
   const key = identity?.key || agentIdentityKey(identity);
-  const color = agentColor(key);
+  const color = agentColor(identity);
   const label = agentLabel(identity);
   el.dataset.agentKey = key;
   el.dataset.agentLabel = label;
+  el.dataset.agentScope = identity?.scope || 'local';
+  el.dataset.agentId = identity?.agentId || '';
+  el.dataset.agentInstanceId = identity?.instanceId || identity?.agentId || '';
+  el.dataset.agentPeerId = identity?.peerId || '';
   el.style.setProperty('--agent-color', color);
   el.classList.add('agent-colored');
   const meta = el.querySelector('.msg-meta');
@@ -1067,7 +1078,14 @@ function applyAgentColor(el, identity) {
 
 function recolorAgentMessages() {
   for (const el of messagesEl.querySelectorAll('.msg.assistant')) {
-    applyAgentColor(el, { key: el.dataset.agentKey || '', agentId: '', instanceId: '' });
+    const identity = {
+      key: el.dataset.agentKey || '',
+      scope: el.dataset.agentScope || 'local',
+      agentId: el.dataset.agentId || '',
+      instanceId: el.dataset.agentInstanceId || el.dataset.agentId || '',
+      peerId: el.dataset.agentPeerId || undefined,
+    };
+    applyAgentColor(el, identity);
   }
 }
 
@@ -1575,15 +1593,11 @@ function handleMessage(message) {
     return;
   }
   if (message.type === 'hello') {
+    state.nodeId = String(message.nodeId || '');
     $('nodeInfo').textContent = `${message.nodeId} · ${(message.capabilities || []).filter((c) => c.source === 'local').length} agents · ${(message.peers || []).length} peers`;
-    if (Array.isArray(message.agentColorPalette)) state.agentPalette = message.agentColorPalette;
     renderCapabilities(message.capabilities || []);
     recolorAgentMessages();
-    return;
-  }
-  if (message.type === 'agent.colors') {
-    if (Array.isArray(message.palette)) state.agentPalette = message.palette;
-    recolorAgentMessages();
+    renderSessions();
     return;
   }
   if (message.type === 'session_created') {

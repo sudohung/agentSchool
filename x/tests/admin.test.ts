@@ -227,35 +227,47 @@ describe('admin topology API', () => {
 });
 
 
-describe('admin agent color palette', () => {
-  it('persists the default agent response palette', async () => {
+describe('admin agent instance guard', () => {
+  it('rejects duplicate instance ids and silent create-over-existing', async () => {
     const fake = await startFakeOpencode({ chunks: ['x'] });
     cleanups.push(() => fake.close());
     const node = await createTestNode({
-      nodeId: 'x-agent-colors',
+      nodeId: 'x-agent-guard',
       authToken: 'admin-token',
       agents: [{ id: 'oc-1', baseUrl: fake.url, tags: ['local'], maxConcurrency: 1 }],
     });
     cleanups.push(() => node.close());
-    writeFileSync(join(node.config.configDir, 'x.json'), JSON.stringify({ nodeId: node.nodeId, authToken: 'admin-token' }));
     const base = apiBase(node);
-    const current = await fetch(`${base}/api/admin/ui/agent-colors`, { headers: authHeaders() });
-    expect(current.status).toBe(200);
-    const currentBody = (await current.json()) as { palette: string[] };
-    expect(currentBody.palette.length).toBeGreaterThan(0);
 
-    const palette = ['#112233', '#abcdef'];
-    const save = await fetch(`${base}/api/admin/ui/agent-colors`, {
+    const duplicateInstance = await fetch(`${base}/api/admin/agents`, {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ palette }),
+      body: JSON.stringify({ id: 'oc-2', mode: 'create', baseUrl: fake.url, instanceId: 'oc-1' }),
     });
-    expect(save.status).toBe(200);
-    const loaded = await fetch(`${base}/api/admin/ui/agent-colors`, { headers: authHeaders() });
-    expect((await loaded.json()) as { palette: string[] }).toEqual({ palette });
-    const saved = JSON.parse(readFileSync(join(node.config.configDir, 'x.json'), 'utf8')) as { agentColorPalette?: string[] };
-    expect(saved.agentColorPalette).toEqual(palette);
-  });
+    expect(duplicateInstance.status).toBe(409);
+    expect(((await duplicateInstance.json()) as { error: string }).error).toContain('instance id oc-1');
+
+    const duplicateProfile = await fetch(`${base}/api/admin/agents`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ id: 'oc-1', mode: 'create', baseUrl: fake.url }),
+    });
+    expect(duplicateProfile.status).toBe(409);
+
+    const update = await fetch(`${base}/api/admin/agents`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ id: 'oc-1', mode: 'update', baseUrl: fake.url, instanceId: 'oc-1' }),
+    });
+    expect(update.status).toBe(201);
+
+    const create = await fetch(`${base}/api/admin/agents`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ id: 'oc-2', mode: 'create', baseUrl: fake.url, instanceId: 'oc-2' }),
+    });
+    expect(create.status).toBe(201);
+  }, 20000);
 });
 
 describe('admin login without TOTP', () => {
