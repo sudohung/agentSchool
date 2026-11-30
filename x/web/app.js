@@ -27,12 +27,27 @@ function persistTargets() {
   }
 }
 
+function loadSeenBySession() {
+  try {
+    const raw = JSON.parse(storageGet('x-session-seen') || '{}');
+    return new Map(Object.entries(raw && typeof raw === 'object' ? raw : {}).map(([key, value]) => [key, Number(value) || 0]));
+  } catch {
+    return new Map();
+  }
+}
+
+function persistSeenSessions() {
+  storageSet('x-session-seen', JSON.stringify(Object.fromEntries(state.seenBySession)));
+}
+
 const DEFAULT_AGENT_PALETTE = ['#6b7cff', '#22c3a6', '#f59e0b', '#ec4899', '#06b6d4', '#a78bfa', '#84cc16'];
 
 const state = {
   token: storageGet('x-token'),
   interactions: new Map(),
   targetBySession: loadTargetBySession(),
+  seenBySession: loadSeenBySession(),
+  seenInitialized: false,
   ws: null,
   currentSessionId: null,
   currentSession: null,
@@ -402,10 +417,30 @@ async function refreshSessions() {
   try {
     const data = await api(`/api/sessions?scope=${encodeURIComponent(state.sessionScope)}`);
     state.sessions = data.sessions || [];
+    initializeSeenSessions();
     renderSessions();
   } catch (error) {
     toast(error.message);
   }
+}
+
+function markSessionSeen(session) {
+  if (!session?.id) return;
+  const stamp = Number(session.updatedAt || Date.now());
+  if ((state.seenBySession.get(session.id) || 0) >= stamp) return;
+  state.seenBySession.set(session.id, stamp);
+  persistSeenSessions();
+}
+
+function initializeSeenSessions() {
+  if (state.seenInitialized) return;
+  state.seenInitialized = true;
+  for (const session of state.sessions) {
+    if (['done', 'error', 'cancelled', 'interrupted', 'frozen'].includes(session.status) && !state.seenBySession.has(session.id)) {
+      state.seenBySession.set(session.id, Number(session.updatedAt || 0));
+    }
+  }
+  persistSeenSessions();
 }
 
 function buildSessionItem(session, variant = 'strip') {
@@ -413,9 +448,21 @@ function buildSessionItem(session, variant = 'strip') {
   el.className = `${variant === 'sheet' ? 'sheet-session-item' : 'session-item'}${session.id === state.currentSessionId ? ' active' : ''}`;
   const source = session.channel === 'peer' ? 'peer:' + escapeHtml(session.peerId || '') : 'local';
   const pending = activeInteractions(session.id).length;
+  const isCurrent = session.id === state.currentSessionId;
+  if (isCurrent && ['done', 'error', 'cancelled', 'interrupted', 'frozen'].includes(session.status)) markSessionSeen(session);
+  const running = ['running', 'queued', 'waiting', 'cancelling'].includes(session.status);
+  const unread = !isCurrent
+    && ['done', 'error', 'cancelled', 'interrupted', 'frozen'].includes(session.status)
+    && (state.seenBySession.get(session.id) || 0) < Number(session.updatedAt || 0);
+  const identity = agentForSession(session);
+  const dotColor = agentColor(identity?.key || '');
+  const dot = running || unread
+    ? `<span class="session-state-dot ${running ? 'running' : 'unread'}" style="--agent-color:${dotColor}"></span>`
+    : '';
   el.innerHTML = `
     <div class="s-title">${escapeHtml(session.title || session.id)}${pending ? ` <span class="badge off">待处理 ${pending}</span>` : ''}</div>
     <div class="s-meta"><span>${escapeHtml(session.status)}</span><span>${source}</span></div>
+    ${dot}
     <button type="button" class="session-delete" title="删除会话">×</button>`;
   el.onclick = () => {
     closeSessionSheet();
@@ -480,6 +527,7 @@ function applySessionMode() {
   const running = ['running', 'queued', 'waiting'].includes(state.currentSession?.status);
   $('target').classList.toggle('hidden', remote);
   $('target').disabled = remote || frozen || running;
+  syncTargetPickerState();
   $('target').title = running ? '当前会话有进行中的内容，结束后可切换执行者' : '选择执行者';
   $('remoteSessionBadge').classList.toggle('hidden', !remote);
   $('remoteSessionBadge').textContent = frozen ? '远端已删除 · 已冻结' : '远端会话';
@@ -522,6 +570,7 @@ async function selectSession(sessionId) {
   try {
     const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}`);
     state.currentSession = data.session;
+    markSessionSeen(data.session);
     applySessionMode();
     $('target').value = preferredTarget(sessionId);
     $('chatTitle').textContent = data.session.title || sessionId;
@@ -745,6 +794,22 @@ function agentForTurn(turnId) {
   return null;
 }
 
+function agentForSession(session) {
+  if (session?.remoteAgentId) {
+    return agentFromRoute({
+      kind: 'peer',
+      agentId: session.remoteAgentId,
+      instanceId: session.remoteInstanceId || session.remoteAgentId,
+      peerId: session.peerId,
+      peerName: session.peerId,
+    });
+  }
+  if (session?.profileId) {
+    return agentFromRoute({ kind: 'local', agentId: session.profileId, instanceId: session.profileId });
+  }
+  return null;
+}
+
 function applyAgentColor(el, identity) {
   if (!el || !el.classList.contains('assistant')) return;
   const key = identity?.key || agentIdentityKey(identity);
@@ -850,7 +915,7 @@ function ensureAssistant() {
   if (state.assistantEl) return state.assistantEl;
   clearEmpty();
   const el = document.createElement('div');
-  el.className = 'msg assistant';
+  el.className = 'msg assistant streaming';
   el.innerHTML = '<div class="msg-meta">assistant</div>' +
     '<div class="msg-process hidden"><details class="process"><summary>思考过程</summary><div class="process-body"><div class="process-reasoning"></div><div class="process-tools"></div></div></details></div>' +
     '<div class="msg-body"></div>';
@@ -1391,6 +1456,7 @@ function handleMessage(message) {
       }
       flushAssistantRender(el);
       updateProcessSummary(el, true);
+      el.classList.remove('streaming');
       const doneAgent = agentForTurn(message.turnId) || message.data?.agent || null;
       const doneText = message.data?.text || state.assistantText;
       if (message.turnId && doneText && !state.sessionMessages.some((item) => item.role === 'assistant' && item.turnId === message.turnId)) {
@@ -1413,6 +1479,7 @@ function handleMessage(message) {
       break;
     }
     case 'error':
+      if (state.assistantEl) state.assistantEl.classList.remove('streaming');
       setUserMessageStatus(message.turnId, `失败：${message.data.message || 'error'}`, 'error');
       appendMessage('error', message.data.message || 'error');
       refreshSessions();
@@ -1480,6 +1547,63 @@ function closeMobileAgentSheet() {
   $('mobileAgentSheet')?.classList.add('hidden');
 }
 
+function syncTargetPickerState() {
+  const select = $('target');
+  const button = $('targetPickerBtn');
+  if (!select || !button) return;
+  button.disabled = select.disabled;
+  if (select.disabled) closeTargetPicker();
+}
+
+function renderTargetPickerMenu() {
+  const select = $('target');
+  const menu = $('targetPickerMenu');
+  const label = $('targetPickerLabel');
+  if (!select || !menu || !label) return;
+  const selected = select.selectedOptions[0];
+  label.textContent = selected?.textContent || '自动选择';
+  menu.innerHTML = '';
+  for (const option of [...select.options]) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = `target-picker-option${option.value === select.value ? ' active' : ''}`;
+    const text = document.createElement('span');
+    text.className = 'target-option-label';
+    text.textContent = option.textContent || option.value || '自动选择';
+    const check = document.createElement('span');
+    check.className = 'target-option-check';
+    check.textContent = option.value === select.value ? '✓' : '';
+    item.append(text, check);
+    item.onclick = () => {
+      select.value = option.value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      closeTargetPicker();
+    };
+    menu.appendChild(item);
+  }
+  syncTargetPickerState();
+}
+
+function syncTargetPicker() {
+  renderTargetPickerMenu();
+}
+
+function openTargetPicker() {
+  const button = $('targetPickerBtn');
+  const menu = $('targetPickerMenu');
+  if (!button || !menu || button.disabled) return;
+  menu.classList.remove('hidden');
+  button.setAttribute('aria-expanded', 'true');
+}
+
+function closeTargetPicker() {
+  const button = $('targetPickerBtn');
+  const menu = $('targetPickerMenu');
+  if (!button || !menu) return;
+  menu.classList.add('hidden');
+  button.setAttribute('aria-expanded', 'false');
+}
+
 function renderTargetOptions(entries) {
   const select = $('target');
   const preferred = preferredTarget(state.currentSessionId);
@@ -1509,6 +1633,7 @@ function renderTargetOptions(entries) {
   select.appendChild(auto);
   select.value = preferred;
   syncMobileAgentList();
+  syncTargetPicker();
 }
 
 function renderCapabilities(entries) {
@@ -1622,6 +1747,14 @@ $('copySessionId').onclick = async () => {
     toast('复制失败，请手动选中');
   }
 };
+$('targetPickerBtn').onclick = () => {
+  if ($('targetPickerMenu').classList.contains('hidden')) openTargetPicker();
+  else closeTargetPicker();
+};
+document.addEventListener('click', (event) => {
+  if (event.target.closest('#targetPicker')) return;
+  closeTargetPicker();
+});
 $('mobileAgentBtn').onclick = openMobileAgentSheet;
 $('mobileAgentBackdrop').onclick = closeMobileAgentSheet;
 $('closeMobileAgent').onclick = closeMobileAgentSheet;
@@ -1932,9 +2065,11 @@ $('target').addEventListener('change', async () => {
     renderTargetOptions(state.capabilities);
     $('target').value = preferredTarget(sessionId);
     syncMobileAgentList();
+    syncTargetPicker();
   } catch (error) {
     $('target').value = previous;
     syncMobileAgentList();
+    syncTargetPicker();
     toast(error.message);
   }
 });

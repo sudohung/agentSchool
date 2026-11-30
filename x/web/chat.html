@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>X · Agent 协作节点</title>
-<link rel="stylesheet" href="styles.css?v=15">
+<link rel="stylesheet" href="styles.css?v=19">
 </head>
 <body class="chat-page">
 <header class="topbar">
@@ -38,9 +38,16 @@
       </div>
       <div id="routeInfo" class="chat-route-info hidden"></div>
       <div class="sidebar-session-actions">
-        <select id="target" class="target-input" title="选择执行者">
-          <option value="">自动路由</option>
-        </select>
+        <div class="target-picker" id="targetPicker">
+          <select id="target" class="target-input" title="选择执行者" aria-hidden="true" tabindex="-1">
+            <option value="">自动路由</option>
+          </select>
+          <button id="targetPickerBtn" class="target-picker-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+            <span id="targetPickerLabel">自动选择</span>
+            <span class="target-picker-chevron">⌄</span>
+          </button>
+          <div id="targetPickerMenu" class="target-picker-menu hidden" role="listbox"></div>
+        </div>
         <div class="sidebar-action-row">
           <span id="remoteSessionBadge" class="badge ok hidden">远端会话</span>
           <button id="abortBtn" class="ghost" type="button">中断</button>
@@ -119,6 +126,6 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="app.js?v=23"></script>
+<script src="app.js?v=26"></script>
 </body>
 </html>
