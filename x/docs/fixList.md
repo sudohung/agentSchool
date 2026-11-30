@@ -628,3 +628,22 @@
 - [x] FIX-055 WebSocket 过期停止重连
 - [x] FIX-056 管理端导航/面板/表格/表单视觉统一
 - [x] FIX-056 刷新与提交交互统一
+
+## Round 18（管理端拓扑实时消息流）
+
+### FIX-057: 拓扑图只有静态结构，无法观察实际消息流向
+
+**File**: `src/access/topologyFlowMonitor.ts`, `src/access/server.ts`, `web/topology-flow.js`, `web/admin.js`, `web/admin.html`, `web/styles.css`, `tests/topologyFlow.test.ts`, `tests/admin.test.ts`
+
+**Problem**: 管理端拓扑每 3 秒刷新结构，但无法看到 Web、X、本地实例、Peer、远端 Agent 之间的实时消息方向和流量，排障时需要对照日志。
+
+**Fix**: 新增独立 `TopologyFlowMonitor`，仅订阅 SessionManager 公共事件和只读 turn 投影，不改核心执行/路由逻辑；按 220ms 窗口聚合同一方向事件，暴露 `/api/admin/topology/flows?since=` 增量游标；无管理端轮询 12 秒后自动停止订阅，下次访问时懒启动。前端独立 `topology-flow.js` 在 Mermaid 节点间绘制流向脉冲，动画只表达方向和流量粗细，粗细按近 15 秒最大流量百分比计算；hover 展示来源、目标、百分比、条数和字节数；管理端轮询 1.2 秒，页面隐藏/拓扑不可见时暂停，限制并发 18 个，支持 reduced-motion。已修复。
+
+### Round 18 清单
+
+- [x] FIX-057 后端流事件监控与核心逻辑解耦
+- [x] FIX-057 增量接口与聚合计流
+- [x] FIX-057 Mermaid 节点间实时流向动画
+- [x] FIX-057 粗细按流量百分比、hover 展示数字
+- [x] FIX-057 无管理端访问停止，恢复访问继续
+- [x] FIX-057 不可见/后台暂停与并发上限

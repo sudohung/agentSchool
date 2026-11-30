@@ -391,6 +391,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 | `POST /api/admin/agents/:id/test|toggle` | 健康测试、启停 |
 | `GET /api/admin/identity` | 本机公钥/指纹 |
 | `GET /api/admin/topology` | X-Route 拓扑：本机、本地 Agent、Peer、远端能力 |
+| `GET /api/admin/topology/flows` | 增量拓扑消息流事件；首次不传 `since` 只返回游标，后续按 `since` 返回 |
 | `GET /api/metrics` | uptime、内存、会话、通道、池、Peer |
 
 ### 11.3 OpenCode 插件

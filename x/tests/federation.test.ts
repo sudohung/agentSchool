@@ -467,6 +467,11 @@ describe('federation', () => {
       5000,
       'B agent ready',
     );
+    await waitFor(
+      () => nodeB.pool.listProfiles().some((profile) => profile.tags.includes('remote-only') && profile.healthy === true),
+      5000,
+      'B agent healthy',
+    );
     await waitForEventStream(fakeB);
 
     const localId = 'x-restart-a~restart-session';

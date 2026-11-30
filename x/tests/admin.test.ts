@@ -22,6 +22,15 @@ function authHeaders(token = 'admin-token'): Record<string, string> {
 }
 
 describe('admin console API', () => {
+  it('exposes a topology flow cursor without leaking data before authorization', async () => {
+    const node = await createTestNode({ nodeId: 'x-flow', authToken: 'admin-token', agents: [] });
+    cleanups.push(() => node.close());
+    expect((await fetch(`${apiBase(node)}/api/admin/topology/flows`)).status).toBe(401);
+    const response = await fetch(`${apiBase(node)}/api/admin/topology/flows`, { headers: authHeaders() });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ events: [], latestId: 0 });
+  });
+
   it('lists, adds, disconnects, reconnects and removes peers', async () => {
     const fakeA = await startFakeOpencode({ chunks: ['a'] });
     const fakeB = await startFakeOpencode({ chunks: ['b'] });

@@ -1003,13 +1003,13 @@ body.chat-page .msg.assistant.streaming::after {
   inset: -1px;
   border-radius: inherit;
   pointer-events: none;
-  box-shadow: 0 0 0 1px var(--agent-color, var(--line)), 0 0 18px var(--agent-color, var(--line));
-  opacity: .12;
-  animation: agent-breathe 2.2s ease-in-out infinite;
+  box-shadow: 0 0 0 1px var(--agent-color, var(--line)), 0 0 22px var(--agent-color, var(--line));
+  opacity: .14;
+  animation: agent-breathe 2.1s ease-in-out infinite;
 }
 @keyframes agent-breathe {
-  0%, 100% { opacity: .08; }
-  50% { opacity: .42; }
+  0%, 100% { opacity: .12; }
+  50% { opacity: .55; }
 }
 @media (prefers-reduced-motion: reduce) {
   body.chat-page .msg.assistant.streaming::after { animation: none; opacity: .1; }
@@ -1290,3 +1290,44 @@ body.admin-page button.is-busy::after {
   body.admin-page .metric-grid { grid-template-columns: 1fr; }
   body.admin-page .status-pill { display: none; }
 }
+
+/* ---- admin topology live flow ---- */
+body.admin-page .topology-diagram { position: relative; }
+body.admin-page .flow-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: visible;
+  pointer-events: none;
+}
+body.admin-page .flow-trail {
+  opacity: 0;
+  animation: topology-flow-trail .92s ease-out forwards;
+}
+@keyframes topology-flow-trail {
+  0% { opacity: 0; }
+  18% { opacity: .72; }
+  100% { opacity: 0; }
+}
+
+body.admin-page .flow-hit { cursor: help; }
+.flow-tooltip {
+  position: fixed;
+  z-index: 1000;
+  min-width: 136px;
+  padding: 7px 10px;
+  border: 1px solid rgba(151,163,198,.2);
+  border-radius: 8px;
+  background: rgba(13,17,27,.94);
+  box-shadow: 0 10px 28px rgba(0,0,0,.32);
+  color: var(--ink);
+  font-size: 11.5px;
+  line-height: 1.5;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity .12s ease, transform .12s ease;
+}
+.flow-tooltip.visible { opacity: 1; transform: translateY(0); }
+.flow-tooltip-title { color: #dfe4f3; font-weight: 600; }
+.flow-tooltip-line { color: var(--muted); white-space: nowrap; }

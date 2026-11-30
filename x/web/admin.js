@@ -430,6 +430,7 @@ async function renderTopology(data) {
     diagram.innerHTML = svg;
     diagram.scrollTop = diagramTop;
     window.scrollTo(0, pageTop);
+    window.topologyFlow?.attach(diagram);
     $('topologyMeta').textContent = meta;
     topologySignature = signature;
   } catch (error) {
@@ -823,6 +824,39 @@ function setupAdminNav() {
     if (target) observer.observe(target);
   }
 }
+
+let topologyFlowCursor = null;
+let topologyFlowBusy = false;
+
+async function loadTopologyFlows() {
+  if (state.expired || topologyFlowBusy) return;
+  if (document.hidden) {
+    topologyFlowCursor = null;
+    return;
+  }
+  const view = $('topologyView');
+  if (!view) return;
+  const rect = view.getBoundingClientRect();
+  if (rect.bottom < 0 || rect.top > window.innerHeight) {
+    topologyFlowCursor = null;
+    return;
+  }
+  topologyFlowBusy = true;
+  try {
+    const query = topologyFlowCursor === null ? '' : `?since=${encodeURIComponent(topologyFlowCursor)}`;
+    const data = await api(`/api/admin/topology/flows${query}`);
+    for (const event of data.events || []) window.topologyFlow?.pulse(event);
+    const latestId = Number(data.latestId);
+    if (Number.isFinite(latestId)) topologyFlowCursor = latestId;
+  } catch (error) {
+    topologyFlowCursor = null;
+    if (!state.expired) console.warn('topology flow poll failed', error);
+  } finally {
+    topologyFlowBusy = false;
+  }
+}
+
+setInterval(() => { void loadTopologyFlows(); }, 1200);
 
 bindRefresh('refreshSecurity', loadSecurity);
 $('enableTotp').onclick = () => startTotpSetup();

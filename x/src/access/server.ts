@@ -20,6 +20,7 @@ import QRCode from 'qrcode';
 import { generateTotpSecret, totpUri, verifyTotp } from './totp';
 import type { Store } from '../store/dao';
 import { WebSessionAdapter } from './webSessionAdapter';
+import { TopologyFlowMonitor } from './topologyFlowMonitor';
 
 export interface AccessServerOptions {
   config: XConfig;
@@ -73,6 +74,7 @@ export class AccessServer {
   private readonly adminSessions = new Map<string, number>();
   private readonly webSessions = new Map<string, number>();
   private readonly webSessionAdapter: WebSessionAdapter;
+  private readonly topologyFlow: TopologyFlowMonitor;
   private readonly eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
   private lastCpuUsage = process.cpuUsage();
   private lastCpuAt = Date.now();
@@ -88,6 +90,7 @@ export class AccessServer {
   constructor(private readonly options: AccessServerOptions) {
     this.log = (options.logger ?? createLogger()).child({ component: 'access' });
     this.webSessionAdapter = new WebSessionAdapter(options.sessions);
+    this.topologyFlow = new TopologyFlowMonitor({ sessions: options.sessions, store: options.store });
     this.eventLoopDelay.enable();
   }
 
@@ -176,6 +179,7 @@ export class AccessServer {
 
   async stop(): Promise<void> {
     this.unsubscribe?.();
+    this.topologyFlow.dispose();
     if (this.wsKeepaliveTimer) {
       clearInterval(this.wsKeepaliveTimer);
       this.wsKeepaliveTimer = undefined;
@@ -623,6 +627,16 @@ export class AccessServer {
           localInstances: [...instances.values()],
           peers,
         });
+      }
+      if (url.pathname === '/api/admin/topology/flows' && method === 'GET') {
+        const rawSince = url.searchParams.get('since');
+        const since = rawSince === null ? undefined : Number(rawSince);
+        const rawLimit = url.searchParams.get('limit');
+        const limit = rawLimit === null ? 200 : Number(rawLimit);
+        return this.json(res, 200, this.topologyFlow.snapshot(
+          Number.isFinite(since) ? since : undefined,
+          Number.isFinite(limit) ? limit : 200,
+        ));
       }
       if (url.pathname === '/api/admin/identity' && method === 'GET') {
         return this.json(res, 200, {
