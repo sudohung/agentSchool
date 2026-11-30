@@ -655,6 +655,46 @@ export class MessageStore {
     return { messages, hasMore, oldestSeq, newestSeq };
   }
 
+  listAgentSummaries(sessionId: string): { agent: AgentIdentity; count: number }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT t.agent_id AS turn_agent_id, t.agent_key AS turn_agent_key,
+                t.agent_scope AS turn_agent_scope, t.agent_instance_id AS turn_agent_instance_id,
+                t.agent_peer_id AS turn_agent_peer_id, t.agent_peer_name AS turn_agent_peer_name,
+                COUNT(*) AS message_count
+         FROM messages m
+         JOIN turns t ON t.id = m.turn_id
+         WHERE m.session_id = ? AND m.role = 'assistant' AND t.agent_key IS NOT NULL
+         GROUP BY t.agent_key, t.agent_id, t.agent_scope, t.agent_instance_id, t.agent_peer_id, t.agent_peer_name
+         ORDER BY MAX(t.started_at) DESC`,
+      )
+      .all(sessionId) as Record<string, unknown>[];
+    return rows.flatMap((row) => {
+      const agent = messageAgent(row);
+      return agent ? [{ agent, count: Number(row.message_count) }] : [];
+    });
+  }
+
+  listAgentMessages(sessionId: string, agentKey: string, limit = 100): StoredMessage[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT m.*, t.agent_id AS turn_agent_id, t.agent_key AS turn_agent_key,
+                  t.agent_scope AS turn_agent_scope, t.agent_instance_id AS turn_agent_instance_id,
+                  t.agent_peer_id AS turn_agent_peer_id, t.agent_peer_name AS turn_agent_peer_name
+           FROM messages m
+           JOIN turns t ON t.id = m.turn_id
+           WHERE m.session_id = ? AND m.role = 'assistant' AND t.agent_key = ?
+           ORDER BY m.seq DESC
+           LIMIT ?
+         )
+         ORDER BY seq ASC`,
+      )
+      .all(sessionId, agentKey, safeLimit) as Record<string, unknown>[];
+    return rows.map(mapMessage);
+  }
+
   listForDisplay(sessionId: string, limit = 200): StoredMessage[] {
     return (
       this.db

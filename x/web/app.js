@@ -41,9 +41,12 @@ function persistSeenSessions() {
 }
 
 const DEFAULT_AGENT_PALETTE = ['#6b7cff', '#22c3a6', '#f59e0b', '#ec4899', '#06b6d4', '#a78bfa', '#84cc16'];
+const INITIAL_MESSAGE_LIMIT = 5;
+const OLDER_MESSAGE_LIMIT = 20;
 
 const state = {
   token: storageGet('x-token'),
+  redirecting: false,
   interactions: new Map(),
   targetBySession: loadTargetBySession(),
   seenBySession: loadSeenBySession(),
@@ -63,6 +66,8 @@ const state = {
   routeByTurn: new Map(),
   sessionMessages: [],
   sessionAgents: new Map(),
+  sessionAgentSummaries: new Map(),
+  messageCache: new Map(),
   mention: null,
   assistantTurnId: null,
   assistantEl: null,
@@ -361,7 +366,36 @@ function flushAssistantRender(el) {
   }
 }
 
+function webTokenExpiresAt() {
+  return Number(storageGet('x-token-expires') || 0);
+}
+
+function webTokenExpired() {
+  const expiresAt = webTokenExpiresAt();
+  return expiresAt > 0 && expiresAt <= Date.now();
+}
+
+function expireWebSession() {
+  if (state.redirecting) return;
+  state.redirecting = true;
+  state.manualClose = true;
+  clearTimeout(state.reconnectTimer);
+  if (state.ws) {
+    try { state.ws.close(4001, 'session expired'); } catch { /* already closed */ }
+    state.ws = null;
+  }
+  storageRemove('x-token');
+  storageRemove('x-token-expires');
+  state.token = '';
+  location.replace('/?expired=1');
+}
+
 async function api(path, options = {}) {
+  if (state.redirecting) throw new Error('登录已失效');
+  if (webTokenExpired()) {
+    expireWebSession();
+    throw new Error('登录已失效');
+  }
   const response = await fetch(path, {
     ...options,
     headers: {
@@ -372,10 +406,7 @@ async function api(path, options = {}) {
   });
   const data = await response.json().catch(() => ({}));
   if (response.status === 401) {
-    storageRemove('x-token');
-    storageRemove('x-token-expires');
-    state.token = '';
-    location.replace('/');
+    expireWebSession();
     throw new Error(data.error || '登录已失效');
   }
   if (!response.ok) {
@@ -391,6 +422,11 @@ function wsUrl() {
 }
 
 function connect() {
+  if (state.redirecting) return;
+  if (!state.token || webTokenExpired()) {
+    expireWebSession();
+    return;
+  }
   state.manualClose = false;
   clearTimeout(state.reconnectTimer);
   if (state.ws) {
@@ -412,15 +448,16 @@ function connect() {
     if (connectButton) connectButton.textContent = '连接';
     $('nodeInfo').textContent = '未连接';
     if (event.code === 4001) {
-      storageRemove('x-token');
-      storageRemove('x-token-expires');
-      state.token = '';
-      location.replace('/');
+      expireWebSession();
       return;
     }
     if (!state.manualClose) {
       clearTimeout(state.reconnectTimer);
-      state.reconnectTimer = setTimeout(connect, 3000);
+      state.reconnectTimer = setTimeout(() => {
+        void checkWebSession().finally(() => {
+          if (!state.redirecting) connect();
+        });
+      }, 3000);
     }
   };
   ws.onerror = () => {
@@ -634,7 +671,7 @@ async function loadOlderMessages() {
   const previousTop = messagesEl.scrollTop;
   try {
     const page = await api(
-      `/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=50&beforeSeq=${encodeURIComponent(beforeSeq)}`,
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${OLDER_MESSAGE_LIMIT}&beforeSeq=${encodeURIComponent(beforeSeq)}`,
       { signal: state.sessionAbortController?.signal },
     );
     if (state.currentSessionId !== sessionId) return;
@@ -648,6 +685,7 @@ async function loadOlderMessages() {
       appendMessage(message.role || 'user', message.content, {
         agent: message.agent,
         createdAt: message.createdAt,
+        status: message.status,
         fragment,
         history: true,
       });
@@ -656,6 +694,7 @@ async function loadOlderMessages() {
     state.sessionMessages = [...older, ...state.sessionMessages];
     state.oldestMessageSeq = page.oldestSeq;
     state.messageHasMore = Boolean(page.hasMore);
+    rememberSessionMessages(sessionId, state.sessionMessages, state.messageHasMore, state.oldestMessageSeq);
     state.stickToBottom = false;
     messagesEl.scrollTop = previousTop + (messagesEl.scrollHeight - previousHeight);
     updateScrollBottomButton();
@@ -687,9 +726,10 @@ async function selectSession(sessionId) {
   clearQuote();
   renderSessions();
   try {
-    const [data, page] = await Promise.all([
+    const [data, page, agentData] = await Promise.all([
       api(`/api/sessions/${encodeURIComponent(sessionId)}?messages=0`, { signal: controller.signal }),
-      api(`/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=50`, { signal: controller.signal }),
+      api(`/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${INITIAL_MESSAGE_LIMIT}`, { signal: controller.signal }),
+      api(`/api/sessions/${encodeURIComponent(sessionId)}/agents`, { signal: controller.signal }),
     ]);
     if (loadToken !== state.sessionLoadToken) return;
     state.currentSession = data.session;
@@ -702,9 +742,16 @@ async function selectSession(sessionId) {
     $('chatSessionId').title = data.session.id || sessionId;
     const remote = data.session.channel === 'peer';
     setChatSub(`${data.session.status}${data.session.status === 'frozen' ? ' · 远端已删除，仅可删除本地副本' : ''}${remote ? ' · 远端接入 peer:' + (data.session.peerId || '') : data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
-    state.sessionMessages = page.messages || [];
-    state.messageHasMore = Boolean(page.hasMore);
-    state.oldestMessageSeq = page.oldestSeq;
+    const cachedPage = mergeCachedMessages(sessionId, page);
+    state.sessionMessages = cachedPage.messages;
+    state.messageHasMore = cachedPage.hasMore;
+    state.oldestMessageSeq = cachedPage.oldestSeq;
+    rememberSessionMessages(sessionId, state.sessionMessages, state.messageHasMore, state.oldestMessageSeq);
+    state.sessionAgentSummaries = new Map(
+      (agentData.agents || [])
+        .filter((item) => item.agent?.key)
+        .map((item) => [item.agent.key, { identity: item.agent, count: Number(item.count) || 0 }]),
+    );
     state.sessionAgents = new Map(
       state.sessionMessages
         .filter((message) => message.role === 'assistant' && message.agent?.key)
@@ -720,6 +767,7 @@ async function selectSession(sessionId) {
         appendMessage(message.role || 'user', message.content, {
           agent: message.agent,
           createdAt: message.createdAt,
+          status: message.status,
           fragment,
           history: true,
         });
@@ -750,6 +798,7 @@ function clearChat() {
   state.routeByTurn.clear();
   state.sessionMessages = [];
   state.sessionAgents = new Map();
+  state.sessionAgentSummaries = new Map();
   state.stickToBottom = true;
   updateScrollBottomButton();
   closeMentionPanel();
@@ -772,6 +821,7 @@ async function deleteSession(sessionId) {
   try {
     await api(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
     state.targetBySession.delete(sessionId);
+    state.messageCache.delete(sessionId);
     persistTargets();
     if (state.currentSessionId === sessionId) clearChat();
     await refreshSessions();
@@ -784,6 +834,59 @@ async function deleteSession(sessionId) {
 function clearEmpty() {
   const empty = messagesEl.querySelector('.empty');
   if (empty) empty.remove();
+}
+
+function newestMessageSeq(messages) {
+  let newest = 0;
+  for (const message of messages) {
+    const seq = Number(message.seq);
+    if (Number.isFinite(seq)) newest = Math.max(newest, seq);
+  }
+  return newest || undefined;
+}
+
+function mergeMessageLists(base, incoming) {
+  if (base.length === 0) return [...incoming];
+  const incomingById = new Map(incoming.map((message) => [message.id, message]));
+  const baseIds = new Set(base.map((message) => message.id));
+  const merged = base.map((message) => incomingById.get(message.id) || message);
+  for (const message of incoming) {
+    if (!baseIds.has(message.id)) merged.push(message);
+  }
+  return merged;
+}
+
+function mergeCachedMessages(sessionId, page) {
+  const cached = state.messageCache.get(sessionId);
+  const latest = page.messages || [];
+  const hasGap = Boolean(
+    cached
+      && cached.newestSeq
+      && page.oldestSeq
+      && cached.newestSeq < page.oldestSeq,
+  );
+  if (!cached || cached.messages.length === 0 || hasGap) {
+    return {
+      messages: latest,
+      hasMore: Boolean(page.hasMore),
+      oldestSeq: page.oldestSeq,
+    };
+  }
+  return {
+    messages: mergeMessageLists(cached.messages, latest),
+    hasMore: Boolean(cached.hasMore),
+    oldestSeq: cached.oldestSeq ?? page.oldestSeq,
+  };
+}
+
+function rememberSessionMessages(sessionId, messages, hasMore, oldestSeq) {
+  if (!sessionId) return;
+  state.messageCache.set(sessionId, {
+    messages: [...messages],
+    hasMore: Boolean(hasMore),
+    oldestSeq,
+    newestSeq: newestMessageSeq(messages),
+  });
 }
 
 const QUOTE_PREFIX = '【引用内容】\n';
@@ -985,7 +1088,7 @@ function appendMessageTime(el, timestamp) {
 function appendMessage(role, text, options = {}) {
   if (!options.fragment) clearEmpty();
   const el = document.createElement('div');
-  el.className = `msg ${role}${options.history ? ' history' : ''}`;
+  el.className = `msg ${role}${options.history ? ' history' : ''}${role === 'assistant' && options.status === 'streaming' ? ' streaming' : ''}`;
   if (role === 'assistant' || role === 'peer') {
     el.innerHTML = `<div class="msg-meta">${role === 'peer' ? 'peer · 人工回复' : 'assistant'}</div>`;
     const body = document.createElement('div');
@@ -1599,6 +1702,7 @@ function handleMessage(message) {
       el.classList.remove('streaming');
       const doneAgent = agentForTurn(message.turnId) || message.data?.agent || null;
       const doneText = message.data?.text || state.assistantText;
+      let added = false;
       if (message.turnId && doneText && !state.sessionMessages.some((item) => item.role === 'assistant' && item.turnId === message.turnId)) {
         state.sessionMessages.push({
           role: 'assistant',
@@ -1607,8 +1711,16 @@ function handleMessage(message) {
           turnId: message.turnId,
           createdAt: Date.now(),
         });
+        added = true;
       }
-      if (doneAgent?.key) state.sessionAgents.set(doneAgent.key, doneAgent);
+      if (doneAgent?.key) {
+        state.sessionAgents.set(doneAgent.key, doneAgent);
+        const summary = state.sessionAgentSummaries.get(doneAgent.key);
+        state.sessionAgentSummaries.set(doneAgent.key, {
+          identity: doneAgent,
+          count: (summary?.count || 0) + (added ? 1 : 0),
+        });
+      }
       // Keep the final assistant bubble at the bottom to match updated_at order.
       messagesEl.appendChild(el);
       scrollMessagesToBottom();
@@ -1854,13 +1966,17 @@ async function createSession() {
 }
 
 async function verifyToken(token) {
-  const response = await fetch('/api/sessions?scope=local', {
+  const response = await fetch('/api/auth/session', {
     headers: { authorization: `Bearer ${token}` },
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new Error(data.error || (response.status === 401 ? 'Token 错误' : `验证失败（HTTP ${response.status}）`));
+    throw new Error(data.error || (response.status === 401 ? '登录已失效' : `验证失败（HTTP ${response.status}）`));
   }
+  const data = await response.json().catch(() => ({}));
+  if (data.expiresAt) storageSet('x-token-expires', String(data.expiresAt));
+  else storageRemove('x-token-expires');
+  return data;
 }
 
 $('newSession').onclick = createSession;
@@ -2033,11 +2149,16 @@ function sameTargetAgent(identity, target) {
 function mentionCandidates(query) {
   const target = currentTargetIdentity();
   const agents = new Map();
-  for (const message of state.sessionMessages) {
-    if (message.role !== 'assistant' || !message.agent?.key) continue;
-    const entry = agents.get(message.agent.key) || { identity: message.agent, count: 0 };
-    entry.count += 1;
-    agents.set(message.agent.key, entry);
+  for (const [key, summary] of state.sessionAgentSummaries) {
+    agents.set(key, { identity: summary.identity, count: summary.count });
+  }
+  if (agents.size === 0) {
+    for (const message of state.sessionMessages) {
+      if (message.role !== 'assistant' || !message.agent?.key) continue;
+      const entry = agents.get(message.agent.key) || { identity: message.agent, count: 0 };
+      entry.count += 1;
+      agents.set(message.agent.key, entry);
+    }
   }
   for (const [key, identity] of state.sessionAgents) {
     if (!agents.has(key)) agents.set(key, { identity, count: 0 });
@@ -2093,7 +2214,7 @@ function renderMentionPanel() {
     item.append(name, count);
     item.addEventListener('mousedown', (event) => {
       event.preventDefault();
-      selectMention(candidate.identity);
+      void selectMention(candidate.identity);
     });
     panel.appendChild(item);
   });
@@ -2117,19 +2238,32 @@ function updateMentionPanel() {
   renderMentionPanel();
 }
 
-function selectMention(identity) {
+async function selectMention(identity) {
   const mention = state.mention;
   const input = $('input');
-  if (!mention || !identity) return;
+  const sessionId = state.currentSessionId;
+  if (!mention || !identity || !sessionId) return;
   const value = input.value;
   input.value = value.slice(0, mention.start) + value.slice(mention.end);
   input.setSelectionRange(mention.start, mention.start);
   closeMentionPanel();
-  const history = state.sessionMessages
-    .filter((message) => message.role === 'assistant' && message.agent?.key === identity.key)
+  let messages = [];
+  try {
+    const data = await api(
+      `/api/sessions/${encodeURIComponent(sessionId)}/agent-messages?agentKey=${encodeURIComponent(identity.key)}&limit=100`,
+      { signal: state.sessionAbortController?.signal },
+    );
+    messages = data.messages || [];
+  } catch (error) {
+    if (error.name === 'AbortError' || state.currentSessionId !== sessionId) return;
+    messages = state.sessionMessages.filter((message) => message.role === 'assistant' && message.agent?.key === identity.key);
+  }
+  if (state.currentSessionId !== sessionId) return;
+  const history = messages
     .map((message, index) => {
       const time = message.createdAt ? new Date(message.createdAt).toLocaleString('zh-CN', { hour12: false }) : '-';
-      return `#${index + 1} [${time} · assistant · ${agentLabel(message.agent)}]\n${message.content}`;
+      const agent = message.agent || identity;
+      return `#${index + 1} [${time} · assistant · ${agentLabel(agent)}]\n${message.content}`;
     })
     .join('\n\n');
   const label = agentLabel(identity);
@@ -2154,7 +2288,7 @@ function mentionKeydown(event) {
   }
   if (event.key === 'Enter') {
     event.preventDefault();
-    selectMention(state.mention.candidates[state.mention.index].identity);
+    void selectMention(state.mention.candidates[state.mention.index].identity);
     return true;
   }
   if (event.key === 'Escape') {
@@ -2218,8 +2352,11 @@ window.addEventListener('storage', (event) => {
   if (event.key === 'x-token') {
     const next = event.newValue || '';
     if (!next) {
-      state.token = '';
-      location.replace('/');
+      if (!state.redirecting) {
+        state.manualClose = true;
+        state.token = '';
+        location.replace('/');
+      }
       return;
     }
     if (next !== state.token) location.reload();
@@ -2237,9 +2374,7 @@ function scheduleWebExpiry() {
   if (!expiresAt) return;
   const delay = expiresAt - Date.now();
   if (delay <= 0) {
-    storageRemove('x-token');
-    storageRemove('x-token-expires');
-    location.replace('/');
+    expireWebSession();
     return;
   }
   webExpiryTimer = setTimeout(scheduleWebExpiry, Math.min(delay, 2_147_000_000));
@@ -2251,22 +2386,53 @@ $('closeSessionSheet').onclick = closeSessionSheet;
 $('sessionSheetBackdrop').onclick = closeSessionSheet;
 window.addEventListener('resize', updateSessionMoreButton);
 
+async function checkWebSession() {
+  if (state.redirecting || !state.token) return;
+  if (webTokenExpired()) {
+    expireWebSession();
+    return;
+  }
+  try {
+    const response = await fetch('/api/auth/session', {
+      headers: { authorization: `Bearer ${state.token}` },
+    });
+    if (response.status === 401) {
+      expireWebSession();
+      return;
+    }
+    if (!response.ok) return;
+    const data = await response.json().catch(() => ({}));
+    if (data.expiresAt) storageSet('x-token-expires', String(data.expiresAt));
+    else storageRemove('x-token-expires');
+    scheduleWebExpiry();
+  } catch {
+    // Network errors are handled by the WebSocket reconnect loop.
+  }
+}
+
 async function boot() {
   if (!state.token) {
     location.replace('/');
     return;
   }
+  if (webTokenExpired()) {
+    expireWebSession();
+    return;
+  }
   try {
     await verifyToken(state.token);
   } catch {
-    storageRemove('x-token');
-    storageRemove('x-token-expires');
-    state.token = '';
-    location.replace('/');
+    expireWebSession();
     return;
   }
   scheduleWebExpiry();
   connect();
+  setInterval(() => { void checkWebSession(); }, 60_000);
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void checkWebSession();
+});
+window.addEventListener('focus', () => { void checkWebSession(); });
 
 void boot();

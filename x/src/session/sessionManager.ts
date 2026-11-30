@@ -333,6 +333,14 @@ export class SessionManager {
     return this.options.store.messages.listPage(id, limit, beforeSeq);
   }
 
+  getSessionAgents(id: string) {
+    return this.options.store.messages.listAgentSummaries(id);
+  }
+
+  getAgentMessages(id: string, agentKey: string, limit = 100) {
+    return this.options.store.messages.listAgentMessages(id, agentKey, limit);
+  }
+
   getTurnEvents(sessionId: string, turnId?: string) {
     return this.options.store.turnEvents.list(sessionId, turnId);
   }

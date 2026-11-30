@@ -30,6 +30,30 @@ function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function setButtonBusy(button, busy) {
+  if (!button) return;
+  button.disabled = busy;
+  button.classList.toggle('is-busy', busy);
+  if (busy) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+}
+
+async function withButtonBusy(button, task) {
+  if (button?.disabled) return;
+  setButtonBusy(button, true);
+  try {
+    await task();
+  } finally {
+    setButtonBusy(button, false);
+  }
+}
+
+function bindRefresh(id, loader) {
+  const button = $(id);
+  if (!button) return;
+  button.onclick = () => withButtonBusy(button, () => loader().catch((error) => toast(error.message)));
+}
+
 function forceAdminLogout() {
   if (state.expired) return;
   state.expired = true;
@@ -123,7 +147,7 @@ async function saveAgentPalette() {
   }
 }
 
-$('refreshAppearance').onclick = () => loadAppearance().catch((error) => toast(error.message));
+bindRefresh('refreshAppearance', loadAppearance);
 $('saveAgentPalette').onclick = saveAgentPalette;
 
 async function startTotpSetup() {
@@ -419,8 +443,15 @@ async function loadAdmin() {
   $('adminNodeId').textContent = data.nodeId || '-';
   $('adminFingerprint').textContent = data.identity?.fingerprint || '-';
   $('adminPublicKey').value = data.identity?.publicKey || '';
-  $('nodeInfo').textContent = `${data.nodeId || 'X'} 管理端 · ${(data.peers || []).length} peers`;
-  renderPeers(data.peers || []);
+  const peers = data.peers || [];
+  const activePeers = peers.filter((peer) => peer.active).length;
+  $('nodeInfo').textContent = `${data.nodeId || 'X'} 管理端 · ${peers.length} peers`;
+  const status = $('adminStatus');
+  if (status) {
+    status.textContent = activePeers > 0 ? `${activePeers} 条链路在线` : '管理端在线';
+    status.className = `status-pill ${activePeers > 0 ? 'ok' : 'idle'}`;
+  }
+  renderPeers(peers);
 }
 
 function renderPeers(peers) {
@@ -485,12 +516,14 @@ async function peerAction(id, action, button) {
 
 $('peerForm').onsubmit = async (event) => {
   event.preventDefault();
+  const button = event.submitter || $('peerForm').querySelector('button[type="submit"]');
   const payload = {
     id: $('peerId').value.trim(),
     url: $('peerUrl').value.trim(),
     publicKey: $('peerPublicKey').value.trim(),
     direction: $('peerDirection').value,
   };
+  setButtonBusy(button, true);
   try {
     await api('/api/admin/peers', { method: 'POST', body: JSON.stringify(payload) });
     toast(`已保存 ${payload.id}`);
@@ -498,10 +531,12 @@ $('peerForm').onsubmit = async (event) => {
     await loadAdmin();
   } catch (error) {
     toast(error.message);
+  } finally {
+    setButtonBusy(button, false);
   }
 };
 
-$('refreshPeers').onclick = () => loadAdmin().catch((error) => toast(error.message));
+bindRefresh('refreshPeers', loadAdmin);
 
 $('copyPublicKey').onclick = async () => {
   const value = $('adminPublicKey').value;
@@ -712,6 +747,7 @@ async function agentRemove(profile, button) {
 
 $('agentForm').onsubmit = async (event) => {
   event.preventDefault();
+  const button = event.submitter || $('agentForm').querySelector('button[type="submit"]');
   const token = $('agentToken').value.trim();
   const password = $('agentPassword').value.trim();
   const payload = {
@@ -731,6 +767,7 @@ $('agentForm').onsubmit = async (event) => {
   if (token) payload.token = token;
   if (password) payload.password = password;
   if (state.editingAgentId) payload.id = state.editingAgentId;
+  setButtonBusy(button, true);
   try {
     await api('/api/admin/agents', { method: 'POST', body: JSON.stringify(payload) });
     toast(`已保存 ${payload.id}`);
@@ -738,22 +775,29 @@ $('agentForm').onsubmit = async (event) => {
     await loadAgents();
   } catch (error) {
     toast(error.message);
+  } finally {
+    setButtonBusy(button, false);
   }
 };
 
 $('agentCancelEdit').onclick = resetAgentForm;
 $('agentLoadCatalog').onclick = () => loadAgentCatalog().catch((error) => toast(error.message));
 $('agentBaseUrl').addEventListener('change', () => loadAgentCatalog({ silent: true }));
-$('refreshAgents').onclick = () => loadAgents().catch((error) => toast(error.message));
-$('refreshTopology').onclick = () => loadTopology().catch((error) => toast(error.message));
-$('refreshResources').onclick = () => loadResources().catch((error) => toast(error.message));
+bindRefresh('refreshAgents', loadAgents);
+bindRefresh('refreshTopology', loadTopology);
+bindRefresh('refreshResources', loadResources);
 function setupAdminNav() {
   const root = $('adminContent');
   const nav = $('adminNav');
   if (!root || !nav) return;
   const buttons = [...nav.querySelectorAll('button[data-target]')];
-  const activate = (id) => {
-    for (const button of buttons) button.classList.toggle('active', button.dataset.target === id);
+  const activate = (id, updateHash = true) => {
+    for (const button of buttons) {
+      const active = button.dataset.target === id;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-current', active ? 'page' : 'false');
+    }
+    if (updateHash && id) history.replaceState(null, '', `#${id}`);
   };
   for (const button of buttons) {
     button.onclick = () => {
@@ -763,20 +807,24 @@ function setupAdminNav() {
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
   }
+  const initial = location.hash.slice(1);
+  if (buttons.some((button) => button.dataset.target === initial)) {
+    requestAnimationFrame(() => $(initial)?.scrollIntoView({ block: 'start' }));
+  }
   if (!('IntersectionObserver' in window)) return;
   const observer = new IntersectionObserver((entries) => {
     const visible = entries
       .filter((entry) => entry.isIntersecting)
       .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
     if (visible?.target?.id) activate(visible.target.id);
-  }, { root: null, rootMargin: '-10% 0px -70% 0px', threshold: 0 });
+  }, { root: null, rootMargin: '-12% 0px -68% 0px', threshold: 0 });
   for (const button of buttons) {
     const target = $(button.dataset.target);
     if (target) observer.observe(target);
   }
 }
 
-$('refreshSecurity').onclick = () => loadSecurity().catch((error) => toast(error.message));
+bindRefresh('refreshSecurity', loadSecurity);
 $('enableTotp').onclick = () => startTotpSetup();
 $('confirmTotp').onclick = () => confirmTotp();
 $('copyTotpSecret').onclick = () => copyText($('totpSecret').textContent.trim(), '密钥');

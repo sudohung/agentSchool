@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>X · 管理端</title>
-<link rel="stylesheet" href="styles.css?v=7">
+<link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body class="admin-page">
 <header class="topbar">
@@ -16,6 +16,7 @@
     </div>
   </div>
   <div class="token-box">
+    <span id="adminStatus" class="status-pill idle">连接中</span>
     <button id="logoutBtn" class="ghost">退出管理端</button>
   </div>
 </header>
@@ -38,7 +39,7 @@
       <h2>X-Route 拓扑</h2>
       <p class="muted">展示本机 X、本地 Agent、Peer 链路与远端 Agent 能力。每次刷新从当前运行时读取。</p>
     </div>
-    <button id="refreshTopology" class="ghost">刷新拓扑</button>
+    <button id="refreshTopology" class="ghost refresh-btn">刷新拓扑</button>
   </div>
   <div class="panel">
     <div id="topologyMeta" class="muted">加载中…</div>
@@ -54,7 +55,7 @@
       <h2>资源监控</h2>
       <p class="muted">本机 X 进程、WebSocket 连接、会话队列和持久化状态。</p>
     </div>
-    <button id="refreshResources" class="ghost">刷新</button>
+    <button id="refreshResources" class="ghost refresh-btn">刷新</button>
   </div>
 
   <div class="metric-grid">
@@ -91,7 +92,7 @@
       <h2>连接管理</h2>
       <p class="muted">管理与其他 X 实例的长连接。配置会写入 <code>config/peers.json</code>。</p>
     </div>
-    <button id="refreshPeers" class="ghost">刷新</button>
+    <button id="refreshPeers" class="ghost refresh-btn">刷新</button>
   </div>
 
   <div class="panel">
@@ -141,7 +142,7 @@
       <h2>Agent 池</h2>
       <p class="muted">管理本机可调度的 opencode 实例；支持配置多个实例。配置会写入 <code>config/profiles.json</code>，修改后立即生效并广播给已连接 Peer。</p>
     </div>
-    <button id="refreshAgents" class="ghost">刷新</button>
+    <button id="refreshAgents" class="ghost refresh-btn">刷新</button>
   </div>
 
   <div class="panel">
@@ -196,18 +197,18 @@
       <h2>安全设置</h2>
       <p class="muted">管理端与 Web 接入双因素认证。开启后两端登录都需要 authToken + 手机动态验证码。</p>
     </div>
-    <button id="refreshSecurity" class="ghost">刷新</button>
+    <button id="refreshSecurity" class="ghost refresh-btn">刷新</button>
   </div>
 
   <div class="panel">
     <div class="panel-title">管理端与 Web 接入双因素认证</div>
     <div id="totpStatus" class="muted">加载中…</div>
-    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+    <div class="panel-actions">
       <button id="enableTotp" class="primary" type="button">开启双因素认证</button>
       <button id="disableTotp" class="ghost hidden" type="button">关闭双因素认证</button>
     </div>
 
-    <div id="totpSetup" class="hidden" style="margin-top:16px">
+    <div id="totpSetup" class="totp-setup hidden">
       <p class="muted">用手机认证器扫描二维码，或复制密钥手动添加，然后输入当前的 6 位验证码完成绑定。</p>
       <div id="totpQr" class="totp-qr"></div>
       <div class="identity-grid">
@@ -215,14 +216,14 @@
         <div><div class="muted">有效期</div><div id="totpExpires" class="muted">-</div></div>
       </div>
       <textarea id="totpUri" class="mono identity-key" rows="3" readonly></textarea>
-      <div class="agent-form-actions" style="display:flex;gap:8px;margin-bottom:12px">
+      <div class="panel-actions compact">
         <button id="copyTotpSecret" class="ghost" type="button">复制密钥</button>
         <button id="copyTotpUri" class="ghost" type="button">复制 URI</button>
       </div>
       <label>当前验证码
         <input id="totpCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 位验证码">
       </label>
-      <button id="confirmTotp" class="primary" type="button" style="margin-top:12px">验证并开启</button>
+      <button id="confirmTotp" class="primary" type="button">验证并开启</button>
     </div>
   </div>
 </section>
@@ -233,20 +234,20 @@
       <h2>外观设置</h2>
       <p class="muted">配置 Agent 消息染色的默认配色。Web 端会按 agent 自动分配颜色。</p>
     </div>
-    <button id="refreshAppearance" class="ghost" type="button">刷新</button>
+    <button id="refreshAppearance" class="ghost refresh-btn" type="button">刷新</button>
   </div>
   <div class="panel">
     <div class="panel-title">Agent 消息配色</div>
-    <p class="muted">输入 1-24 个十六进制颜色，用逗号或空格分隔。</p>
-    <input id="agentPaletteInput" class="mono" type="text" placeholder="#6b7cff, #22c3a6, #f59e0b">
+    <p class="muted">输入 1-24 个十六进制颜色，用逗号或空格分隔。保存后 Web 端会实时应用。</p>
+    <input id="agentPaletteInput" class="mono palette-input" type="text" placeholder="#6b7cff, #22c3a6, #f59e0b">
     <div id="agentPalettePreview" class="agent-palette-preview"></div>
-    <button id="saveAgentPalette" class="primary" type="button" style="margin-top:12px">保存配色</button>
+    <div class="panel-actions"><button id="saveAgentPalette" class="primary" type="button">保存配色</button></div>
   </div>
 </section>
     </div>
   </div>
 </div>
-<div id="toast" class="toast hidden"></div>
-<script src="admin.js?v=7"></script>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<script src="admin.js?v=8"></script>
 </body>
 </html>

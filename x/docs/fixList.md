@@ -544,11 +544,11 @@
 
 **Problem**: 长会话切换时一次性拉取并同步渲染最多 200 条消息，Markdown 解析和 DOM 插入阻塞主线程；会话列表全量重建，历史消息也播放入场动画，scroll 事件读布局未节流。
 
-**Fix**: 新增消息分页 `GET /api/sessions/:id/messages?limit&beforeSeq`，首屏仅加载最近 50 条并支持顶部加载更早消息；切换使用 AbortController；消息 Fragment 批插、历史消息禁用入场动画、Markdown 版本缓存；会话列表 keyed 增量更新、sheet 懒渲染；scroll 使用 rAF 节流。已修复。
+**Fix**: 新增消息分页 `GET /api/sessions/:id/messages?limit&beforeSeq`，首屏仅加载最近 5 条并支持顶部按 20 条加载更早消息；切换使用 AbortController；消息 Fragment 批插、历史消息禁用入场动画、Markdown 版本缓存；会话列表 keyed 增量更新、sheet 懒渲染；scroll 使用 rAF 节流。已修复。
 
 ### Round 14 清单
 
-- [x] FIX-050 消息分页与首屏最近 50 条
+- [x] FIX-050 消息分页与首屏最近 5 条
 - [x] FIX-050 会话切换 AbortController
 - [x] FIX-050 会话列表增量化
 - [x] FIX-050 历史动画与滚动节流
@@ -570,3 +570,61 @@
 - [x] FIX-051 复用前校验 provider/profile 与存活
 - [x] FIX-051 复用会话不重复注入上下文
 - [x] FIX-051 出站/入站共享 session 解析逻辑
+
+## Round 16（消息首屏性能与 @ 历史解耦）
+
+### FIX-052: 消息首屏加载与服务端分页仍偏重
+
+**File**: `web/app.js`, `docs/x-system-design.md`
+
+**Problem**: 首屏一次拉取并渲染 50 条完整消息，长文本 Markdown 解析和 DOM 插入放大切换耗时；切回会话后已加载历史未复用，重复请求和渲染。SQL 分页本身命中 `idx_messages_session`，主要耗时在返回内容量、JSON 序列化和前端渲染。
+
+**Fix**: 首屏降至最近 5 条，向上滚动每页 20 条；按 session 在浏览器内存缓存已加载消息，切回时与最新页合并，检测到中间缺口时回退到最新页；流式 assistant 消息恢复 breathing class。已修复。
+
+### FIX-053: @ 引用依赖当前分页消息，首屏变小后候选和历史会缺失
+
+**File**: `src/store/dao.ts`, `src/session/sessionManager.ts`, `src/access/server.ts`, `web/app.js`
+
+**Problem**: `mentionCandidates` 从 `state.sessionMessages` 聚合，`selectMention` 也从页面消息拼历史；分页后只加载 5 条，较早 Agent 和回复会消失。
+
+**Fix**: 新增 `GET /api/sessions/:id/agents` 与 `GET /api/sessions/:id/agent-messages`，按 DB turns/messages 聚合候选和查询指定 Agent 历史；前端 @ 候选与引用不再依赖已加载分页内容。已修复。
+
+### FIX-054: 回复中的 assistant 气泡没有呼吸效果
+
+**File**: `web/styles.css`, `web/app.js`
+
+**Problem**: `.streaming::after` 使用 absolute 定位，但 `.msg` 未设置 `position: relative`，呼吸光晕未相对消息定位；新加载的 streaming 消息也未恢复 `streaming` class。
+
+**Fix**: `.msg` 增加相对定位，增强呼吸透明度；分页渲染时按 `message.status` 恢复 `streaming` class。已修复。
+
+### Round 16 清单
+
+- [x] FIX-052 首屏最近 5 条、历史每页 20 条
+- [x] FIX-052 浏览器按会话缓存已加载消息
+- [x] FIX-053 @ Agent 候选与历史改为 DB 查询
+- [x] FIX-054 assistant 回复中呼吸效果
+
+## Round 17（Web 登录态超时与管理端体验）
+
+### FIX-055: Web 对话只在请求返回 401 后才退出，过期后可能持续报错/重连
+
+**File**: `src/access/server.ts`, `web/app.js`, `web/web-login.js`, `tests/access.test.ts`
+
+**Problem**: Web 页面依赖本地 `x-token-expires`，缺少服务端会话探测；token 被服务端判定过期时只有下一次 API 请求才会发现，WebSocket 断线还会继续重连，用户会看到连续错误。
+
+**Fix**: 新增 `GET /api/auth/session` 返回服务端过期时间；Web 启动、每分钟、窗口聚焦时主动校验；过期/401 统一清理 token、停止 WebSocket 重连并跳转 `/?expired=1`；登录页显示过期提示。已修复。
+
+### FIX-056: 管理端视觉与交互不统一
+
+**File**: `web/admin.html`, `web/admin.js`, `web/styles.css`
+
+**Problem**: 管理端导航、面板、指标卡、表单和按钮视觉层级不统一；部分内联样式和重复文案；刷新/提交缺少统一 busy 态。
+
+**Fix**: 统一管理端导航、顶栏状态、面板标题、指标卡、表格、表单 focus 与按钮 busy 样式；增加导航 hash 记忆和移动端横向导航；刷新按钮增加 loading 态，Peer/Agent 表单提交防重复；清理内联样式与重复说明。已修复。
+
+### Round 17 清单
+
+- [x] FIX-055 Web 登录态主动超时检查与退出
+- [x] FIX-055 WebSocket 过期停止重连
+- [x] FIX-056 管理端导航/面板/表格/表单视觉统一
+- [x] FIX-056 刷新与提交交互统一

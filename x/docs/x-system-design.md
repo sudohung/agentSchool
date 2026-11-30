@@ -182,6 +182,7 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 ### 5.1 会话模型
 
 - `SessionRecord`：id、ownerNode、peerId、remoteSessionId、title、tags、status、channel、externalRef、profileId、agentSessionId、queueState、turnId、origin、depth。
+- Web 消息首屏只查询最近 5 条，向上滚动按 20 条分页；已加载消息按 session 缓存在浏览器内存，切回会话时复用缓存并与最新一页合并。@ Agent 候选和历史引用改为数据库查询，不依赖当前已加载消息。
 - `TurnRecord`：turnId、promptId、状态、开始/结束时间、错误码。
 - 会话状态：`opening/routing/queued/running/waiting/cancelling/done/error/cancelled/frozen/interrupted`。
 - 队列：每会话串行；默认最多 16 个待执行项；队列满返回 `QUEUE_TIMEOUT`，不打断当前 turn。
@@ -358,6 +359,7 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 - 客户端消息：`message/create_session/cancel/approve/answer/ping`。
 - Web 页面：会话列表、流式消息、路由解释卡、审批横幅、能力面板、Peer 管理、Agent 池管理。
 - `/api/health` 免鉴权；其余 `/api/*` 支持 `Authorization: Bearer`、`x-x-token` 或 `?token=`。
+- Web 会话默认 8 小时；Web 页面启动时、每分钟、窗口重新聚焦时校验 `/api/auth/session`，过期或 401 会清理本地 token 并跳转登录页 `/?expired=1`；WebSocket 认证失败同样停止重连并退回登录页。
 
 ### 11.2 HTTP API
 
@@ -365,7 +367,11 @@ SQLite WAL，单文件 `data/x.db`；`ensureColumns` 做轻量向后兼容迁移
 |---|---|
 | `GET /api/sessions` | 会话列表，可按 channel/scope 过滤 |
 | `POST /api/sessions` | 创建会话 |
-| `GET /api/sessions/:id` | 会话详情、消息、交互 |
+| `GET /api/auth/session` | 校验 Web 会话并返回服务端过期时间 |
+| `GET /api/sessions/:id` | 会话详情、交互；`messages=0` 时不返回消息 |
+| `GET /api/sessions/:id/messages` | 消息分页：`limit`、`beforeSeq`，默认返回最近一页 |
+| `GET /api/sessions/:id/agents` | 会话内 assistant Agent 列表与回复数，独立于分页消息 |
+| `GET /api/sessions/:id/agent-messages` | 按 `agentKey` 查询 Agent 历史消息，用于 @ 引用 |
 | `POST /api/sessions/:id/messages` | 发送消息，返回路由决策；入站 peer 会话需用 `/reply` |
 | `POST /api/sessions/:id/reply` | 入站 peer 会话人工回复，写回远端原会话 |
 | `POST /api/sessions/:id/cancel` | 取消会话并清理远端绑定；历史保留，后续消息重新 open |

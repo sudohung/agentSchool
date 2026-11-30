@@ -31,6 +31,8 @@ describe('access layer', () => {
     expect(health.status).toBe(200);
     const unauthorized = await fetch(`${base}/api/sessions`);
     expect(unauthorized.status).toBe(401);
+    const sessionUnauthorized = await fetch(`${base}/api/auth/session`);
+    expect(sessionUnauthorized.status).toBe(401);
     const authorized = await fetch(`${base}/api/sessions`, {
       headers: { authorization: 'Bearer secret-token' },
     });
@@ -77,6 +79,12 @@ describe('access layer', () => {
       headers: { authorization: `Bearer ${webToken}` },
     });
     expect(allowed.status).toBe(200);
+
+    const session = await fetch(`${base}/api/auth/session`, {
+      headers: { authorization: `Bearer ${webToken}` },
+    });
+    expect(session.status).toBe(200);
+    expect((await session.json() as { expiresAt: number }).expiresAt).toBeGreaterThan(Date.now());
 
     const cookie = login.headers.get('set-cookie')?.split(';')[0] || '';
     const chat = await fetch(`${base}/`, { headers: { cookie } });
@@ -514,6 +522,51 @@ describe('session message pagination', () => {
     const older = await (await fetch(`${base}/api/sessions/${session.id}/messages?limit=2&beforeSeq=${first.oldestSeq}`, { headers })).json() as { messages: { content: string }[]; hasMore: boolean };
     expect(older.messages.map((message) => message.content)).toEqual(['m2', 'm3']);
     expect(older.hasMore).toBe(true);
+  });
+});
+
+describe('session agent history', () => {
+  it('lists agents and agent messages independently of the loaded message page', async () => {
+    const { node } = await setupNode();
+    const session = node.sessions.createSession({ title: 'agent history' });
+    const agentKey = 'local:oc-1/oc-1';
+    node.store.turns.create({
+      id: 'turn-agent-history',
+      sessionId: session.id,
+      agentId: 'oc-1',
+      agentKey,
+      agentScope: 'local',
+      agentInstanceId: 'oc-1',
+      status: 'done',
+    });
+    node.store.messages.append({ sessionId: session.id, role: 'user', content: 'question', traceId: 'u0' });
+    for (let i = 1; i <= 7; i += 1) {
+      node.store.messages.append({
+        sessionId: session.id,
+        role: 'assistant',
+        content: `a${i}`,
+        traceId: `a${i}`,
+        turnId: 'turn-agent-history',
+      });
+    }
+    const headers = { authorization: 'Bearer secret-token' };
+    const base = `http://127.0.0.1:${node.port}`;
+    const agents = await (await fetch(`${base}/api/sessions/${session.id}/agents`, { headers })).json() as {
+      agents: { agent: { key: string; agentId: string }; count: number }[];
+    };
+    expect(agents.agents).toHaveLength(1);
+    expect(agents.agents[0]).toMatchObject({ agent: { key: agentKey, agentId: 'oc-1' }, count: 7 });
+
+    const history = await (
+      await fetch(
+        `${base}/api/sessions/${session.id}/agent-messages?agentKey=${encodeURIComponent(agentKey)}&limit=3`,
+        { headers },
+      )
+    ).json() as { messages: { content: string }[] };
+    expect(history.messages.map((message) => message.content)).toEqual(['a5', 'a6', 'a7']);
+
+    const missing = await fetch(`${base}/api/sessions/${session.id}/agent-messages`, { headers });
+    expect(missing.status).toBe(400);
   });
 });
 

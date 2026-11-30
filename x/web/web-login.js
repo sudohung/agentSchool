@@ -28,13 +28,14 @@ async function loadGateConfig() {
 }
 
 async function verifySession(token) {
-  const response = await fetch('/api/sessions?scope=local', {
+  const response = await fetch('/api/auth/session', {
     headers: { authorization: `Bearer ${token}` },
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new Error(data.error || (response.status === 401 ? '登录已失效' : `验证失败（HTTP ${response.status}）`));
   }
+  return response.json().catch(() => ({}));
 }
 
 async function enter(token, code) {
@@ -51,10 +52,11 @@ async function enter(token, code) {
       throw new Error(data.error || (response.status === 401 ? 'Token 或验证码错误' : `验证失败（HTTP ${response.status}）`));
     }
     if (!data.webToken) throw new Error('服务端未返回 Web 会话');
-    await verifySession(data.webToken);
+    const session = await verifySession(data.webToken);
     try { localStorage.setItem('x-token', data.webToken); } catch { /* storage unavailable */ }
     try {
-      if (data.expiresAt) localStorage.setItem('x-token-expires', String(data.expiresAt));
+      const expiresAt = data.expiresAt || session.expiresAt;
+      if (expiresAt) localStorage.setItem('x-token-expires', String(expiresAt));
       else localStorage.removeItem('x-token-expires');
     } catch { /* storage unavailable */ }
     location.replace('/chat.html');
@@ -77,6 +79,9 @@ document.getElementById('loginForm').onsubmit = async (event) => {
 
 async function boot() {
   await loadGateConfig();
+  if (new URLSearchParams(location.search).get('expired') === '1') {
+    showError('登录已过期，请重新输入 Token');
+  }
   let token = '';
   try { token = localStorage.getItem('x-token') || ''; } catch { /* storage unavailable */ }
   if (!token) return;
@@ -84,7 +89,10 @@ async function boot() {
     await verifySession(token);
     location.replace('/chat.html');
   } catch {
-    try { localStorage.removeItem('x-token'); } catch { /* ignore */ }
+    try {
+      localStorage.removeItem('x-token');
+      localStorage.removeItem('x-token-expires');
+    } catch { /* ignore */ }
     tokenInput.value = '';
   }
 }

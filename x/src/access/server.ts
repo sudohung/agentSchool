@@ -359,6 +359,16 @@ export class AccessServer {
   }
 
   private async handleApi(req: IncomingMessage, res: ServerResponse, url: URL, scope: 'web' | 'admin'): Promise<void> {
+    if (scope === 'web' && url.pathname === '/api/auth/session' && req.method === 'GET') {
+      const header = req.headers.authorization;
+      const token = header?.startsWith('Bearer ')
+        ? header.slice(7)
+        : typeof req.headers['x-x-token'] === 'string'
+          ? req.headers['x-x-token']
+          : url.searchParams.get('token') ?? '';
+      this.cleanupWebSessions();
+      return this.json(res, 200, { expiresAt: this.webSessions.get(token) ?? 0 });
+    }
     const adminOnly = url.pathname.startsWith('/api/admin/') || url.pathname === '/api/metrics';
     if (scope === 'web' && adminOnly) {
       return this.json(res, 404, { error: 'not found' });
@@ -833,6 +843,17 @@ export class AccessServer {
             return this.json(res, 400, { error: 'beforeSeq must be a positive number' });
           }
           return this.json(res, 200, this.options.sessions.getMessagesPage(sessionId, limit, beforeSeq));
+        }
+        if (method === 'GET' && action === 'agents') {
+          return this.json(res, 200, { agents: this.options.sessions.getSessionAgents(sessionId) });
+        }
+        if (method === 'GET' && action === 'agent-messages') {
+          const agentKey = url.searchParams.get('agentKey');
+          if (!agentKey) return this.json(res, 400, { error: 'agentKey is required' });
+          const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') ?? 100) || 100));
+          return this.json(res, 200, {
+            messages: this.options.sessions.getAgentMessages(sessionId, agentKey, limit),
+          });
         }
         if (method === 'GET' && action === 'events') {
           return this.json(res, 200, {
