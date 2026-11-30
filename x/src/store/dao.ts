@@ -607,6 +607,54 @@ export class MessageStore {
     ).map(mapMessage);
   }
 
+  listPage(sessionId: string, limit = 50, beforeSeq?: number): {
+    messages: StoredMessage[];
+    hasMore: boolean;
+    oldestSeq?: number;
+    newestSeq?: number;
+  } {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const where = beforeSeq === undefined ? '' : 'AND m.seq < ?';
+    const params: unknown[] = beforeSeq === undefined
+      ? [sessionId, safeLimit]
+      : [sessionId, beforeSeq, safeLimit];
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT m.*, t.agent_id AS turn_agent_id, t.agent_key AS turn_agent_key,
+                  t.agent_scope AS turn_agent_scope, t.agent_instance_id AS turn_agent_instance_id,
+                  t.agent_peer_id AS turn_agent_peer_id, t.agent_peer_name AS turn_agent_peer_name,
+                  t.started_at AS turn_started_at, COALESCE(t.id, m.turn_id, '') AS turn_order_key
+           FROM messages m
+           LEFT JOIN turns t ON t.id = m.turn_id
+           WHERE m.session_id = ? ${where}
+           ORDER BY m.seq DESC
+           LIMIT ?
+         )
+         ORDER BY
+           COALESCE(turn_started_at, created_at) ASC,
+           turn_order_key ASC,
+           COALESCE(updated_at, created_at) ASC,
+           seq ASC`,
+      )
+      .all(...(params as (string | number)[])) as Record<string, unknown>[];
+    const messages = rows.map(mapMessage);
+    const oldestSeq = rows.reduce<number | undefined>((min, row) => {
+      const seq = Number(row.seq);
+      return min === undefined || seq < min ? seq : min;
+    }, undefined);
+    const newestSeq = rows.reduce<number | undefined>((max, row) => {
+      const seq = Number(row.seq);
+      return max === undefined || seq > max ? seq : max;
+    }, undefined);
+    const hasMore = beforeSeq !== undefined
+      ? rows.length >= safeLimit
+      : oldestSeq !== undefined && Boolean(
+          this.db.prepare('SELECT 1 FROM messages WHERE session_id=? AND seq<? LIMIT 1').get(sessionId, oldestSeq),
+        );
+    return { messages, hasMore, oldestSeq, newestSeq };
+  }
+
   listForDisplay(sessionId: string, limit = 200): StoredMessage[] {
     return (
       this.db

@@ -825,22 +825,14 @@ export class AccessServer {
       if (parts.length >= 4 && parts[1] === 'sessions') {
         const sessionId = decodeURIComponent(parts[2]);
         const action = parts[3];
-        if (method === 'GET' && parts.length === 3) {
-          const session = this.options.sessions.getSession(sessionId);
-          if (!session) {
-            return this.json(res, 404, { error: 'session not found' });
-          }
-          return this.json(res, 200, {
-            session,
-            messages: this.options.sessions.getMessages(sessionId),
-            interactions: this.options.sessions.getPendingInteractions(sessionId),
-          });
-        }
-        if (method === 'GET' && parts.length === 3) {
-          return this.json(res, 404, { error: 'not found' });
-        }
         if (method === 'GET' && action === 'messages') {
-          return this.json(res, 200, { messages: this.options.sessions.getMessages(sessionId) });
+          const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit') ?? 50) || 50));
+          const beforeRaw = url.searchParams.get('beforeSeq');
+          const beforeSeq = beforeRaw === null ? undefined : Number(beforeRaw);
+          if (beforeSeq !== undefined && (!Number.isFinite(beforeSeq) || beforeSeq <= 0)) {
+            return this.json(res, 400, { error: 'beforeSeq must be a positive number' });
+          }
+          return this.json(res, 200, this.options.sessions.getMessagesPage(sessionId, limit, beforeSeq));
         }
         if (method === 'GET' && action === 'events') {
           return this.json(res, 200, {
@@ -903,9 +895,10 @@ export class AccessServer {
         if (!session) {
           return this.json(res, 404, { error: 'session not found' });
         }
+        const includeMessages = url.searchParams.get('messages') !== '0';
         return this.json(res, 200, {
           session,
-          messages: this.options.sessions.getMessages(session.id),
+          ...(includeMessages ? { messages: this.options.sessions.getMessages(session.id) } : {}),
           interactions: this.options.sessions.getPendingInteractions(session.id),
         });
       }

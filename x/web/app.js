@@ -51,6 +51,11 @@ const state = {
   ws: null,
   currentSessionId: null,
   currentSession: null,
+  sessionLoadToken: 0,
+  sessionAbortController: null,
+  messageHasMore: false,
+  oldestMessageSeq: undefined,
+  loadingOlder: false,
   sessionScope: 'local',
   sessions: [],
   capabilities: [],
@@ -87,13 +92,21 @@ function scrollMessagesToBottom(force = false) {
   requestAnimationFrame(updateScrollBottomButton);
 }
 
+let scrollFramePending = false;
 messagesEl.addEventListener('scroll', () => {
-  const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 72;
-  state.stickToBottom = nearBottom;
-  updateScrollBottomButton();
+  if (scrollFramePending) return;
+  scrollFramePending = true;
+  requestAnimationFrame(() => {
+    scrollFramePending = false;
+    const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 72;
+    state.stickToBottom = nearBottom;
+    updateScrollBottomButton();
+    if (messagesEl.scrollTop <= 28) void loadOlderMessages();
+  });
 });
 $('scrollBottomBtn').onclick = () => scrollMessagesToBottom(true);
 const sessionListEl = $('sessionList');
+const sessionItemEls = new Map();
 const toastEl = $('toast');
 
 function toast(text) {
@@ -296,6 +309,22 @@ function renderMarkdown(raw) {
   return out.join('');
 }
 
+const markdownHtmlCache = new Map();
+
+function renderMarkdownCached(raw) {
+  const key = String(raw ?? '');
+  const cached = markdownHtmlCache.get(key);
+  if (cached !== undefined) {
+    markdownHtmlCache.delete(key);
+    markdownHtmlCache.set(key, cached);
+    return cached;
+  }
+  const html = renderMarkdown(raw);
+  markdownHtmlCache.set(key, html);
+  if (markdownHtmlCache.size > 80) markdownHtmlCache.delete(markdownHtmlCache.keys().next().value);
+  return html;
+}
+
 function renderAssistantBody(el, text) {
   const body = el.querySelector('.msg-body');
   if (body) body.innerHTML = renderMarkdown(text);
@@ -443,8 +472,27 @@ function initializeSeenSessions() {
   persistSeenSessions();
 }
 
+function sessionItemSignature(session, variant) {
+  const pending = activeInteractions(session.id).length;
+  const isCurrent = session.id === state.currentSessionId;
+  const seen = state.seenBySession.get(session.id) || 0;
+  return [
+    variant,
+    session.id,
+    session.title || '',
+    session.status,
+    session.updatedAt || '',
+    session.remoteAgentId || '',
+    session.profileId || '',
+    pending,
+    isCurrent ? 1 : 0,
+    seen,
+  ].join('|');
+}
+
 function buildSessionItem(session, variant = 'strip') {
   const el = document.createElement('div');
+  el.dataset.sessionId = session.id;
   el.className = `${variant === 'sheet' ? 'sheet-session-item' : 'session-item'}${session.id === state.currentSessionId ? ' active' : ''}`;
   const source = session.channel === 'peer' ? 'peer:' + escapeHtml(session.peerId || '') : 'local';
   const pending = activeInteractions(session.id).length;
@@ -505,16 +553,39 @@ function closeSessionSheet() {
 }
 
 function renderSessions() {
-  sessionListEl.innerHTML = '';
   if (state.sessions.length === 0) {
+    sessionItemEls.clear();
     sessionListEl.innerHTML = '<div class="session-item"><div class="s-meta">暂无会话</div></div>';
     updateSessionMoreButton();
-    renderSessionSheet();
+    if (!$('sessionSheet').classList.contains('hidden')) renderSessionSheet();
     return;
   }
-  for (const session of state.sessions) sessionListEl.appendChild(buildSessionItem(session));
+  const alive = new Set();
+  for (const session of state.sessions) {
+    alive.add(session.id);
+    let el = sessionItemEls.get(session.id);
+    const signature = sessionItemSignature(session, 'strip');
+    if (!el) {
+      el = buildSessionItem(session);
+      sessionItemEls.set(session.id, el);
+    } else if (el.dataset.signature !== signature) {
+      const next = buildSessionItem(session);
+      el.replaceWith(next);
+      el = next;
+      sessionItemEls.set(session.id, el);
+    } else {
+      el.classList.toggle('active', session.id === state.currentSessionId);
+    }
+    el.dataset.signature = sessionItemSignature(session, 'strip');
+    sessionListEl.appendChild(el);
+  }
+  for (const [id, el] of [...sessionItemEls]) {
+    if (alive.has(id)) continue;
+    el.remove();
+    sessionItemEls.delete(id);
+  }
   requestAnimationFrame(updateSessionMoreButton);
-  renderSessionSheet();
+  if (!$('sessionSheet').classList.contains('hidden')) renderSessionSheet();
 }
 
 function setChatSub(text) {
@@ -554,11 +625,59 @@ function setSidebarOpen(open) {
   if (toggle) toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
+async function loadOlderMessages() {
+  const sessionId = state.currentSessionId;
+  if (!sessionId || !state.messageHasMore || state.loadingOlder || state.oldestMessageSeq === undefined) return;
+  state.loadingOlder = true;
+  const beforeSeq = state.oldestMessageSeq;
+  const previousHeight = messagesEl.scrollHeight;
+  const previousTop = messagesEl.scrollTop;
+  try {
+    const page = await api(
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=50&beforeSeq=${encodeURIComponent(beforeSeq)}`,
+      { signal: state.sessionAbortController?.signal },
+    );
+    if (state.currentSessionId !== sessionId) return;
+    const older = page.messages || [];
+    if (older.length === 0) {
+      state.messageHasMore = false;
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const message of older) {
+      appendMessage(message.role || 'user', message.content, {
+        agent: message.agent,
+        createdAt: message.createdAt,
+        fragment,
+        history: true,
+      });
+    }
+    messagesEl.insertBefore(fragment, messagesEl.firstChild);
+    state.sessionMessages = [...older, ...state.sessionMessages];
+    state.oldestMessageSeq = page.oldestSeq;
+    state.messageHasMore = Boolean(page.hasMore);
+    state.stickToBottom = false;
+    messagesEl.scrollTop = previousTop + (messagesEl.scrollHeight - previousHeight);
+    updateScrollBottomButton();
+  } catch (error) {
+    if (error.name !== 'AbortError') toast(error.message);
+  } finally {
+    state.loadingOlder = false;
+  }
+}
+
 async function selectSession(sessionId) {
   closeSessionSheet();
   closeMobileAgentSheet();
   setSidebarOpen(false);
   state.currentSessionId = sessionId;
+  const loadToken = ++state.sessionLoadToken;
+  state.sessionAbortController?.abort();
+  const controller = new AbortController();
+  state.sessionAbortController = controller;
+  state.loadingOlder = false;
+  state.messageHasMore = false;
+  state.oldestMessageSeq = undefined;
   cancelAssistantRender();
   state.assistantEl = null;
   state.assistantText = '';
@@ -568,7 +687,11 @@ async function selectSession(sessionId) {
   clearQuote();
   renderSessions();
   try {
-    const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}`);
+    const [data, page] = await Promise.all([
+      api(`/api/sessions/${encodeURIComponent(sessionId)}?messages=0`, { signal: controller.signal }),
+      api(`/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=50`, { signal: controller.signal }),
+    ]);
+    if (loadToken !== state.sessionLoadToken) return;
     state.currentSession = data.session;
     markSessionSeen(data.session);
     applySessionMode();
@@ -579,32 +702,45 @@ async function selectSession(sessionId) {
     $('chatSessionId').title = data.session.id || sessionId;
     const remote = data.session.channel === 'peer';
     setChatSub(`${data.session.status}${data.session.status === 'frozen' ? ' · 远端已删除，仅可删除本地副本' : ''}${remote ? ' · 远端接入 peer:' + (data.session.peerId || '') : data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
-    state.sessionMessages = data.messages || [];
+    state.sessionMessages = page.messages || [];
+    state.messageHasMore = Boolean(page.hasMore);
+    state.oldestMessageSeq = page.oldestSeq;
     state.sessionAgents = new Map(
       state.sessionMessages
         .filter((message) => message.role === 'assistant' && message.agent?.key)
         .map((message) => [message.agent.key, message.agent]),
     );
     messagesEl.innerHTML = '';
-    for (const message of data.messages || []) {
-      appendMessage(message.role || 'user', message.content, {
-        agent: message.agent,
-        createdAt: message.createdAt,
-      });
-    }
-    if (!data.messages || data.messages.length === 0) {
+    const messages = state.sessionMessages;
+    if (messages.length === 0) {
       messagesEl.innerHTML = '<div class="empty">发第一条消息开始</div>';
+    } else {
+      const fragment = document.createDocumentFragment();
+      for (const message of messages) {
+        appendMessage(message.role || 'user', message.content, {
+          agent: message.agent,
+          createdAt: message.createdAt,
+          fragment,
+          history: true,
+        });
+      }
+      messagesEl.appendChild(fragment);
     }
     scrollMessagesToBottom(true);
     for (const interaction of data.interactions || []) upsertInteraction(interaction, false);
     renderInteractions();
     renderSessions();
   } catch (error) {
-    toast(error.message);
+    if (error.name !== 'AbortError') toast(error.message);
   }
 }
 
 function clearChat() {
+  state.sessionLoadToken += 1;
+  state.sessionAbortController?.abort();
+  state.sessionAbortController = null;
+  state.messageHasMore = false;
+  state.oldestMessageSeq = undefined;
   state.currentSessionId = null;
   state.currentSession = null;
   cancelAssistantRender();
@@ -847,14 +983,14 @@ function appendMessageTime(el, timestamp) {
 }
 
 function appendMessage(role, text, options = {}) {
-  clearEmpty();
+  if (!options.fragment) clearEmpty();
   const el = document.createElement('div');
-  el.className = `msg ${role}`;
+  el.className = `msg ${role}${options.history ? ' history' : ''}`;
   if (role === 'assistant' || role === 'peer') {
     el.innerHTML = `<div class="msg-meta">${role === 'peer' ? 'peer · 人工回复' : 'assistant'}</div>`;
     const body = document.createElement('div');
     body.className = 'msg-body';
-    if (role === 'assistant') body.innerHTML = renderMarkdown(text);
+    if (role === 'assistant') body.innerHTML = renderMarkdownCached(text);
     else body.textContent = text;
     el.appendChild(body);
   } else if (role === 'user') {
@@ -892,8 +1028,12 @@ function appendMessage(role, text, options = {}) {
   }
   if (role === 'assistant') applyAgentColor(el, options.agent);
   appendMessageTime(el, options.createdAt);
-  messagesEl.appendChild(el);
-  scrollMessagesToBottom();
+  if (options.fragment) {
+    options.fragment.appendChild(el);
+  } else {
+    messagesEl.appendChild(el);
+    scrollMessagesToBottom();
+  }
   return el;
 }
 

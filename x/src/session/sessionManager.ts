@@ -329,6 +329,10 @@ export class SessionManager {
     return this.options.store.messages.listForDisplay(id);
   }
 
+  getMessagesPage(id: string, limit = 50, beforeSeq?: number) {
+    return this.options.store.messages.listPage(id, limit, beforeSeq);
+  }
+
   getTurnEvents(sessionId: string, turnId?: string) {
     return this.options.store.turnEvents.list(sessionId, turnId);
   }

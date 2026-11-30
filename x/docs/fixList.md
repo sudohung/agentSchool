@@ -535,3 +535,21 @@
 - [x] FIX-048 target 服务端持久化
 - [x] FIX-048 多浏览器 target 一致
 - [x] FIX-049 token 跨标签同步与过期处理
+
+## Round 14（Web 会话性能优化）
+
+### FIX-050: 会话切换一次性渲染全部消息导致卡顿
+
+**File**: `src/store/dao.ts`, `src/session/sessionManager.ts`, `src/access/server.ts`, `web/app.js`, `web/styles.css`
+
+**Problem**: 长会话切换时一次性拉取并同步渲染最多 200 条消息，Markdown 解析和 DOM 插入阻塞主线程；会话列表全量重建，历史消息也播放入场动画，scroll 事件读布局未节流。
+
+**Fix**: 新增消息分页 `GET /api/sessions/:id/messages?limit&beforeSeq`，首屏仅加载最近 50 条并支持顶部加载更早消息；切换使用 AbortController；消息 Fragment 批插、历史消息禁用入场动画、Markdown 版本缓存；会话列表 keyed 增量更新、sheet 懒渲染；scroll 使用 rAF 节流。已修复。
+
+### Round 14 清单
+
+- [x] FIX-050 消息分页与首屏最近 50 条
+- [x] FIX-050 会话切换 AbortController
+- [x] FIX-050 会话列表增量化
+- [x] FIX-050 历史动画与滚动节流
+- [x] FIX-050 Session Sheet 懒渲染

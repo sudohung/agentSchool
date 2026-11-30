@@ -1043,3 +1043,4 @@ body.chat-page .sheet-session-item .session-state-dot { right: 10px; bottom: 9px
 @media (prefers-reduced-motion: reduce) {
   body.chat-page .session-state-dot.running { animation: none; opacity: .85; }
 }
+body.chat-page .msg.history { animation: none; }

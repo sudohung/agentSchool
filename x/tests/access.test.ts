@@ -497,6 +497,26 @@ describe('session rename', () => {
   });
 });
 
+describe('session message pagination', () => {
+  it('returns latest messages and supports beforeSeq', async () => {
+    const { node } = await setupNode();
+    const session = node.sessions.createSession({ title: 'paged' });
+    for (let i = 1; i <= 5; i += 1) {
+      node.store.messages.append({ sessionId: session.id, role: 'user', content: `m${i}`, traceId: `t${i}` });
+    }
+    const headers = { authorization: 'Bearer secret-token' };
+    const base = `http://127.0.0.1:${node.port}`;
+    const detail = await (await fetch(`${base}/api/sessions/${session.id}?messages=0`, { headers })).json() as { messages?: unknown[] };
+    expect(detail.messages).toBeUndefined();
+    const first = await (await fetch(`${base}/api/sessions/${session.id}/messages?limit=2`, { headers })).json() as { messages: { content: string }[]; hasMore: boolean; oldestSeq: number };
+    expect(first.messages.map((message) => message.content)).toEqual(['m4', 'm5']);
+    expect(first.hasMore).toBe(true);
+    const older = await (await fetch(`${base}/api/sessions/${session.id}/messages?limit=2&beforeSeq=${first.oldestSeq}`, { headers })).json() as { messages: { content: string }[]; hasMore: boolean };
+    expect(older.messages.map((message) => message.content)).toEqual(['m2', 'm3']);
+    expect(older.hasMore).toBe(true);
+  });
+});
+
 describe('session target', () => {
   it('persists a target on the session for other browsers', async () => {
     const { node } = await setupNode();
