@@ -41,8 +41,9 @@ function persistSeenSessions() {
 }
 
 const AGENT_COLOR_PALETTE = ['#6b7cff', '#22c3a6', '#f59e0b', '#ec4899', '#06b6d4', '#a78bfa', '#84cc16'];
-const INITIAL_MESSAGE_LIMIT = 5;
+const INITIAL_MESSAGE_LIMIT = 10;
 const OLDER_MESSAGE_LIMIT = 20;
+const OLDER_PREFETCH_REMAINING = 4;
 
 const state = {
   token: storageGet('x-token'),
@@ -56,6 +57,9 @@ const state = {
   currentSessionId: null,
   currentSession: null,
   sessionLoadToken: 0,
+  sessionLoadingId: null,
+  lastSessionLoadId: null,
+  lastSessionLoadAt: 0,
   sessionAbortController: null,
   messageHasMore: false,
   oldestMessageSeq: undefined,
@@ -98,15 +102,19 @@ function scrollMessagesToBottom(force = false) {
 }
 
 let scrollFramePending = false;
+let lastScrollTop = 0;
 messagesEl.addEventListener('scroll', () => {
   if (scrollFramePending) return;
   scrollFramePending = true;
   requestAnimationFrame(() => {
     scrollFramePending = false;
-    const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 72;
+    const currentTop = messagesEl.scrollTop;
+    const scrollingUp = currentTop < lastScrollTop - 1;
+    lastScrollTop = currentTop;
+    const nearBottom = messagesEl.scrollHeight - currentTop - messagesEl.clientHeight < 72;
     state.stickToBottom = nearBottom;
     updateScrollBottomButton();
-    if (messagesEl.scrollTop <= 28) void loadOlderMessages();
+    if (scrollingUp && shouldPreloadOlder()) void loadOlderMessages();
   });
 });
 $('scrollBottomBtn').onclick = () => scrollMessagesToBottom(true);
@@ -440,7 +448,7 @@ function connect() {
     if (state.ws !== ws) return;
     if (connectButton) connectButton.textContent = '已连接';
     setChatSub('connected');
-    refreshSessions();
+    scheduleSessionsRefresh(0);
     if (state.currentSessionId) void selectSession(state.currentSessionId);
   };
   ws.onclose = (event) => {
@@ -479,7 +487,28 @@ function send(payload) {
   return true;
 }
 
+let sessionsRefreshTimer = null;
+let sessionsRefreshBusy = false;
+let sessionsRefreshQueued = false;
+
+function scheduleSessionsRefresh(delay = 120) {
+  if (sessionsRefreshTimer) return;
+  sessionsRefreshTimer = setTimeout(() => {
+    sessionsRefreshTimer = null;
+    void refreshSessions();
+  }, delay);
+}
+
 async function refreshSessions() {
+  if (sessionsRefreshTimer) {
+    clearTimeout(sessionsRefreshTimer);
+    sessionsRefreshTimer = null;
+  }
+  if (sessionsRefreshBusy) {
+    sessionsRefreshQueued = true;
+    return;
+  }
+  sessionsRefreshBusy = true;
   try {
     const data = await api(`/api/sessions?scope=${encodeURIComponent(state.sessionScope)}`);
     state.sessions = data.sessions || [];
@@ -487,6 +516,12 @@ async function refreshSessions() {
     renderSessions();
   } catch (error) {
     toast(error.message);
+  } finally {
+    sessionsRefreshBusy = false;
+    if (sessionsRefreshQueued) {
+      sessionsRefreshQueued = false;
+      scheduleSessionsRefresh(80);
+    }
   }
 }
 
@@ -662,6 +697,17 @@ function setSidebarOpen(open) {
   if (toggle) toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
+function shouldPreloadOlder() {
+  if (!state.messageHasMore || state.loadingOlder || state.oldestMessageSeq === undefined) return false;
+  const containerTop = messagesEl.getBoundingClientRect().top;
+  let above = 0;
+  for (const item of messagesEl.querySelectorAll('.msg')) {
+    if (item.getBoundingClientRect().bottom < containerTop) above += 1;
+    else break;
+  }
+  return above <= OLDER_PREFETCH_REMAINING;
+}
+
 async function loadOlderMessages() {
   const sessionId = state.currentSessionId;
   if (!sessionId || !state.messageHasMore || state.loadingOlder || state.oldestMessageSeq === undefined) return;
@@ -669,6 +715,12 @@ async function loadOlderMessages() {
   const beforeSeq = state.oldestMessageSeq;
   const previousHeight = messagesEl.scrollHeight;
   const previousTop = messagesEl.scrollTop;
+  const containerTop = messagesEl.getBoundingClientRect().top;
+  const anchor = [...messagesEl.querySelectorAll('.msg')].find(
+    (item) => item.getBoundingClientRect().bottom > containerTop + 1,
+  );
+  const anchorTop = anchor?.getBoundingClientRect().top;
+  const previousBehavior = messagesEl.style.scrollBehavior;
   try {
     const page = await api(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${OLDER_MESSAGE_LIMIT}&beforeSeq=${encodeURIComponent(beforeSeq)}`,
@@ -690,22 +742,36 @@ async function loadOlderMessages() {
         history: true,
       });
     }
+    messagesEl.style.scrollBehavior = 'auto';
     messagesEl.insertBefore(fragment, messagesEl.firstChild);
+    if (anchor && anchorTop !== undefined) {
+      messagesEl.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+    } else {
+      messagesEl.scrollTop = previousTop + (messagesEl.scrollHeight - previousHeight);
+    }
+    lastScrollTop = messagesEl.scrollTop;
     state.sessionMessages = [...older, ...state.sessionMessages];
     state.oldestMessageSeq = page.oldestSeq;
     state.messageHasMore = Boolean(page.hasMore);
     rememberSessionMessages(sessionId, state.sessionMessages, state.messageHasMore, state.oldestMessageSeq);
     state.stickToBottom = false;
-    messagesEl.scrollTop = previousTop + (messagesEl.scrollHeight - previousHeight);
     updateScrollBottomButton();
   } catch (error) {
     if (error.name !== 'AbortError') toast(error.message);
   } finally {
     state.loadingOlder = false;
+    requestAnimationFrame(() => {
+      messagesEl.style.scrollBehavior = previousBehavior;
+    });
   }
 }
 
 async function selectSession(sessionId) {
+  const now = Date.now();
+  if (state.sessionLoadingId === sessionId) return;
+  if (state.lastSessionLoadId === sessionId && now - state.lastSessionLoadAt < 500) return;
+  state.sessionLoadingId = sessionId;
+  let succeeded = false;
   closeSessionSheet();
   closeMobileAgentSheet();
   setSidebarOpen(false);
@@ -775,11 +841,19 @@ async function selectSession(sessionId) {
       messagesEl.appendChild(fragment);
     }
     scrollMessagesToBottom(true);
+    lastScrollTop = messagesEl.scrollTop;
     for (const interaction of data.interactions || []) upsertInteraction(interaction, false);
     renderInteractions();
     renderSessions();
+    succeeded = true;
   } catch (error) {
     if (error.name !== 'AbortError') toast(error.message);
+  } finally {
+    if (state.sessionLoadingId === sessionId) state.sessionLoadingId = null;
+    if (succeeded) {
+      state.lastSessionLoadId = sessionId;
+      state.lastSessionLoadAt = Date.now();
+    }
   }
 }
 
@@ -1604,7 +1678,7 @@ function handleMessage(message) {
     if (!state.currentSessionId) {
       selectSession(message.session.id);
     }
-    refreshSessions();
+    scheduleSessionsRefresh();
     return;
   }
   if (message.type === 'pong') return;
@@ -1614,7 +1688,7 @@ function handleMessage(message) {
   }
   if (!message.sessionId || message.sessionId !== state.currentSessionId) {
     if (message.type === 'status' || message.type === 'done' || message.type === 'session' || message.type === 'message') {
-      refreshSessions();
+      scheduleSessionsRefresh();
     }
     return;
   }
@@ -1644,13 +1718,13 @@ function handleMessage(message) {
       } else if (status === 'error') {
         setUserMessageStatus(message.turnId, '执行失败', 'error');
       }
-      if (status === 'done' || status === 'error' || status === 'frozen') refreshSessions();
+      if (status === 'done' || status === 'error' || status === 'frozen') scheduleSessionsRefresh();
       break;
     }
     case 'session':
       if (message.data?.deleted) {
         if (state.currentSessionId === message.sessionId) clearChat();
-        refreshSessions();
+        scheduleSessionsRefresh();
       } else if (state.currentSessionId === message.sessionId) {
         state.currentSession = { ...(state.currentSession || {}), ...message.data };
         if (message.data?.title) $('chatTitle').textContent = message.data.title;
@@ -1658,7 +1732,7 @@ function handleMessage(message) {
           renderTargetOptions(state.capabilities);
           $('target').value = preferredTarget(message.sessionId);
         }
-        refreshSessions();
+        scheduleSessionsRefresh();
       }
       break;
     case 'route': {
@@ -1676,7 +1750,7 @@ function handleMessage(message) {
       if (message.data.role === 'peer') {
         appendMessage('peer', message.data.content || '', { createdAt: message.at });
       }
-      refreshSessions();
+      scheduleSessionsRefresh();
       break;
     case 'chunk': {
       if (message.turnId) state.assistantTurnId = message.turnId;
@@ -1741,14 +1815,14 @@ function handleMessage(message) {
       state.assistantEl = null;
       state.assistantText = '';
       state.assistantTurnId = null;
-      refreshSessions();
+      scheduleSessionsRefresh();
       break;
     }
     case 'error':
       if (state.assistantEl) state.assistantEl.classList.remove('streaming');
       setUserMessageStatus(message.turnId, `失败：${message.data.message || 'error'}`, 'error');
       appendMessage('error', message.data.message || 'error');
-      refreshSessions();
+      scheduleSessionsRefresh();
       break;
     default:
       break;
@@ -1973,7 +2047,7 @@ async function createSession() {
   try {
     const data = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ title: '新会话' }) });
     await selectSession(data.session.id);
-    refreshSessions();
+    scheduleSessionsRefresh();
   } catch (error) {
     toast(error.message);
   }
@@ -2044,7 +2118,7 @@ for (const button of document.querySelectorAll('.session-scope-tabs button')) {
       item.classList.toggle('active', item === button);
     }
     applySessionMode();
-    refreshSessions();
+    scheduleSessionsRefresh(0);
   };
 }
 

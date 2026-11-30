@@ -182,7 +182,7 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 ### 5.1 会话模型
 
 - `SessionRecord`：id、ownerNode、peerId、remoteSessionId、title、tags、status、channel、externalRef、profileId、agentSessionId、queueState、turnId、origin、depth。
-- Web 消息首屏只查询最近 5 条，向上滚动按 20 条分页；已加载消息按 session 缓存在浏览器内存，切回会话时复用缓存并与最新一页合并。@ Agent 候选和历史引用改为数据库查询，不依赖当前已加载消息。
+- Web 消息首屏只查询最近 10 条，向上滚动按 20 条分页，剩余 4 条时预加载；已加载消息按 session 缓存在浏览器内存，切回会话时复用缓存并与最新一页合并。@ Agent 候选和历史引用改为数据库查询，不依赖当前已加载消息。
 - `TurnRecord`：turnId、promptId、状态、开始/结束时间、错误码。
 - 会话状态：`opening/routing/queued/running/waiting/cancelling/done/error/cancelled/frozen/interrupted`。
 - 队列：每会话串行；默认最多 16 个待执行项；队列满返回 `QUEUE_TIMEOUT`，不打断当前 turn。

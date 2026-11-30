@@ -544,11 +544,11 @@
 
 **Problem**: 长会话切换时一次性拉取并同步渲染最多 200 条消息，Markdown 解析和 DOM 插入阻塞主线程；会话列表全量重建，历史消息也播放入场动画，scroll 事件读布局未节流。
 
-**Fix**: 新增消息分页 `GET /api/sessions/:id/messages?limit&beforeSeq`，首屏仅加载最近 5 条并支持顶部按 20 条加载更早消息；切换使用 AbortController；消息 Fragment 批插、历史消息禁用入场动画、Markdown 版本缓存；会话列表 keyed 增量更新、sheet 懒渲染；scroll 使用 rAF 节流。已修复。
+**Fix**: 新增消息分页 `GET /api/sessions/:id/messages?limit&beforeSeq`，首屏仅加载最近 10 条并支持顶部按 20 条加载更早消息；切换使用 AbortController；消息 Fragment 批插、历史消息禁用入场动画、Markdown 版本缓存；会话列表 keyed 增量更新、sheet 懒渲染；scroll 使用 rAF 节流。已修复。
 
 ### Round 14 清单
 
-- [x] FIX-050 消息分页与首屏最近 5 条
+- [x] FIX-050 消息分页与首屏最近 10 条
 - [x] FIX-050 会话切换 AbortController
 - [x] FIX-050 会话列表增量化
 - [x] FIX-050 历史动画与滚动节流
@@ -579,7 +579,7 @@
 
 **Problem**: 首屏一次拉取并渲染 50 条完整消息，长文本 Markdown 解析和 DOM 插入放大切换耗时；切回会话后已加载历史未复用，重复请求和渲染。SQL 分页本身命中 `idx_messages_session`，主要耗时在返回内容量、JSON 序列化和前端渲染。
 
-**Fix**: 首屏降至最近 5 条，向上滚动每页 20 条；按 session 在浏览器内存缓存已加载消息，切回时与最新页合并，检测到中间缺口时回退到最新页；流式 assistant 消息恢复 breathing class。已修复。
+**Fix**: 首屏降至最近 10 条，向上滚动每页 20 条；按 session 在浏览器内存缓存已加载消息，切回时与最新页合并，检测到中间缺口时回退到最新页；流式 assistant 消息恢复 breathing class。已修复。
 
 ### FIX-053: @ 引用依赖当前分页消息，首屏变小后候选和历史会缺失
 
@@ -599,7 +599,7 @@
 
 ### Round 16 清单
 
-- [x] FIX-052 首屏最近 5 条、历史每页 20 条
+- [x] FIX-052 首屏最近 10 条、历史每页 20 条
 - [x] FIX-052 浏览器按会话缓存已加载消息
 - [x] FIX-053 @ Agent 候选与历史改为 DB 查询
 - [x] FIX-054 assistant 回复中呼吸效果
@@ -689,3 +689,45 @@
 - [x] FIX-060 春风轻盈配色
 - [x] FIX-060 科技严谨配色
 - [x] FIX-060 对话/管理端/登录页统一生效
+
+## Round 21（消息分页预加载与滚动稳定）
+
+### FIX-061: 加载更早消息时页面滑向新消息
+
+**File**: `web/app.js`, `web/chat.html`
+
+**Problem**: 预插入历史消息后通过 `scrollHeight` 差值修正 `scrollTop`，同时 `.messages` 使用 `scroll-behavior: smooth`，浏览器会平滑滚动，造成内容突然向新消息方向滑动。
+
+**Fix**: 插入前记录首个可见消息作为滚动锚点，插入期间临时设置 `scrollBehavior='auto'`，插入后按锚点位移即时修正 `scrollTop`，下一帧恢复原滚动行为；同时同步 `lastScrollTop`，避免修正过程触发额外预加载。已修复。
+
+### FIX-062: 预加载触发点与首页大小调整
+
+**File**: `web/app.js`, `web/chat.html`
+
+**Problem**: 仅在 `scrollTop <= 28` 时加载更早消息，触发偏晚且首页 5 条偏少。
+
+**Fix**: 首页大小改为 10 条；向上滚动时统计视口上方剩余消息，剩余不超过 4 条即预加载下一页 20 条；仅在向上滚动时触发，避免初始渲染或新增消息时误加载。已修复。
+
+### Round 21 清单
+
+- [x] FIX-061 锚点保持滚动位置
+- [x] FIX-061 插入历史时禁用平滑滚动
+- [x] FIX-062 首页 10 条
+- [x] FIX-062 剩余 4 条预加载
+
+## Round 22（会话列表请求合并）
+
+### FIX-063: 页面连续多次请求 /api/sessions
+
+**File**: `web/app.js`, `web/chat.html`
+
+**Problem**: WebSocket 的 `status`、`done`、`session`、`message` 等事件都会直接调用 `refreshSessions()`，一个 turn 完成时多个事件连续到达，导致会话列表接口并发请求多次。
+
+**Fix**: 新增 `scheduleSessionsRefresh()` 合并窗口和 `sessionsRefreshBusy/Queued` 状态；事件触发的会话列表刷新统一延迟 120ms 合并，请求进行中再次触发只排队一次，结束后最多补刷一次。仍保留删除、重命名等需要 `await` 的直接刷新。另增加 `selectSession` 并发合并与 500ms 内同会话重复加载保护，避免同一 session id 的详情、消息、Agent 请求被重复发起。已修复。
+
+### Round 22 清单
+
+- [x] FIX-063 WebSocket 事件触发的列表刷新合并
+- [x] FIX-063 请求进行中只排队一次
+- [x] FIX-063 删除/重命名保留同步刷新语义
+- [x] FIX-063 同一会话详情加载去重
