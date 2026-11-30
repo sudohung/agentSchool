@@ -306,7 +306,7 @@ describe('federation', () => {
     expect(nodeB.sessions.getSession(inbound!.id)).toBeUndefined();
   }, 30000);
 
-  it('reopens a remote session after cancel without using a stale accept', async () => {
+  it('reopens a remote session after cancel by reusing the persisted agent session', async () => {
     const fakeA = await startFakeOpencode({ chunks: ['a'] });
     const fakeB = await startFakeOpencode({ chunks: ['b'] });
     cleanups.push(() => fakeA.close(), () => fakeB.close());
@@ -339,7 +339,7 @@ describe('federation', () => {
     expect(await nodeA.sessions.waitForCompletion(session.id, 10000)).toBe('b');
     await fakeB.waitForPrompts(2);
     expect(fakeB.prompts).toHaveLength(2);
-    expect(nodeA.sessions.getSession(session.id)?.remoteSessionId).not.toBe(firstRemote);
+    expect(nodeA.sessions.getSession(session.id)?.remoteSessionId).toBe(firstRemote);
   }, 30000);
 
   it('appends a follow-up to the active remote turn', async () => {
@@ -440,6 +440,101 @@ describe('federation', () => {
     expect(nodeA.sessions.getSession(session.id)?.remoteSessionId).toBe(firstRemote);
     expect(fakeB.prompts).toHaveLength(2);
   }, 30000);
+
+  it('reuses a persisted inbound agent session after an X restart', async () => {
+    const fakeA = await startFakeOpencode({ chunks: ['a'] });
+    const fakeB = await startFakeOpencode({ chunks: ['remote'] });
+    cleanups.push(() => fakeA.close(), () => fakeB.close());
+    const identityA = generateIdentity(1024);
+    const identityB = generateIdentity(1024);
+    const nodeB = await createTestNode({
+      nodeId: 'x-restart-b',
+      identity: identityB,
+      agents: [{ id: 'oc-b', baseUrl: fakeB.url, tags: ['remote-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-restart-a', url: 'ws://127.0.0.1:1/peer', publicKey: identityA.publicKey, direction: 'inbound', enabled: true }],
+    });
+    cleanups.push(() => nodeB.close());
+    const nodeA = await createTestNode({
+      nodeId: 'x-restart-a',
+      identity: identityA,
+      agents: [{ id: 'oc-a', baseUrl: fakeA.url, tags: ['local-only'], maxConcurrency: 1 }],
+      peers: [{ id: 'x-restart-b', url: `ws://127.0.0.1:${nodeB.port}/peer`, publicKey: identityB.publicKey, direction: 'outbound', enabled: true }],
+    });
+    cleanups.push(() => nodeA.close());
+    await waitFor(() => nodeA.peers.isActive('x-restart-b'), 8000, 'link');
+    await waitFor(
+      () => nodeB.registry.local().some((entry) => entry.tags.includes('remote-only') && entry.status !== 'down'),
+      5000,
+      'B agent ready',
+    );
+    await waitForEventStream(fakeB);
+
+    const localId = 'x-restart-a~restart-session';
+    nodeB.store.sessions.create({
+      id: localId,
+      ownerNode: 'x-restart-a',
+      peerId: 'x-restart-a',
+      remoteSessionId: 'restart-session',
+      title: 'restart',
+      channel: 'peer',
+      externalRef: 'x-restart-a:restart-session',
+      status: 'done',
+      profileId: 'oc-b',
+      provider: 'opencode',
+      agentSessionId: 'oc-existing-session',
+    });
+
+    await nodeB.sessions.handlePeerEnvelope(
+      {
+        v: 2,
+        id: 'restart-open',
+        type: 'session.open',
+        ts: Date.now(),
+        from: 'x-restart-a',
+        to: 'x-restart-b',
+        traceId: 'restart',
+        epoch: nodeB.peers.getEpoch('x-restart-a'),
+        payload: {
+          sessionId: 'restart-session',
+          openId: 'restart-open-id',
+          context: [{ role: 'user', content: 'old context' }],
+          budgetTokens: 100,
+          tags: ['remote-only'],
+          origin: 'x-restart-b',
+          depth: 0,
+        },
+      },
+      'x-restart-a',
+    );
+
+    const accepted = JSON.parse(nodeB.store.inbox.get('x-restart-a', 'session.open', 'restart-open-id') ?? '{}');
+    expect(accepted.remoteSessionId).toBe('oc-existing-session');
+    expect(nodeB.store.sessions.get(localId)?.agentSessionId).toBe('oc-existing-session');
+
+    await nodeB.sessions.handlePeerEnvelope(
+      {
+        v: 2,
+        id: 'restart-prompt',
+        type: 'prompt',
+        ts: Date.now(),
+        from: 'x-restart-a',
+        to: 'x-restart-b',
+        traceId: 'restart',
+        epoch: nodeB.peers.getEpoch('x-restart-a'),
+        payload: {
+          sessionId: 'restart-session',
+          text: 'follow-up',
+          promptId: 'restart-prompt-id',
+          turnId: 'restart-turn',
+          origin: 'x-restart-b',
+          depth: 0,
+        },
+      },
+      'x-restart-a',
+    );
+    await fakeB.waitForPrompts(1, 5000);
+    expect(fakeB.prompts[0]).toMatchObject({ sessionId: 'oc-existing-session', text: 'follow-up' });
+  }, 25000);
 
   it('rejects an inbound session that exceeds call depth', async () => {
     const fakeA = await startFakeOpencode({ chunks: ['a'] });

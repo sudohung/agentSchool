@@ -553,3 +553,20 @@
 - [x] FIX-050 会话列表增量化
 - [x] FIX-050 历史动画与滚动节流
 - [x] FIX-050 Session Sheet 懒渲染
+
+## Round 15（入站会话重启复用）
+
+### FIX-051: X 重启后入站 peer 会话无条件新建 opencode session
+
+**File**: `src/session/sessionManager.ts`, `tests/federation.test.ts`
+
+**Problem**: `handleSessionOpen` 的复用条件同时要求 DB session 和内存 execution 存在。X 重启后 `executionsByXSession` 清空，即使 DB 中仍有 `agentSessionId`，也会绕过复用并新建 opencode session，导致旧上下文成为孤儿。出站 `runLocal` 已有缓存/持久化/存活探测三层复用，入站缺失。
+
+**Fix**: 抽取共享 `resolveAgentSession`：统一内存缓存 → DB `agentSessionId` → 新建；校验 provider/profile；Agent 支持时用 snapshot 探测存活，missing 才创建替代会话；入站复用旧会话时不再重复注入 `session.open.context`。新增“模拟 X 重启后入站会话复用旧 opencode session”回归测试。已修复。
+
+### Round 15 清单
+
+- [x] FIX-051 入站复用 DB agentSessionId
+- [x] FIX-051 复用前校验 provider/profile 与存活
+- [x] FIX-051 复用会话不重复注入上下文
+- [x] FIX-051 出站/入站共享 session 解析逻辑

@@ -2226,6 +2226,103 @@ export class SessionManager {
     return `【历史对话】\n${history}\n\n【当前消息】\n${currentText}`;
   }
 
+  /**
+   * Resolve the agent-side session for an X session.
+   *
+   * Reuse order: live cache -> persisted session -> new session. Persisted IDs
+   * are validated against provider/profile and, when supported, probed for
+   * liveness before being reused. A missing session is replaced; a failed probe
+   * keeps the ID so transient agent errors do not silently discard context.
+   */
+  private async resolveAgentSession(input: {
+    xSessionId: string;
+    client: AgentClient;
+    profileId: string;
+    title: string;
+    model?: string;
+    agent?: string;
+    directory?: string;
+    cached?: { profileId: string; provider: string; agentSessionId: string };
+    persistedAgentSessionId?: string;
+    persistedProfileId?: string;
+    persistedProvider?: string;
+  }): Promise<{ agentSessionId: string; created: boolean; reused: boolean }> {
+    const provider = input.client.provider;
+    const providerMatches = (value?: string) => (value ?? 'opencode') === provider;
+    const canReuse = input.client.capabilities.sessionReuse;
+    const cachedId =
+      canReuse
+        && input.cached
+        && input.cached.profileId === input.profileId
+        && providerMatches(input.cached.provider)
+        ? input.cached.agentSessionId
+        : undefined;
+    const persistedId =
+      canReuse
+        && input.persistedAgentSessionId
+        && (!input.persistedProfileId || input.persistedProfileId === input.profileId)
+        && providerMatches(input.persistedProvider)
+        ? input.persistedAgentSessionId
+        : undefined;
+
+    const create = async (): Promise<string> => {
+      const created = await input.client.createSession({
+        title: input.title,
+        model: input.model,
+        agent: input.agent,
+        directory: input.directory,
+      });
+      return created.id;
+    };
+
+    const probe = await this.probeReusableAgentSession(input, cachedId ?? persistedId, create);
+    const reused = Boolean(probe && !probe.created);
+    const agentSessionId = probe?.agentSessionId ?? await create();
+
+    this.agentSessions.set(`${input.xSessionId}:local:${input.profileId}`, {
+      profileId: input.profileId,
+      provider,
+      agentSessionId,
+    });
+    if (this.options.store.sessions.get(input.xSessionId)) {
+      this.options.store.sessions.update(input.xSessionId, {
+        agentSessionId,
+        profileId: input.profileId,
+        provider,
+      });
+    }
+    return { agentSessionId, created: !reused, reused };
+  }
+
+  private async probeReusableAgentSession(
+    input: { xSessionId: string; client: AgentClient; profileId: string },
+    agentSessionId: string | undefined,
+    create: () => Promise<string>,
+  ): Promise<{ agentSessionId: string; created: boolean } | undefined> {
+    if (!agentSessionId) return undefined;
+    if (!input.client.capabilities.snapshot || !input.client.getSessionSnapshot) {
+      return { agentSessionId, created: false };
+    }
+    try {
+      const snapshot = await input.client.getSessionSnapshot(agentSessionId, 0);
+      if (snapshot.state !== 'missing') return { agentSessionId, created: false };
+      this.log.warn('persisted agent session missing; creating replacement', {
+        sessionId: input.xSessionId,
+        oldSessionId: agentSessionId,
+        profileId: input.profileId,
+      });
+      void input.client.abort(agentSessionId).catch(() => undefined);
+      return { agentSessionId: await create(), created: true };
+    } catch (error) {
+      this.log.debug('persisted agent session probe failed', {
+        ...errorFields(error),
+        sessionId: input.xSessionId,
+        agentSessionId,
+      });
+      return { agentSessionId, created: false };
+    }
+  }
+
   private async runLocal(sessionId: string, item: QueueItem): Promise<void> {
     const session = this.options.store.sessions.get(sessionId);
     const desiredProfile = item.decision?.agentId ?? session?.profileId ?? undefined;
@@ -2252,73 +2349,29 @@ export class SessionManager {
       return;
     }
     const currentSession = this.options.store.sessions.get(sessionId) ?? session;
-    const provider = lease.client.provider;
-    const storedProvider = currentSession?.provider ?? 'opencode';
-    const cached = this.agentSessions.get(`${sessionId}:local:${lease.profileId}`);
-    const persistedSession =
-      currentSession?.agentSessionId
-        && (!currentSession.profileId || currentSession.profileId === lease.profileId)
-        && storedProvider === provider
-        ? currentSession.agentSessionId
-        : undefined;
     let agentSessionId: string;
     let createdNewSession = false;
     try {
-      const createAgentSession = async () => {
-        const created = await lease.client.createSession({
-          title: sessionId,
-          model: lease.model,
-          agent: lease.agent,
-          directory: lease.workdir,
-        });
-        this.agentSessions.set(`${sessionId}:local:${lease.profileId}`, { profileId: lease.profileId, provider, agentSessionId: created.id });
-        this.options.store.sessions.update(sessionId, {
-          agentSessionId: created.id,
-          profileId: lease.profileId,
-          provider,
-        });
-        createdNewSession = true;
-        return created.id;
-      };
-      const ensureExisting = async (id: string) => {
-        if (!lease.client.capabilities.snapshot || !lease.client.getSessionSnapshot) return id;
-        try {
-          const snapshot = await lease.client.getSessionSnapshot(id, 0);
-          if (snapshot.state !== 'missing') return id;
-          this.log.warn('cached agent session missing; creating replacement', {
-            sessionId,
-            oldSessionId: id,
-            profileId: lease.profileId,
-          });
-          void lease.client.abort(id).catch(() => undefined);
-          return await createAgentSession();
-        } catch (error) {
-          this.log.debug('cached agent session probe failed', {
-            ...errorFields(error),
-            sessionId,
-            agentSessionId: id,
-          });
-          return id;
-        }
-      };
-      if (lease.client.capabilities.sessionReuse && cached && cached.profileId === lease.profileId && cached.provider === provider) {
-        agentSessionId = await ensureExisting(cached.agentSessionId);
-      } else if (lease.client.capabilities.sessionReuse && persistedSession) {
-        agentSessionId = await ensureExisting(persistedSession);
-        this.agentSessions.set(`${sessionId}:local:${lease.profileId}`, { profileId: lease.profileId, provider, agentSessionId });
-      } else {
-        agentSessionId = await createAgentSession();
-      }
+      const resolved = await this.resolveAgentSession({
+        xSessionId: sessionId,
+        client: lease.client,
+        profileId: lease.profileId,
+        title: sessionId,
+        model: lease.model,
+        agent: lease.agent,
+        directory: lease.workdir,
+        cached: this.agentSessions.get(`${sessionId}:local:${lease.profileId}`),
+        persistedAgentSessionId: currentSession?.agentSessionId,
+        persistedProfileId: currentSession?.profileId,
+        persistedProvider: currentSession?.provider,
+      });
+      agentSessionId = resolved.agentSessionId;
+      createdNewSession = resolved.created;
     } catch (error) {
       lease.release();
       this.fail(sessionId, (error as Error).message);
       return;
     }
-    this.options.store.sessions.update(sessionId, {
-      agentSessionId: agentSessionId,
-      profileId: lease.profileId,
-      provider,
-    });
     this.options.pool.bindSession(sessionId, lease.profileId);
 
     const seq = { value: 0 };
@@ -2934,15 +2987,24 @@ export class SessionManager {
     }
 
     let agentSessionId: string;
+    let createdNewSession = false;
     try {
       const profile = this.options.pool.getProfile(lease.profileId);
-      const created = await lease.client.createSession({
+      const resolved = await this.resolveAgentSession({
+        xSessionId: localId,
+        client: lease.client,
+        profileId: lease.profileId,
         title: remoteId,
         model: profile?.model,
         agent: profile?.agent,
         directory: profile?.workdir,
+        cached: this.agentSessions.get(`${localId}:local:${lease.profileId}`),
+        persistedAgentSessionId: existing?.agentSessionId,
+        persistedProfileId: existing?.profileId,
+        persistedProvider: existing?.provider,
       });
-      agentSessionId = created.id;
+      agentSessionId = resolved.agentSessionId;
+      createdNewSession = resolved.created;
     } catch (error) {
       lease.release();
       this.options.peers.sendTo(
@@ -2999,7 +3061,7 @@ export class SessionManager {
       idleTtlMs: policy?.sessionTtlMs ?? this.sessionIdleTtlMs,
     });
     const context = payload.context ?? [];
-    if (context.length > 0) {
+    if (createdNewSession && context.length > 0) {
       execution.pendingContext = context.map((m) => `${m.role}: ${m.content}`).join('\n');
     }
     const accept: PayloadByType['session.accept'] = {

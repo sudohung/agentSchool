@@ -193,14 +193,16 @@ x:8788/8789 ──HTTP──▶ opencode-1:4097
 
 **远端出站**：`session.open` 携带经过上下文预算的 history → 对端 `session.accept` 返回 remoteSessionId → `prompt` → 对端回传事件 → `done/error` 关闭。
 
-**远端入站**：收到 `session.open` 后做 Peer 策略、深度、幂等检查；创建本地 `${peerId}~${sessionId}` 会话和 execution；收到 `prompt` 后入队并执行；结果按 seq 回传。
+**远端入站**：收到 `session.open` 后做 Peer 策略、深度、幂等检查；按 `${peerId}~${sessionId}` 查找本地会话并复用已持久化的 `agentSessionId`，仅在缺失时创建新 opencode session；创建 execution 后接收 `prompt` 入队执行，结果按 seq 回传。
 
 ### 5.3 上下文与恢复
 
 - 默认上下文预算 32k token；超限时保留 system + 最近消息，旧内容折叠为摘要。
-- 本地复用 `agentSessionId`；远端会话默认空闲 TTL 10min。
+- 本地与入站远端会话统一按“内存缓存 → DB `agentSessionId` → 新建”复用；复用前校验 provider/profile，并在 Agent 支持时探测 opencode session 存活，缺失才创建替代会话。
+- 复用已有 opencode session 时不重复注入 `session.open.context`；仅新建会话注入上下文。
+- 远端会话默认空闲 TTL 10min。
 - 进程启动会把未完成会话标记为 `interrupted`；SQLite 保留会话/消息/outbox。
-- `remoteOutbound`、opencode execution 属于运行时状态；进程重启后不会恢复正在执行的 opencode 会话，新消息会重新打开远端会话。
+- `remoteOutbound`、opencode execution 属于运行时状态；进程重启后 execution 丢失，但后续 `session.open`/消息会复用 DB 中仍存活的 opencode session，避免上下文丢失。
 - 心跳断开后，入站会话清理队列并置 `interrupted`；出站结果依赖 outbox 在重连后补推。远端 X 删除会话后，本侧入站镜像会话置 `frozen`，禁止回复/取消/继续执行，仅允许删除本地副本。
 
 > 图谱：本地执行时序 → https://blog.aiden-ng.top/x/system-design.html#local-seq
