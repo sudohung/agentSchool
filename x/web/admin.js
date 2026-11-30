@@ -235,26 +235,59 @@ async function loadResources() {
 }
 
 let mermaidPromise;
+let mermaidThemeKey = '';
+
+function mermaidThemeVariables(theme) {
+  if (theme === 'spring') {
+    return {
+      background: '#f7fbff',
+      primaryColor: '#ffffff',
+      primaryTextColor: '#213247',
+      primaryBorderColor: '#9cc6f5',
+      lineColor: '#6da9df',
+      fontSize: '13px',
+      clusterBkg: '#eef7ff',
+      clusterBorder: '#b9d7f0',
+      edgeLabelBackground: '#f7fbff',
+    };
+  }
+  if (theme === 'tech') {
+    return {
+      background: '#08111c',
+      primaryColor: '#102235',
+      primaryTextColor: '#e7f5ff',
+      primaryBorderColor: '#36c8e8',
+      lineColor: '#4e9dba',
+      fontSize: '13px',
+      clusterBkg: '#0b1a29',
+      clusterBorder: '#23445f',
+      edgeLabelBackground: '#08111c',
+    };
+  }
+  return {
+    background: '#0f1220',
+    primaryColor: '#242a45',
+    primaryTextColor: '#e8ecff',
+    primaryBorderColor: '#4c5bd4',
+    lineColor: '#7d86c9',
+    fontSize: '13px',
+    clusterBkg: '#141830',
+    clusterBorder: '#39406b',
+    edgeLabelBackground: '#0f1220',
+  };
+}
 
 async function getMermaid() {
-  if (!mermaidPromise) {
+  const theme = document.documentElement.dataset.theme || 'default';
+  if (!mermaidPromise || mermaidThemeKey !== theme) {
+    mermaidThemeKey = theme;
     mermaidPromise = import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs').then((module) => {
       const mermaid = module.default;
       mermaid.initialize({
         startOnLoad: false,
         theme: 'base',
         fontFamily: 'Roboto, "PingFang SC", sans-serif',
-        themeVariables: {
-          background: '#0f1220',
-          primaryColor: '#242a45',
-          primaryTextColor: '#e8ecff',
-          primaryBorderColor: '#4c5bd4',
-          lineColor: '#7d86c9',
-          fontSize: '13px',
-          clusterBkg: '#141830',
-          clusterBorder: '#39406b',
-          edgeLabelBackground: '#0f1220',
-        },
+        themeVariables: mermaidThemeVariables(theme),
       });
       return mermaid;
     });
@@ -811,6 +844,15 @@ async function loadTopologyFlows() {
     topologyFlowBusy = false;
   }
 }
+
+window.addEventListener('x-theme-change', () => {
+  mermaidPromise = undefined;
+  mermaidThemeKey = '';
+  topologySignature = '';
+  if (!$('adminContent')?.classList.contains('hidden')) {
+    void loadTopology().catch(() => {});
+  }
+});
 
 setInterval(() => { void loadTopologyFlows(); }, 1200);
 

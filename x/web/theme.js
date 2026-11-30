@@ -35,6 +35,7 @@
     document.documentElement.dataset.theme = next;
     if (save) persist(next);
     sync(next);
+    window.dispatchEvent(new CustomEvent('x-theme-change', { detail: { theme: next } }));
     return next;
   }
 
