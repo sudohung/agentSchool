@@ -810,6 +810,7 @@ body.chat-page .session-dock .session-list {
   scrollbar-width: thin;
   scrollbar-color: rgba(124,140,255,.26) transparent;
   scroll-behavior: smooth;
+  overscroll-behavior-x: contain;
 }
 body.chat-page .session-dock .session-list::-webkit-scrollbar { height: 5px; }
 body.chat-page .session-dock .session-list::-webkit-scrollbar-thumb { background: rgba(124,140,255,.24); border-radius: 99px; }

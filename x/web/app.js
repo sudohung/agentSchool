@@ -86,6 +86,19 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const messagesEl = $('messages');
 
+function randomId() {
+  const cryptoApi = globalThis.crypto;
+  if (cryptoApi?.randomUUID) return cryptoApi.randomUUID();
+  if (cryptoApi?.getRandomValues) {
+    const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function updateScrollBottomButton() {
   const button = $('scrollBottomBtn');
   if (!button) return;
@@ -120,6 +133,17 @@ messagesEl.addEventListener('scroll', () => {
 $('scrollBottomBtn').onclick = () => scrollMessagesToBottom(true);
 const sessionListEl = $('sessionList');
 const sessionItemEls = new Map();
+
+sessionListEl.addEventListener('wheel', (event) => {
+  const maxScroll = sessionListEl.scrollWidth - sessionListEl.clientWidth;
+  if (maxScroll <= 1) return;
+  const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+  if (!delta) return;
+  const next = Math.max(0, Math.min(maxScroll, sessionListEl.scrollLeft + delta));
+  if (next === sessionListEl.scrollLeft) return;
+  event.preventDefault();
+  sessionListEl.scrollBy({ left: delta, behavior: 'auto' });
+}, { passive: false });
 const toastEl = $('toast');
 
 function toast(text) {
@@ -2165,8 +2189,8 @@ async function submitMessage(mode = 'queue') {
     return toast('当前没有执行中的轮次');
   }
   const turnId = effectiveMode === 'append'
-    ? state.currentSession?.turnId || crypto.randomUUID()
-    : crypto.randomUUID();
+    ? state.currentSession?.turnId || randomId()
+    : randomId();
   const target = $('target').value.trim();
   const outgoingText = state.quote ? quotePrompt(state.quote, text) : text;
   const sent = send({

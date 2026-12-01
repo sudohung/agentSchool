@@ -731,3 +731,18 @@
 - [x] FIX-063 请求进行中只排队一次
 - [x] FIX-063 删除/重命名保留同步刷新语义
 - [x] FIX-063 同一会话详情加载去重
+
+## Round 23（非 Secure Context 发送兼容）
+
+### FIX-064: HTTP 访问 WSL / 局域网 IP 时无法发送消息
+
+**File**: `web/app.js`, `web/chat.html`
+
+**Problem**: `crypto.randomUUID()` 只在 Secure Context 下可用，通过 `http://172.x.x.x` 访问时返回 `undefined`。`submitMessage()` 在发送前生成 `turnId` 时抛错，消息没有发出。
+
+**Fix**: 新增 `randomId()`：优先使用 `crypto.randomUUID()`，否则使用 `crypto.getRandomValues()` 生成 UUID v4 格式，最后回退到时间戳随机串；发送路径全部改用该函数。已修复。
+
+### Round 23 清单
+
+- [x] FIX-064 非 Secure Context UUID 兼容
+- [x] FIX-064 HTTP 局域网访问可正常发送消息
