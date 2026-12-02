@@ -29,6 +29,7 @@ import { TaskQueue } from './api/task-queue.js';
 import { CallbackStore } from './api/callback-store.js';
 import { CallbackClient } from './api/callback-client.js';
 import { McpServer } from './api/mcp-server.js';
+import { startXPeer } from './x/host.js';
 
 // ==================== 步骤1：配置校验 ====================
 if (!BotConfig.isValid()) {
@@ -85,6 +86,14 @@ const apiRouter = {
     onPermissionAsked: (properties) => apiTasks.onPermissionAsked(properties),
 };
 
+// X peer 端点（可选）。未启用/未安装 X 时为 undefined，不影响飞书链路。
+let xPeer;
+try {
+    xPeer = await startXPeer({ roleRegistry });
+} catch (error) {
+    console.error(`[agentBot] X peer 启动失败：${error.message}`);
+}
+
 // getClient 每次重连时取最新客户端，支持配置页修改服务地址后自动切换
 const listener = new OpencodeListener({
     getClient: () => registry.getClient(),
@@ -93,6 +102,9 @@ const listener = new OpencodeListener({
     chatService,
     apiRouter,
 });
+if (xPeer) {
+    listener.setSessionOwner((agentSessionId) => xPeer.ownsAgentSession(agentSessionId));
+}
 listener.start().catch((error) => {
     console.error('[agentBot] OpenCode 事件监听异常退出:', error);
     // 事件流断开不影响消息通道，仅告警
@@ -140,9 +152,10 @@ gateway.start(
 );
 
 // 优雅退出
-process.on('SIGINT', () => {
+process.on('SIGINT', async () => {
     console.log('[agentBot] 收到退出信号，正在关闭...');
     callbackStore.close();
+    await xPeer?.stop().catch((error) => console.error(`[agentBot] X peer 关闭失败：${error.message}`));
     process.exit(0);
 });
 

@@ -47,6 +47,30 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_external ON sessions (channel, external_ref);
 CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions (status);
+CREATE INDEX IF NOT EXISTS idx_sessions_peer_remote ON sessions (peer_id, remote_session_id);
+
+CREATE TABLE IF NOT EXISTS session_bindings (
+  id             TEXT PRIMARY KEY,
+  session_id     TEXT NOT NULL,
+  executor_key   TEXT NOT NULL,
+  provider       TEXT NOT NULL,
+  node_id        TEXT,
+  agent_id       TEXT NOT NULL,
+  state          TEXT NOT NULL,
+  generation     INTEGER NOT NULL DEFAULT 1,
+  remote_ref     TEXT,
+  resume_token   TEXT,
+  profile_id     TEXT,
+  replay_cursor  INTEGER NOT NULL DEFAULT 0,
+  last_error     TEXT,
+  last_used_at   INTEGER NOT NULL,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL,
+  UNIQUE (session_id, executor_key)
+);
+CREATE INDEX IF NOT EXISTS idx_bindings_session_state ON session_bindings (session_id, state);
+CREATE INDEX IF NOT EXISTS idx_bindings_state_lru ON session_bindings (state, last_used_at);
+CREATE INDEX IF NOT EXISTS idx_bindings_peer ON session_bindings (provider, node_id, state);
 
 CREATE TABLE IF NOT EXISTS turns (
   id TEXT PRIMARY KEY,
@@ -221,7 +245,74 @@ export function openDatabase(path: string): Database {
   ensureInteractionSchema(db);
   ensureMessageSchema(db);
   ensureTurnSchema(db);
+  ensureOutboxSchema(db);
+  ensureBindingBackfill(db);
   return db;
+}
+
+function ensureBindingBackfill(db: Database): void {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+INSERT OR IGNORE INTO session_bindings
+  (id, session_id, executor_key, provider, node_id, agent_id, state, generation,
+   remote_ref, resume_token, profile_id, replay_cursor, last_used_at, created_at, updated_at)
+SELECT
+  lower(hex(randomblob(16))),
+  s.id,
+  'opencode|' || s.owner_node || '|' || s.profile_id,
+  'opencode',
+  s.owner_node,
+  s.profile_id,
+  CASE WHEN s.status IN ('done','error','cancelled','interrupted','frozen') THEN 'idle' ELSE 'active' END,
+  1,
+  s.agent_session_id,
+  NULL,
+  s.profile_id,
+  COALESCE((SELECT MAX(m.seq) FROM messages m WHERE m.session_id = s.id), 0),
+  s.updated_at,
+  s.created_at,
+  s.updated_at
+FROM sessions s
+WHERE s.channel <> 'peer'
+  AND s.peer_id IS NULL
+  AND s.profile_id IS NOT NULL;
+`);
+
+    db.exec(`
+INSERT OR IGNORE INTO session_bindings
+  (id, session_id, executor_key, provider, node_id, agent_id, state, generation,
+   remote_ref, resume_token, profile_id, replay_cursor, last_used_at, created_at, updated_at)
+SELECT
+  lower(hex(randomblob(16))),
+  s.id,
+  'xpeer|' || s.peer_id || '|' || COALESCE(s.remote_agent_id, s.remote_profile_id, 'unknown'),
+  'xpeer',
+  s.peer_id,
+  COALESCE(s.remote_agent_id, s.remote_profile_id, 'unknown'),
+  'parked',
+  1,
+  s.remote_session_id,
+  '{"peerId":"' || s.peer_id || '"}',
+  s.remote_profile_id,
+  COALESCE((SELECT MAX(m.seq) FROM messages m WHERE m.session_id = s.id), 0),
+  s.updated_at,
+  s.created_at,
+  s.updated_at
+FROM sessions s
+WHERE s.channel <> 'peer'
+  AND s.peer_id IS NOT NULL
+  AND s.remote_session_id IS NOT NULL;
+`);
+    db.exec('COMMIT');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback failures
+    }
+    throw error;
+  }
 }
 
 function ensureCapabilitiesSchema(db: Database): void {
@@ -266,6 +357,7 @@ function ensureInteractionSchema(db: Database): void {
   const additions: [string, string][] = [
     ['peer_id', 'TEXT'],
     ['turn_id', 'TEXT'],
+    ['binding_id', 'TEXT'],
     ['source', "TEXT NOT NULL DEFAULT 'local'"],
     ['attempts', 'INTEGER NOT NULL DEFAULT 0'],
     ['last_error', 'TEXT'],
@@ -319,8 +411,19 @@ function ensureTurnSchema(db: Database): void {
     ['agent_instance_id', 'TEXT'],
     ['agent_peer_id', 'TEXT'],
     ['agent_peer_name', 'TEXT'],
+    ['binding_id', 'TEXT'],
+    ['target', 'TEXT'],
   ]) {
     if (!columns.has(name)) db.exec(`ALTER TABLE turns ADD COLUMN ${name} ${definition}`);
+  }
+}
+
+function ensureOutboxSchema(db: Database): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(peer_outbox)').all() as Record<string, unknown>[]).map((row) => String(row.name)),
+  );
+  if (!columns.has('binding_id')) {
+    db.exec('ALTER TABLE peer_outbox ADD COLUMN binding_id TEXT');
   }
 }
 

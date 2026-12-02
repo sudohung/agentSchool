@@ -4,6 +4,13 @@
   "private": true,
   "description": "X — cross-network agent collaboration node",
   "main": "dist/src/main.js",
+  "exports": {
+    ".": "./dist/src/lib.js",
+    "./lib": "./dist/src/lib.js"
+  },
+  "files": [
+    "dist/src"
+  ],
   "bin": {
     "x": "dist/src/main.js"
   },

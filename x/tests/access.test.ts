@@ -635,7 +635,7 @@ describe('agent pool admin API', () => {
         baseUrl: fake.url,
         token: 'agent-secret',
         tags: ['gpu', 'ml'],
-        model: 'demo/model',
+        model: 'fake/model-a',
         password: 'v2-password',
         version: 'v1',
         maxConcurrency: 2,

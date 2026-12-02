@@ -89,6 +89,7 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
       : undefined;
   const router = new Router({
     registry,
+    localNodeId: config.nodeId,
     logger,
     isPeerActive: (peerId) => peers.isActive(peerId),
     isPeerReady: (peerId) => peers.isReady?.(peerId) ?? peers.isActive(peerId),
@@ -118,6 +119,7 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     maxDepth: config.maxDepth,
     transport,
     persistence,
+    bindings: config.bindings,
     logger,
     executionTimeoutMs: options.sessionOptions?.executionTimeoutMs ?? config.executionTimeoutMs,
     openTimeoutMs: options.sessionOptions?.openTimeoutMs,
@@ -251,7 +253,7 @@ function buildFeatures(
   transport: ReturnType<typeof resolveTransport>,
   secureMode: 'off' | 'preferred' | 'required',
 ): string[] {
-  const features = ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'describe', 'interaction-ack'];
+  const features = ['streaming', 'question', 'permission', 'close', 'ack', 'resume', 'describe', 'interaction-ack', 'bindings'];
   if (secureMode !== 'off') features.push('secure-frame');
   if (transport.chunkBatch.enabled) features.push('batch');
   if (transport.compact.enabled) features.push('compact');

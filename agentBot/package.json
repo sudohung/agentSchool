@@ -6,7 +6,9 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test test/model-config.test.mjs"
+    "test": "node --test test/model-config.test.mjs",
+    "pack:x": "./scripts/prepare-x-package.sh",
+    "smoke:peer": "node scripts/smoke-peer.mjs"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.59.0",

@@ -3,6 +3,7 @@ import type { OutboxRecord } from '../store/dao';
 export interface OutboxAppend {
   peerId: string;
   sessionId: string;
+  bindingId?: string;
   turnId: string;
   seq: number;
   type: string;

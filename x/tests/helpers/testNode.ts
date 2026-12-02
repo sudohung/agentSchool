@@ -2,7 +2,7 @@ import { join, resolve } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { generateIdentity } from '../../src/connection/crypto';
-import { deriveProfiles, type AgentInstanceConfig, type Identity, type PeerConfig, type XConfig } from '../../src/config/config';
+import { deriveProfiles, type AgentInstanceConfig, type BindingsConfig, type Identity, type PeerConfig, type XConfig } from '../../src/config/config';
 import type { PeerManager } from '../../src/connection/peerManager';
 import type { AgentPool } from '../../src/pool/pool';
 import type { CapabilityRegistry } from '../../src/decision/registry';
@@ -29,6 +29,7 @@ export interface CreateNodeOptions {
   contextBudgetTokens?: number;
   executionTimeoutMs?: number;
   openTimeoutMs?: number;
+  bindings?: BindingsConfig;
 }
 
 export interface TestNode {
@@ -78,6 +79,7 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     profiles: deriveProfiles(agents),
     peers: options.peers ?? [],
     identity,
+    bindings: options.bindings,
   };
 
   const node = createXNode(config, {

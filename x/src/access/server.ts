@@ -21,6 +21,7 @@ import { generateTotpSecret, totpUri, verifyTotp } from './totp';
 import type { Store } from '../store/dao';
 import { WebSessionAdapter } from './webSessionAdapter';
 import { TopologyFlowMonitor } from './topologyFlowMonitor';
+import type { Binding } from '../executor/types';
 
 export interface AccessServerOptions {
   config: XConfig;
@@ -46,6 +47,23 @@ interface WsClientMetrics {
   lastSeenAt: number;
   lastMessageType?: string;
   awaitingPong?: boolean;
+}
+
+function publicBinding(binding: Binding): Record<string, unknown> {
+  return {
+    id: binding.id,
+    sessionId: binding.sessionId,
+    provider: binding.executor.provider,
+    executor: binding.executor.uri,
+    agentId: binding.executor.agentId,
+    nodeId: binding.executor.nodeId,
+    state: binding.state,
+    generation: binding.generation,
+    profileId: binding.profileId,
+    replayCursor: binding.replayCursor,
+    lastError: binding.lastError,
+    lastUsedAt: binding.lastUsedAt,
+  };
 }
 
 function rawSize(raw: unknown): number {
@@ -350,6 +368,13 @@ export class AccessServer {
       return this.handleWebAuth(req, res);
     }
 
+    if (scope === 'admin' && path === '/metrics' && req.method === 'GET') {
+      if (!this.authorizedAdmin(req)) {
+        return this.text(res, 401, 'unauthorized\n');
+      }
+      return this.text(res, 200, this.prometheusMetrics());
+    }
+
     if (path.startsWith('/api/')) {
       const allowed = scope === 'admin' ? this.authorizedAdmin(req) : this.authorized(req, url);
       if (!allowed) {
@@ -482,6 +507,35 @@ export class AccessServer {
           return this.json(res, 200, { sessions });
         }
         return this.json(res, 200, { sessions: this.options.sessions.listSessions() });
+      }
+      if (parts[0] === 'api' && parts[1] === 'sessions' && parts[3] === 'bindings') {
+        const sessionId = decodeURIComponent(parts[2]);
+        if (!this.options.store.sessions.get(sessionId)) {
+          return this.json(res, 404, { error: 'session not found' });
+        }
+        if (method === 'GET' && parts.length === 4) {
+          const bindings = this.options.sessions.listBindings(sessionId).map(publicBinding);
+          const active = bindings.find((binding) => binding.state === 'active' || binding.state === 'idle');
+          return this.json(res, 200, { bindings, activeBindingId: active?.id });
+        }
+        if (method === 'POST' && parts.length === 6) {
+          const bindingId = decodeURIComponent(parts[4]);
+          const action = parts[5];
+          try {
+            if (action === 'activate') {
+              const binding = await this.options.sessions.activateBinding(bindingId);
+              if (!binding) return this.json(res, 404, { error: 'BINDING_NOT_FOUND' });
+              return this.json(res, 200, { binding: publicBinding(binding) });
+            }
+            if (action === 'release') {
+              await this.options.sessions.releaseBinding(bindingId);
+              return this.json(res, 200, { ok: true });
+            }
+          } catch (error) {
+            return this.json(res, 400, { error: (error as Error).message });
+          }
+        }
+        return this.json(res, 404, { error: 'not found' });
       }
       if (method === 'PATCH' && parts.length === 3 && parts[1] === 'sessions') {
         const sessionId = decodeURIComponent(parts[2]);
@@ -820,6 +874,7 @@ export class AccessServer {
           }, {}),
           pool: this.options.pool.status(),
           peers: this.options.peers.getActivePeerIds(),
+          bindings: this.options.sessions.bindingMetrics(),
         });
       }
       if (method === 'DELETE' && parts.length === 3 && parts[1] === 'sessions') {
@@ -1287,6 +1342,7 @@ export class AccessServer {
         active: this.options.peers.getActivePeerIds(),
         configured: this.options.peers.getPeerIds().length,
       },
+      bindings: this.options.sessions.bindingMetrics(),
       storage: { dbBytes, walBytes },
     };
   }
@@ -1368,10 +1424,67 @@ export class AccessServer {
     });
   }
 
+  private prometheusMetrics(): string {
+    const bindings = this.options.sessions.bindingMetrics();
+    const summary = bindings.summary;
+    const counters = bindings.counters;
+    const lines: string[] = [];
+    const put = (name: string, help: string, type: 'gauge' | 'counter', samples: string[]) => {
+      lines.push(`# HELP ${name} ${help}`);
+      lines.push(`# TYPE ${name} ${type}`);
+      lines.push(...samples);
+    };
+    const stateSamples = Object.entries(summary.byStateProvider).map(([key, value]) => {
+      const [state, provider] = key.split('|');
+      return `x_bindings{state="${escapeProm(state)}",provider="${escapeProm(provider)}"} ${value}`;
+    });
+    put('x_bindings', 'Binding count by state and provider.', 'gauge',
+      stateSamples.length > 0 ? stateSamples : ['x_bindings{state="none",provider="none"} 0']);
+    put('x_bindings_total', 'Total binding rows.', 'gauge', [`x_bindings_total ${summary.total}`]);
+    put('x_binding_parked_oldest_seconds', 'Age of the oldest parked binding.', 'gauge', [
+      `x_binding_parked_oldest_seconds ${summary.oldestParkedAt ? Math.max(0, (Date.now() - summary.oldestParkedAt) / 1000) : 0}`,
+    ]);
+    for (const [key, value] of Object.entries({
+      acquired: counters.acquired,
+      resumed: counters.resumed,
+      rebuilt: counters.rebuilt,
+      parked: counters.parked,
+      activated: counters.activated,
+      closed: counters.closed,
+      reaped: counters.reaped,
+      delivered: counters.delivered,
+    })) {
+      put(`x_binding_${key}_total`, `Binding ${key} events.`, 'counter', [`x_binding_${key}_total ${value}`]);
+    }
+    const transitionSamples = Object.entries(counters.transitions).map(([key, value]) => {
+      const [from, to] = key.split('->');
+      return `x_binding_transitions_total{from="${escapeProm(from)}",to="${escapeProm(to)}"} ${value}`;
+    });
+    put('x_binding_transitions_total', 'Binding state transitions.', 'counter',
+      transitionSamples.length > 0 ? transitionSamples : ['x_binding_transitions_total{from="none",to="none"} 0']);
+    const sessions = this.options.store.sessions.list(10000);
+    const byChannel: Record<string, number> = {};
+    for (const session of sessions) {
+      byChannel[session.channel] = (byChannel[session.channel] ?? 0) + 1;
+    }
+    put('x_sessions_total', 'Sessions by channel.', 'gauge',
+      Object.entries(byChannel).map(([channel, value]) => `x_sessions_total{channel="${escapeProm(channel)}"} ${value}`));
+    return `${lines.join('\n')}\n`;
+  }
+
+  private text(res: ServerResponse, status: number, body: string): void {
+    res.writeHead(status, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' });
+    res.end(body);
+  }
+
   private json(res: ServerResponse, status: number, data: unknown): void {
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(data));
   }
+}
+
+function escapeProm(value: string): string {
+  return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
 }
 
 

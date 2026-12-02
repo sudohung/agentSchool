@@ -3,6 +3,7 @@ import type { CapabilityEntry } from '../protocol/types';
 import type { Database } from './db';
 import { TurnOutputStore } from './turnOutputStore';
 import type { AgentIdentity } from '../agent/identity';
+import type { Binding, BindingState, ExecutorProviderType } from '../executor/types';
 
 export type SessionChannel = 'web' | 'feishu' | 'peer' | 'api';
 export type SessionStatus =
@@ -56,6 +57,8 @@ export interface TurnRecord {
   id: string;
   sessionId: string;
   promptId?: string;
+  bindingId?: string;
+  target?: string;
   agentId?: string;
   agentKey?: string;
   agentScope?: 'local' | 'peer';
@@ -108,6 +111,7 @@ export interface OutboxRecord {
   id: string;
   peerId: string;
   sessionId: string;
+  bindingId?: string;
   turnId: string;
   seq: number;
   type: string;
@@ -126,6 +130,7 @@ export interface PendingInteractionRecord {
   sessionId: string;
   peerId?: string;
   turnId?: string;
+  bindingId?: string;
   channel: SessionChannel;
   kind: InteractionKind;
   externalId: string;
@@ -370,6 +375,13 @@ export class SessionStore {
     return row ? mapSession(row) : undefined;
   }
 
+  findByRemoteSession(peerId: string, remoteSessionId: string): SessionRecord | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM sessions WHERE channel = 'peer' AND peer_id = ? AND remote_session_id = ? LIMIT 1")
+      .get(peerId, remoteSessionId) as Record<string, unknown> | undefined;
+    return row ? mapSession(row) : undefined;
+  }
+
   list(limit = 50): SessionRecord[] {
     return (this.db.prepare('SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map(mapSession);
   }
@@ -428,6 +440,8 @@ export class TurnStore {
     id: string;
     sessionId: string;
     promptId?: string;
+    bindingId?: string;
+    target?: string;
     agentId?: string;
     agentKey?: string;
     agentScope?: 'local' | 'peer';
@@ -441,6 +455,8 @@ export class TurnStore {
       id: input.id,
       sessionId: input.sessionId,
       promptId: input.promptId,
+      bindingId: input.bindingId,
+      target: input.target,
       agentId: input.agentId,
       agentKey: input.agentKey,
       agentScope: input.agentScope,
@@ -452,14 +468,14 @@ export class TurnStore {
       startedAt: Date.now(),
     };
     this.db
-      .prepare('INSERT INTO turns (id, session_id, prompt_id, agent_id, agent_key, agent_scope, agent_instance_id, agent_peer_id, agent_peer_name, anchor_message_id, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(record.id, record.sessionId, record.promptId ?? null, record.agentId ?? null, record.agentKey ?? null, record.agentScope ?? null, record.agentInstanceId ?? null, record.agentPeerId ?? null, record.agentPeerName ?? null, record.anchorMessageId ?? null, record.status, record.startedAt);
+      .prepare('INSERT INTO turns (id, session_id, prompt_id, binding_id, target, agent_id, agent_key, agent_scope, agent_instance_id, agent_peer_id, agent_peer_name, anchor_message_id, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(record.id, record.sessionId, record.promptId ?? null, record.bindingId ?? null, record.target ?? null, record.agentId ?? null, record.agentKey ?? null, record.agentScope ?? null, record.agentInstanceId ?? null, record.agentPeerId ?? null, record.agentPeerName ?? null, record.anchorMessageId ?? null, record.status, record.startedAt);
     return record;
   }
 
   update(
     id: string,
-    patch: Partial<Pick<TurnRecord, 'status' | 'errorCode' | 'finishedAt' | 'anchorMessageId' | 'agentId' | 'agentKey' | 'agentScope' | 'agentInstanceId' | 'agentPeerId' | 'agentPeerName'>>,
+    patch: Partial<Pick<TurnRecord, 'status' | 'errorCode' | 'finishedAt' | 'anchorMessageId' | 'bindingId' | 'target' | 'agentId' | 'agentKey' | 'agentScope' | 'agentInstanceId' | 'agentPeerId' | 'agentPeerName'>>,
   ): void {
     const current = this.get(id);
     if (!current) {
@@ -467,8 +483,8 @@ export class TurnStore {
     }
     const next = { ...current, ...patch };
     this.db
-      .prepare('UPDATE turns SET status=?, finished_at=?, error_code=?, anchor_message_id=?, agent_id=?, agent_key=?, agent_scope=?, agent_instance_id=?, agent_peer_id=?, agent_peer_name=? WHERE id = ?')
-      .run(next.status, next.finishedAt ?? null, next.errorCode ?? null, next.anchorMessageId ?? null, next.agentId ?? null, next.agentKey ?? null, next.agentScope ?? null, next.agentInstanceId ?? null, next.agentPeerId ?? null, next.agentPeerName ?? null, id);
+      .prepare('UPDATE turns SET status=?, finished_at=?, error_code=?, anchor_message_id=?, binding_id=?, target=?, agent_id=?, agent_key=?, agent_scope=?, agent_instance_id=?, agent_peer_id=?, agent_peer_name=? WHERE id = ?')
+      .run(next.status, next.finishedAt ?? null, next.errorCode ?? null, next.anchorMessageId ?? null, next.bindingId ?? null, next.target ?? null, next.agentId ?? null, next.agentKey ?? null, next.agentScope ?? null, next.agentInstanceId ?? null, next.agentPeerId ?? null, next.agentPeerName ?? null, id);
   }
 
   get(id: string): TurnRecord | undefined {
@@ -490,6 +506,8 @@ function mapTurn(row: Record<string, unknown>): TurnRecord {
     id: String(row.id),
     sessionId: String(row.session_id),
     promptId: row.prompt_id ? String(row.prompt_id) : undefined,
+    bindingId: row.binding_id ? String(row.binding_id) : undefined,
+    target: row.target ? String(row.target) : undefined,
     agentId: row.agent_id ? String(row.agent_id) : undefined,
     agentKey: row.agent_key ? String(row.agent_key) : undefined,
     agentScope: row.agent_scope === 'peer' ? 'peer' : row.agent_scope === 'local' ? 'local' : undefined,
@@ -827,6 +845,7 @@ export class PeerOutboxStore {
     id?: string;
     peerId: string;
     sessionId: string;
+    bindingId?: string;
     turnId: string;
     seq: number;
     type: string;
@@ -836,13 +855,14 @@ export class PeerOutboxStore {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO peer_outbox
-          (id, peer_id, session_id, turn_id, seq, type, payload, status, attempts, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)`,
+          (id, peer_id, session_id, binding_id, turn_id, seq, type, payload, status, attempts, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)`,
       )
       .run(
         id,
         input.peerId,
         input.sessionId,
+        input.bindingId ?? null,
         input.turnId,
         input.seq,
         input.type,
@@ -929,6 +949,7 @@ function mapOutbox(row: Record<string, unknown>): OutboxRecord {
     id: String(row.id),
     peerId: String(row.peer_id),
     sessionId: String(row.session_id),
+    bindingId: row.binding_id ? String(row.binding_id) : undefined,
     turnId: String(row.turn_id),
     seq: Number(row.seq),
     type: String(row.type),
@@ -1021,6 +1042,7 @@ export class PendingInteractionStore {
     sessionId: string;
     peerId?: string;
     turnId?: string;
+    bindingId?: string;
     channel: SessionChannel;
     kind: InteractionKind;
     externalId: string;
@@ -1039,14 +1061,15 @@ export class PendingInteractionStore {
     this.db
       .prepare(
         `INSERT INTO pending_interactions
-          (id, session_id, peer_id, turn_id, channel, kind, external_id, source, payload, status, attempts, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
+          (id, session_id, peer_id, turn_id, binding_id, channel, kind, external_id, source, payload, status, attempts, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
       )
       .run(
         id,
         input.sessionId,
         input.peerId ?? null,
         input.turnId ?? null,
+        input.bindingId ?? null,
         input.channel,
         input.kind,
         input.externalId,
@@ -1127,6 +1150,7 @@ function mapInteraction(row: Record<string, unknown>): PendingInteractionRecord 
     sessionId: String(row.session_id),
     peerId: row.peer_id ? String(row.peer_id) : undefined,
     turnId: row.turn_id ? String(row.turn_id) : undefined,
+    bindingId: row.binding_id ? String(row.binding_id) : undefined,
     channel: row.channel as SessionChannel,
     kind: row.kind as InteractionKind,
     externalId: String(row.external_id),
@@ -1241,6 +1265,234 @@ export class PeerAckWatermarkStore {
   }
 }
 
+export class BindingStore {
+  constructor(private readonly db: Database) {}
+
+  create(input: {
+    id?: string;
+    sessionId: string;
+    executorKey: string;
+    executor: Binding['executor'];
+    state?: BindingState;
+    generation?: number;
+    remoteRef?: string;
+    resumeToken?: string;
+    profileId?: string;
+    replayCursor?: number;
+  }): Binding {
+    const now = Date.now();
+    const id = input.id ?? randomUUID();
+    const record: Binding = {
+      id,
+      sessionId: input.sessionId,
+      executorKey: input.executorKey,
+      executor: input.executor,
+      state: input.state ?? 'provisioning',
+      generation: input.generation ?? 1,
+      remoteRef: input.remoteRef,
+      resumeToken: input.resumeToken,
+      profileId: input.profileId,
+      replayCursor: input.replayCursor ?? 0,
+      lastUsedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO session_bindings
+          (id, session_id, executor_key, provider, node_id, agent_id, state, generation,
+           remote_ref, resume_token, profile_id, replay_cursor, last_error, last_used_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+      )
+      .run(
+        record.id,
+        record.sessionId,
+        record.executorKey,
+        record.executor.provider,
+        record.executor.nodeId ?? null,
+        record.executor.agentId,
+        record.state,
+        record.generation,
+        record.remoteRef ?? null,
+        record.resumeToken ?? null,
+        record.profileId ?? null,
+        record.replayCursor,
+        record.lastUsedAt,
+        record.createdAt,
+        record.updatedAt,
+      );
+    return this.get(record.id) ?? this.find(record.sessionId, record.executorKey) ?? record;
+  }
+
+  get(id: string): Binding | undefined {
+    const row = this.db.prepare('SELECT * FROM session_bindings WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? mapBinding(row) : undefined;
+  }
+
+  find(sessionId: string, executorKey: string): Binding | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM session_bindings WHERE session_id = ? AND executor_key = ?')
+      .get(sessionId, executorKey) as Record<string, unknown> | undefined;
+    return row ? mapBinding(row) : undefined;
+  }
+
+  listBySession(sessionId: string): Binding[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM session_bindings WHERE session_id = ? ORDER BY last_used_at DESC')
+        .all(sessionId) as Record<string, unknown>[]
+    ).map(mapBinding);
+  }
+
+  listByState(states: BindingState[], limit = 500): Binding[] {
+    if (states.length === 0) return [];
+    const placeholders = states.map(() => '?').join(',');
+    return (
+      this.db
+        .prepare(`SELECT * FROM session_bindings WHERE state IN (${placeholders}) ORDER BY last_used_at ASC LIMIT ?`)
+        .all(...states, limit) as Record<string, unknown>[]
+    ).map(mapBinding);
+  }
+
+  listByPeer(provider: ExecutorProviderType, nodeId: string): Binding[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM session_bindings WHERE provider = ? AND node_id = ?')
+        .all(provider, nodeId) as Record<string, unknown>[]
+    ).map(mapBinding);
+  }
+
+  update(id: string, patch: Partial<Omit<Binding, 'id' | 'createdAt'>>): Binding | undefined {
+    const current = this.get(id);
+    if (!current) return undefined;
+    const next: Binding = {
+      ...current,
+      ...patch,
+      id,
+      createdAt: current.createdAt,
+      updatedAt: Date.now(),
+    };
+    this.db
+      .prepare(
+        `UPDATE session_bindings SET
+           session_id=?, executor_key=?, provider=?, node_id=?, agent_id=?, state=?, generation=?,
+           remote_ref=?, resume_token=?, profile_id=?, replay_cursor=?, last_error=?, last_used_at=?, updated_at=?
+         WHERE id=?`,
+      )
+      .run(
+        next.sessionId,
+        next.executorKey,
+        next.executor.provider,
+        next.executor.nodeId ?? null,
+        next.executor.agentId,
+        next.state,
+        next.generation,
+        next.remoteRef ?? null,
+        next.resumeToken ?? null,
+        next.profileId ?? null,
+        next.replayCursor,
+        next.lastError ?? null,
+        next.lastUsedAt,
+        next.updatedAt,
+        id,
+      );
+    return this.get(id);
+  }
+
+  touch(id: string, at = Date.now()): void {
+    this.db.prepare('UPDATE session_bindings SET last_used_at=?, updated_at=? WHERE id=?').run(at, at, id);
+  }
+
+  remove(id: string): void {
+    this.db.prepare('DELETE FROM session_bindings WHERE id=?').run(id);
+  }
+
+  removeBySession(sessionId: string): void {
+    this.db.prepare('DELETE FROM session_bindings WHERE session_id=?').run(sessionId);
+  }
+
+  countByState(state: BindingState): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS n FROM session_bindings WHERE state=?').get(state) as { n?: number } | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  summary(): {
+    total: number;
+    byState: Record<string, number>;
+    byProvider: Record<string, number>;
+    byStateProvider: Record<string, number>;
+    active: number;
+    parked: number;
+    stale: number;
+    oldestParkedAt?: number;
+  } {
+    const rows = this.db
+      .prepare('SELECT state, provider, COUNT(*) AS n, MIN(last_used_at) AS oldest FROM session_bindings GROUP BY state, provider')
+      .all() as { state?: string; provider?: string; n?: number; oldest?: number }[];
+    const byState: Record<string, number> = {};
+    const byProvider: Record<string, number> = {};
+    const byStateProvider: Record<string, number> = {};
+    let total = 0;
+    let oldestParkedAt: number | undefined;
+    for (const row of rows) {
+      const state = String(row.state ?? 'unknown');
+      const provider = String(row.provider ?? 'unknown');
+      const count = Number(row.n ?? 0);
+      total += count;
+      byState[state] = (byState[state] ?? 0) + count;
+      byProvider[provider] = (byProvider[provider] ?? 0) + count;
+      byStateProvider[`${state}|${provider}`] = count;
+      if (state === 'parked' && row.oldest !== undefined && row.oldest !== null) {
+        const oldest = Number(row.oldest);
+        if (oldestParkedAt === undefined || oldest < oldestParkedAt) oldestParkedAt = oldest;
+      }
+    }
+    return {
+      total,
+      byState,
+      byProvider,
+      byStateProvider,
+      active: byState.active ?? 0,
+      parked: byState.parked ?? 0,
+      stale: byState.stale ?? 0,
+      oldestParkedAt,
+    };
+  }
+}
+
+function mapBinding(row: Record<string, unknown>): Binding {
+  const provider = String(row.provider) as ExecutorProviderType;
+  const nodeId = row.node_id ? String(row.node_id) : undefined;
+  const agentId = String(row.agent_id);
+  return {
+    id: String(row.id),
+    sessionId: String(row.session_id),
+    executorKey: String(row.executor_key),
+    executor: {
+      provider,
+      nodeId,
+      agentId,
+      uri: bindingUri(provider, nodeId, agentId),
+    },
+    state: String(row.state) as BindingState,
+    generation: Number(row.generation ?? 1),
+    remoteRef: row.remote_ref ? String(row.remote_ref) : undefined,
+    resumeToken: row.resume_token ? String(row.resume_token) : undefined,
+    profileId: row.profile_id ? String(row.profile_id) : undefined,
+    replayCursor: Number(row.replay_cursor ?? 0),
+    lastError: row.last_error ? String(row.last_error) : undefined,
+    lastUsedAt: Number(row.last_used_at),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function bindingUri(provider: ExecutorProviderType, nodeId: string | undefined, agentId: string): string {
+  if (!nodeId) return `${provider}:///${encodeURIComponent(agentId)}`;
+  if (!agentId) return `${provider}://${encodeURIComponent(nodeId)}`;
+  return `${provider}://${encodeURIComponent(nodeId)}/${encodeURIComponent(agentId)}`;
+}
+
 export class Store {
   readonly peers: PeerStore;
   readonly capabilities: CapabilityStore;
@@ -1256,6 +1508,7 @@ export class Store {
   readonly ackWatermark: PeerAckWatermarkStore;
   readonly descriptors: PeerDescriptorStore;
   readonly interactions: PendingInteractionStore;
+  readonly bindings: BindingStore;
 
   deleteSession(id: string, peerId?: string, remoteSessionId?: string): boolean {
     this.db.exec('BEGIN IMMEDIATE');
@@ -1276,6 +1529,7 @@ export class Store {
       this.db.prepare('DELETE FROM turn_outputs WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM pending_events WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM pending_interactions WHERE session_id=?').run(id);
+      this.db.prepare('DELETE FROM session_bindings WHERE session_id=?').run(id);
       const result = this.db.prepare('DELETE FROM sessions WHERE id=?').run(id);
       this.db.exec('COMMIT');
       void outbox;
@@ -1303,5 +1557,6 @@ export class Store {
     this.ackWatermark = new PeerAckWatermarkStore(db);
     this.descriptors = new PeerDescriptorStore(db);
     this.interactions = new PendingInteractionStore(db);
+    this.bindings = new BindingStore(db);
   }
 }

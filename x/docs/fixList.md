@@ -890,3 +890,146 @@
 - [x] FIX-075 左侧动态 Canvas 态势图（暗色/春风主题适配）
 - [x] FIX-076 左上角动态 Canvas Logo + favicon（四个页面统一）
 - [x] 验证：`tests/web-session-runtime.e2e.py` 15 项（含 UI/Canvas/图标/小屏）通过；`tsc --noEmit` 通过；`access.test.ts` 23/24（剩余失败为既有 profile 校验问题）
+
+### FIX-077: 已关闭绑定被迟到 done 复活
+
+**File**: `src/session/bindingManager.ts`
+
+**Problem**: `markTurnDelivered()` 无条件把绑定写回 `idle`。如果会话在 turn 结束前被 close/release，迟到的远端 done 会把 `closed` 绑定重新改成 `idle`，后续可能复用已释放句柄。
+
+**Fix**: `closed/closing/failed` 状态直接返回，不更新状态。
+
+### FIX-078: acquire 失败后会话没有 active binding
+
+**File**: `src/session/bindingManager.ts`
+
+**Problem**: 切换 target 时先 park 旧绑定再 open 新绑定；新绑定 open 失败时，旧绑定仍是 parked，会话失去可执行绑定。
+
+**Fix**: 记录本次被 park 的绑定；acquire 失败且当前没有 active 时恢复最近一个 parked 绑定。
+
+### FIX-079: WorkerPersistence 丢失 bindingId
+
+**File**: `src/persistence/worker.ts`
+
+**Problem**: outbox 异步落盘时构造的 `OutboxRecord` 和 worker 侧 `outbox.add()` 都没有带 `bindingId`，导致 `peer_outbox.binding_id` 始终为空，重放时依赖 payload 才能恢复。
+
+**Fix**: 两处都补齐 `bindingId`。
+
+### FIX-080: 每个 chunk 都查一次 SQLite 判断 active binding
+
+**File**: `src/session/sessionManager.ts`
+
+**Problem**: `handlePeerEnvelope` 的“非 active 绑定事件丢弃”逻辑调用 `bindingManager.active()`，而 `chunk/chunk.batch/tool` 每个事件都会触发一次 `session_bindings` 查询，流式输出下是明显的性能问题。
+
+**Fix**: 新增内存 `activeBindingBySession`，`runBinding` 时更新；事件守卫改为 O(1) Map 查找。
+
+### FIX-081: 从 peer 切到 local 后 abort 会误取消 parked peer
+
+**File**: `src/session/sessionManager.ts`
+
+**Problem**: 切到 local 绑定后 `remoteOutbound` 仍指向之前 parked 的 peer remote；`abortTurn` 在 abort local execution 后还会向 parked peer 发 cancel，并再次 finishTurn。
+
+**Fix**: `bindingRunLocal` 清理 `remoteOutbound`；`abortTurn` 只有在没有本地 execution 时才处理 remote。
+
+### FIX-082: rebuilt 指标把首次 open 也算成重建
+
+**File**: `src/session/sessionManager.ts`
+
+**Problem**: `bindingOpenLocal` 把 `resolved.created` 直接当作 `rebuilt`，首次创建 opencode session 也会增加 rebuilt 计数。
+
+**Fix**: 只有“之前有 remoteRef 且本次重新创建”才返回 `rebuilt=true`。
+
+### FIX-083: BindingStore.create 并发冲突返回未落库对象
+
+**File**: `src/store/dao.ts`
+
+**Problem**: `INSERT OR IGNORE` 遇到唯一键冲突时 `get(record.id)` 为空，函数返回一个不在 DB 里的临时对象，后续 update 会静默失败。
+
+**Fix**: 冲突时回退到 `find(sessionId, executorKey)`。
+
+### FIX-084: profile-sync 未跳过禁用 role，YAML 描述未转义
+
+**File**: `agentBot/src/x/profile-sync.js`
+
+**Problem**: `roles.json` 中 `enabled=false` 的 role 仍会生成 profile；`xagent.md` 的 description 直接拼接，遇到冒号/换行会破坏 YAML。
+
+**Fix**: 过滤 `enabled !== false`；description 使用 JSON.stringify 生成 YAML 双引号字符串。
+
+### FIX-085: maxPerSession 把 failed 墓碑算进配额
+
+**File**: `src/session/bindingManager.ts`
+
+**Problem**: 只排除 `closed`，多次 open/resume 失败后 `failed` 绑定会占满 `maxPerSession`，导致无法再创建新 target。
+
+**Fix**: 配额统计同时排除 `closed` 和 `failed`。
+
+### FIX-086: peer server 监听错误未处理
+
+**File**: `src/access/peerServer.ts`
+
+**Problem**: `server.listen` 遇到端口占用会触发未处理的 `error` 事件，可能直接导致进程崩溃；agentBot 日志还会误报 peer 已启动。
+
+**Fix**: 监听 `server.on('error')` 并输出日志。
+
+### Round 28 清单
+
+- [x] FIX-077 已关闭绑定被迟到 done 复活
+- [x] FIX-078 acquire 失败后会话没有 active binding
+- [x] FIX-079 WorkerPersistence 丢失 bindingId
+- [x] FIX-080 每个 chunk 都查一次 SQLite 判断 active binding
+- [x] FIX-081 从 peer 切到 local 后 abort 会误取消 parked peer
+- [x] FIX-082 rebuilt 指标把首次 open 也算成重建
+- [x] FIX-083 BindingStore.create 并发冲突返回未落库对象
+- [x] FIX-084 profile-sync 未跳过禁用 role，YAML 描述未转义
+- [x] FIX-085 maxPerSession 把 failed 墓碑算进配额
+- [x] FIX-086 peer server 监听错误未处理
+- [ ] 验证：`npm run typecheck`；`npm test`
+
+### FIX-087: isSessionOfPeer 兜底扫描 1000 条 session
+
+**File**: `src/session/sessionManager.ts`
+
+**Problem**: 绑定化 inbound session 的 `remoteSessionId` 与 `sessionId` 不一致，`isSessionOfPeer` 通过 `sessions.list(1000)` 兜底匹配。当前只在 answer/cancel 等低频路径触发，但数据量增大后是 O(N)。
+
+**Fix（建议）**: 增加 `SessionStore.findByRemoteSession(peerId, remoteSessionId)` 索引查询，替换兜底 list。
+
+### FIX-088: maxPerSession 达上限时不会主动 LRU 驱逐 parked
+
+**File**: `src/session/bindingManager.ts`
+
+**Problem**: 单会话已有达到 `maxPerSession` 个未关闭绑定（多为 parked）时，再切新 target 会直接抛 `BINDING_QUOTA_EXCEEDED`，不会先回收最久未用的 parked。
+
+**Fix（建议）**: 在配额校验前按 `lastUsedAt` 关闭最旧的 parked，再判断。
+
+### FIX-089: bindings API 对不存在会话返回 200 空列表
+
+**File**: `src/access/server.ts`
+
+**Problem**: `GET /api/sessions/:unknown/bindings` 返回 `{bindings: [], activeBindingId: undefined}`，调用方无法区分“无绑定”和“会话不存在”。
+
+**Fix（建议）**: 先 `store.sessions.get(sessionId)`，不存在返回 404。
+
+### FIX-090: peer server 监听失败仍打印已启动
+
+**File**: `src/access/peerServer.ts`, `agentBot/src/x/host.js`
+
+**Problem**: `server.listen` 是异步的，`startPeerServer` 立即返回，`host.js` 随即打印“peer 已启动”；如果端口占用，日志会误导，虽然已避免进程崩溃。
+
+**Fix（建议）**: `startPeerServer` 返回 `ready: Promise<void>`，host 在 listen 回调后再打印。
+
+### FIX-091: BindingManager.close 不等待远端 session.closed
+
+**File**: `src/session/sessionManager.ts`
+
+**Problem**: `bindingClosePeer` 发出 `session.close` 后立即把本地绑定置 closed，不等待 `session.closed` / ack。远端执行会继续到 TTL 或取消完成。
+
+**Fix（建议）**: 对 close 增加可配置等待窗口；超时后再置 closed 并记录审计。
+
+### Round 29 清单
+
+- [x] FIX-087（P3）isSessionOfPeer 兜底扫描
+- [x] FIX-088（P3）maxPerSession 主动 LRU
+- [x] FIX-089（P3）bindings API 404
+- [x] FIX-090（P3）peer listen 就绪语义
+- [x] FIX-091（P3）close 等待远端确认
+- [x] 本轮 P3 已修复并验证：`npm run typecheck` + `npm test`；`npm run smoke:peer` 通过；Docker smoke 通过

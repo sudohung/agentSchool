@@ -142,6 +142,7 @@ export interface PeerDescribeAckPayload {
 
 export interface SessionOpenPayload {
   sessionId: string;
+  bindingId?: string;
   openId?: string;
   title?: string;
   context: ChatMessage[];
@@ -155,6 +156,7 @@ export interface SessionOpenPayload {
 
 export interface SessionAcceptPayload {
   remoteSessionId: string;
+  bindingId?: string;
   profileId?: string;
   agentId?: string;
   instanceId?: string;
@@ -165,11 +167,13 @@ export interface SessionAcceptPayload {
 
 export interface SessionRejectPayload {
   reason: string;
+  bindingId?: string;
   openId?: string;
 }
 
 export interface PromptPayload {
   sessionId: string;
+  bindingId?: string;
   text: string;
   promptId?: string;
   turnId?: string;
@@ -180,6 +184,7 @@ export interface PromptPayload {
 
 export interface ChunkPayload {
   sessionId: string;
+  bindingId?: string;
   turnId?: string;
   seq: number;
   kind: 'text' | 'reasoning';
@@ -195,6 +200,7 @@ export interface ChunkBatchSegment {
 
 export interface ChunkBatchPayload {
   sessionId: string;
+  bindingId?: string;
   turnId: string;
   seq: number;
   segments: ChunkBatchSegment[];
@@ -203,6 +209,7 @@ export interface ChunkBatchPayload {
 
 export interface ToolPayload {
   sessionId: string;
+  bindingId?: string;
   turnId?: string;
   seq: number;
   toolId?: string;
@@ -233,6 +240,7 @@ export interface FormSchema {
 
 export interface QuestionPayload {
   sessionId: string;
+  bindingId?: string;
   turnId?: string;
   seq?: number;
   questionId: string;
@@ -244,6 +252,7 @@ export interface QuestionPayload {
 
 export interface PermissionPayload {
   sessionId: string;
+  bindingId?: string;
   turnId?: string;
   seq?: number;
   permissionId: string;
@@ -253,6 +262,7 @@ export interface PermissionPayload {
 
 export interface AnswerPayload {
   sessionId: string;
+  bindingId?: string;
   questionId: string;
   text?: string;
   answers?: Record<string, unknown>;
@@ -261,6 +271,7 @@ export interface AnswerPayload {
 
 export interface PermissionReplyPayload {
   sessionId: string;
+  bindingId?: string;
   permissionId: string;
   response: 'once' | 'always' | 'reject';
   interactionId?: string;
@@ -268,6 +279,7 @@ export interface PermissionReplyPayload {
 
 export interface InteractionAckPayload {
   sessionId: string;
+  bindingId?: string;
   interactionId: string;
   ok: boolean;
   error?: string;
@@ -275,12 +287,14 @@ export interface InteractionAckPayload {
 
 export interface PeerManualReplyPayload {
   sessionId: string;
+  bindingId?: string;
   replyId: string;
   text: string;
 }
 
 export interface PeerManualReplyAckPayload {
   sessionId: string;
+  bindingId?: string;
   replyId: string;
   accepted: boolean;
   reason?: string;
@@ -288,6 +302,7 @@ export interface PeerManualReplyAckPayload {
 
 export interface DonePayload {
   sessionId: string;
+  bindingId?: string;
   turnId?: string;
   seq?: number;
   text: string;
@@ -302,6 +317,7 @@ export interface DonePayload {
 
 export interface ErrorPayload {
   sessionId?: string;
+  bindingId?: string;
   turnId?: string;
   seq?: number;
   code?: string;
@@ -311,6 +327,7 @@ export interface ErrorPayload {
 
 export interface CancelPayload {
   sessionId: string;
+  bindingId?: string;
   cancelId?: string;
   turnId?: string;
   mode?: 'turn' | 'session';
@@ -318,24 +335,28 @@ export interface CancelPayload {
 
 export interface SessionClosePayload {
   sessionId: string;
+  bindingId?: string;
   reason?: string;
   openId?: string;
 }
 
 export interface SessionClosedPayload {
   sessionId: string;
+  bindingId?: string;
   reason?: string;
   openId?: string;
 }
 
 export interface PromptAckPayload {
   sessionId: string;
+  bindingId?: string;
   promptId?: string;
   turnId?: string;
 }
 
 export interface CancelAckPayload {
   sessionId: string;
+  bindingId?: string;
   cancelId?: string;
   turnId?: string;
   mode?: 'turn' | 'session';
@@ -344,12 +365,14 @@ export interface CancelAckPayload {
 
 export interface ChunkAckPayload {
   sessionId: string;
+  bindingId?: string;
   turnId?: string;
   seq: number;
 }
 
 export interface ResumeEntry {
   sessionId: string;
+  bindingId?: string;
   turnId?: string;
   lastAckedSeq: number;
 }
@@ -360,6 +383,7 @@ export interface ResumePayload {
 
 export interface ResumeStateEntry {
   sessionId: string;
+  bindingId?: string;
   turnId?: string;
   lastSeq: number;
   status: string;

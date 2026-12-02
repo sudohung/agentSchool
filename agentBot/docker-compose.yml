@@ -7,12 +7,15 @@ services:
     ports:
       - "8082:8081"
       - "8083:8083"
+      - "8790:8790"
     env_file:
       - .env
       - /root/.config/agentConfig/feishu.env
     environment:
       - ADMIN_PORT=8081
       - MCP_PORT=8083
+      # 1 = 启用内嵌 X Core peer；需要镜像内已安装 x-agent-net
+      - X_PEER_ENABLED=${X_PEER_ENABLED:-0}
     volumes:
       # 配置持久化：配置页修改的 bot.json / 黑名单保存在宿主机
       - ./config:/app/config

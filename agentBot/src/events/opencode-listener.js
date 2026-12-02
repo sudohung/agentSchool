@@ -39,6 +39,8 @@ export class OpencodeListener {
     #streamStates = new Map();
     /** @type {Object|null} API 通道事件路由（Agent API 会话的 question/permission 事件） */
     #apiRouter;
+    /** @type {Function|null} 外部执行端（X peer）会话归属判定，命中则跳过飞书/API 路由 */
+    #sessionOwner = null;
 
     constructor({ opencodeClient, getClient, getBaseUrl, sessionManager, chatService, apiRouter }) {
         // getClient：函数，返回最新 OpenCode 客户端（支持配置热更新后重连用新地址）
@@ -65,6 +67,15 @@ export class OpencodeListener {
     #abortController = null;
 
     /** 提供给消息处理器的交互路由（question/permission 回复闭环 + 卡片按钮回调） */
+    /**
+     * 注册外部执行端（X peer）的会话归属判定。
+     * 命中时表示该 opencode session 由 X Core 持有，本监听器必须跳过，
+     * 避免把远端会话的 question/permission 误发到飞书默认群。
+     */
+    setSessionOwner(predicate) {
+        this.#sessionOwner = typeof predicate === 'function' ? predicate : null;
+    }
+
     getInteraction() {
         return {
             routeReply: (chatId, message) => this.#interaction.routeReply(chatId, message),
@@ -263,6 +274,9 @@ export class OpencodeListener {
     async #dispatch(event) {
         if (!event?.type || event.type === OcEventType.SERVER_HEARTBEAT) return;
         const internalSessionId = event.properties?.part?.sessionID || event.properties?.sessionID;
+        if (internalSessionId && this.#sessionOwner?.(internalSessionId)) {
+            return;
+        }
         const chatId = this.#sessionManager.getChatIdBySessionId(internalSessionId);
 
         // API 通道会话的事件路由到 Agent API 处理（question -> 任务等待输入，permission -> 自动拒绝）

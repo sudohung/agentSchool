@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>X · 管理端</title>
 <link rel="icon" type="image/svg+xml" href="x-icon.svg?v=1">
-<link rel="stylesheet" href="styles.css?v=19">
+<link rel="stylesheet" href="styles.css?v=20">
 <script src="theme.js?v=2"></script>
 </head>
 <body class="admin-page">
@@ -89,6 +89,21 @@
     <div class="metric-card"><div class="metric-label">Agent Pool</div><div id="resPool" class="metric-value">-</div></div>
     <div class="metric-card"><div class="metric-label">Peer</div><div id="resPeers" class="metric-value">-</div></div>
     <div class="metric-card"><div class="metric-label">SQLite</div><div id="resStorage" class="metric-value">-</div></div>
+  </div>
+
+  <div class="metric-grid">
+    <div class="metric-card"><div class="metric-label">Bindings active</div><div id="resBindingsActive" class="metric-value">-</div><div id="resBindingsTotal" class="muted">-</div></div>
+    <div class="metric-card"><div class="metric-label">Bindings parked</div><div id="resBindingsParked" class="metric-value">-</div><div id="resBindingsOldest" class="muted">-</div></div>
+    <div class="metric-card"><div class="metric-label">Bindings stale</div><div id="resBindingsStale" class="metric-value">-</div><div id="resBindingsProviders" class="muted">-</div></div>
+    <div class="metric-card"><div class="metric-label">Resume / Rebuilt</div><div id="resBindingsResume" class="metric-value">-</div><div id="resBindingsReaped" class="muted">-</div></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">Binding 状态分布</div>
+    <table class="peer-table resource-table">
+      <thead><tr><th>State</th><th>Count</th><th>说明</th></tr></thead>
+      <tbody id="resBindingRows"><tr><td colspan="3" class="muted">暂无绑定</td></tr></tbody>
+    </table>
   </div>
 </section>
 
@@ -240,6 +255,6 @@
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 <script src="brand-canvas.js?v=1"></script>
 <script src="topology-flow.js?v=2"></script>
-<script src="admin.js?v=14"></script>
+<script src="admin.js?v=15"></script>
 </body>
 </html>

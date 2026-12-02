@@ -109,6 +109,9 @@ function createSessionRuntime(id) {
     routeByTurn: new Map(),
     sessionAgents: new Map(),
     sessionAgentSummaries: new Map(),
+    bindings: [],
+    activeBindingId: '',
+    bindingsLoading: false,
     settledTurns: new Set(),
     activeTurnId: null,
     oldestSeq: undefined,
@@ -940,6 +943,7 @@ function applySessionMode() {
     : remote
       ? `向 peer:${state.currentSession?.peerId || ''} 发送人工回复`
       : '输入任务，Enter 发送，Shift+Enter 换行';
+  renderBindingPanel();
 }
 
 function setSidebarOpen(open) {
@@ -1094,10 +1098,14 @@ function buildStreamingRuns(runtime, previousRuns) {
   }
 }
 
-function applySessionSnapshot(runtime, { detail, page, agentData, interactions }) {
+function applySessionSnapshot(runtime, { detail, page, agentData, interactions, bindings, activeBindingId }) {
   const previousRuns = new Map(runtime.assistantRuns);
   const pageMessages = page.messages || [];
   if (detail) runtime.detail = detail;
+  if (Array.isArray(bindings)) runtime.bindings = bindings;
+  if (typeof activeBindingId === 'string' || activeBindingId === undefined) {
+    runtime.activeBindingId = activeBindingId || '';
+  }
   runtime.messages = mergeSnapshotMessages(runtime.messages, pageMessages, page.oldestSeq);
   runtime.messageIndex = new Map(
     runtime.messages.filter((message) => message.id).map((message) => [message.id, message]),
@@ -1182,6 +1190,153 @@ function renderSessionLoadError(runtime) {
   messagesEl.appendChild(box);
 }
 
+function bindingTarget(binding) {
+  if (!binding) return '';
+  return binding.provider === 'xpeer' && binding.nodeId
+    ? `peer:${encodeURIComponent(binding.nodeId)}/${encodeURIComponent(binding.agentId)}`
+    : `local:${encodeURIComponent(binding.agentId)}`;
+}
+
+function bindingLabel(binding) {
+  if (!binding) return '';
+  return binding.provider === 'xpeer'
+    ? `peer:${binding.nodeId || ''}/${binding.agentId || ''}`
+    : `local:${binding.agentId || ''}`;
+}
+
+function bindingStateLabel(state) {
+  const labels = {
+    active: '当前',
+    idle: '就绪',
+    parked: '休眠',
+    stale: '待恢复',
+    provisioning: '建立中',
+    closing: '关闭中',
+    closed: '已释放',
+    failed: '失败',
+  };
+  return labels[state] || state || '-';
+}
+
+function formatBindingTime(value) {
+  if (!value) return '';
+  const delta = Date.now() - Number(value);
+  if (!Number.isFinite(delta) || delta < 0) return '';
+  if (delta < 60 * 1000) return '刚刚';
+  if (delta < 60 * 60 * 1000) return `${Math.round(delta / 60000)} 分钟前`;
+  if (delta < 24 * 60 * 60 * 1000) return `${Math.round(delta / 3600000)} 小时前`;
+  return `${Math.round(delta / 86400000)} 天前`;
+}
+
+function renderBindingPanel() {
+  const panel = $('bindingPanel');
+  if (!panel) return;
+  const runtime = currentRuntime();
+  const remote = state.currentSession?.channel === 'peer';
+  panel.classList.toggle('hidden', remote || !runtime?.detail);
+  if (remote || !runtime?.detail) return;
+  const list = $('bindingList');
+  if (!list) return;
+  const bindings = runtime.bindings || [];
+  if (bindings.length === 0) {
+    list.innerHTML = '<div class="muted binding-empty">暂无绑定；发送消息后生成</div>';
+    return;
+  }
+  list.innerHTML = '';
+  const running = ['running', 'queued', 'waiting', 'cancelling'].includes(state.currentSession?.status);
+  for (const binding of bindings) {
+    const item = document.createElement('div');
+    item.className = `binding-item ${binding.state || ''}${binding.id === runtime.activeBindingId ? ' active' : ''}`;
+    const actions = [];
+    if (binding.id !== runtime.activeBindingId && binding.state !== 'closed') {
+      actions.push(`<button type="button" data-action="activate" data-binding="${escapeHtml(binding.id)}" ${running ? 'disabled' : ''}>设为当前</button>`);
+    }
+    if (binding.state !== 'closed') {
+      actions.push(`<button type="button" data-action="release" data-binding="${escapeHtml(binding.id)}" ${binding.state === 'active' && running ? 'disabled' : ''}>释放</button>`);
+    }
+    item.innerHTML = `
+      <div class="binding-row1">
+        <span class="binding-dot"></span>
+        <span class="binding-name" title="${escapeHtml(bindingLabel(binding))}">${escapeHtml(bindingLabel(binding))}</span>
+        <span class="binding-state">${escapeHtml(bindingStateLabel(binding.state))}</span>
+      </div>
+      <div class="binding-meta">${escapeHtml(binding.provider || '')}${binding.profileId ? ` · ${escapeHtml(binding.profileId)}` : ''}${binding.lastUsedAt ? ` · ${escapeHtml(formatBindingTime(binding.lastUsedAt))}` : ''}${binding.lastError ? ` · ${escapeHtml(binding.lastError)}` : ''}</div>
+      <div class="binding-actions">${actions.join('')}</div>`;
+    item.querySelectorAll('button[data-action]').forEach((button) => {
+      button.onclick = (event) => {
+        event.stopPropagation();
+        const id = button.dataset.binding;
+        if (button.dataset.action === 'activate') void activateBinding(id, button);
+        if (button.dataset.action === 'release') void releaseBinding(id, button);
+      };
+    });
+    list.appendChild(item);
+  }
+}
+
+let bindingsRefreshTimer = null;
+function scheduleBindingsRefresh(delay = 250) {
+  if (bindingsRefreshTimer) return;
+  bindingsRefreshTimer = setTimeout(() => {
+    bindingsRefreshTimer = null;
+    const sessionId = state.desiredSessionId;
+    if (sessionId) void loadBindings(sessionId).catch(() => undefined);
+  }, delay);
+}
+
+async function loadBindings(sessionId) {
+  if (!sessionId) return;
+  const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}/bindings`);
+  const runtime = runtimeFor(sessionId);
+  if (!runtime) return;
+  runtime.bindings = Array.isArray(data.bindings) ? data.bindings : [];
+  runtime.activeBindingId = data.activeBindingId || '';
+  if (runtime.id === state.desiredSessionId) renderBindingPanel();
+}
+
+async function activateBinding(bindingId, button) {
+  const sessionId = state.currentSession?.id;
+  if (!sessionId || !bindingId) return;
+  if (button) button.disabled = true;
+  try {
+    const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}/bindings/${encodeURIComponent(bindingId)}/activate`, {
+      method: 'POST',
+    });
+    const binding = data.binding;
+    const target = bindingTarget(binding);
+    if (target) {
+      state.currentSession.target = target;
+      state.targetBySession.set(sessionId, target);
+      persistTargets();
+      $('target').value = target;
+      renderTargetPickerMenu();
+    }
+    await loadBindings(sessionId);
+    toast('已切换到该执行端');
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function releaseBinding(bindingId, button) {
+  const sessionId = state.currentSession?.id;
+  if (!sessionId || !bindingId) return;
+  if (!confirm('释放该执行端绑定？远端会话会被关闭，下次使用会重新建立。')) return;
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/sessions/${encodeURIComponent(sessionId)}/bindings/${encodeURIComponent(bindingId)}/release`, {
+      method: 'POST',
+    });
+    await loadBindings(sessionId);
+    toast('绑定已释放');
+  } catch (error) {
+    toast(error.message);
+    if (button) button.disabled = false;
+  }
+}
+
 function updateSessionHeader(runtime) {
   const detail = runtime.detail;
   const sessionId = runtime.id;
@@ -1194,6 +1349,7 @@ function updateSessionHeader(runtime) {
     setChatSub(`${detail.status}${detail.status === 'frozen' ? ' · 远端已删除，仅可删除本地副本' : ''}${remote ? ' · 远端接入 peer:' + (detail.peerId || '') : detail.peerId ? ' · peer:' + detail.peerId : ''}`);
     $('target').value = preferredTarget(sessionId);
   }
+  renderBindingPanel();
 }
 
 // 快照里的 assistant 草稿可能已经包含部分加载期间到达的 chunk。
@@ -1307,10 +1463,11 @@ async function selectSession(sessionId, options = {}) {
   renderSessions();
 
   try {
-    const [data, page, agentData] = await Promise.all([
+    const [data, page, agentData, bindingData] = await Promise.all([
       sessionRequest(sessionId, 'detail', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}?messages=0`, { signal })),
       sessionRequest(sessionId, 'messages', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${INITIAL_MESSAGE_LIMIT}`, { signal })),
       sessionRequest(sessionId, 'agents', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}/agents`, { signal })),
+      sessionRequest(sessionId, 'bindings', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}/bindings`, { signal })),
     ]);
     if (!isCurrentSelection(sessionId, epoch)) return;
 
@@ -1319,6 +1476,8 @@ async function selectSession(sessionId, options = {}) {
       page,
       agentData,
       interactions: data.interactions,
+      bindings: bindingData?.bindings,
+      activeBindingId: bindingData?.activeBindingId,
     });
     syncViewFromRuntime(runtime);
     markSessionSeen(data.session);
@@ -1370,10 +1529,11 @@ async function revalidateSession(sessionId) {
   const epoch = runtime.epoch;
   runtime.revalidating = true;
   try {
-    const [data, page, agentData] = await Promise.all([
+    const [data, page, agentData, bindingData] = await Promise.all([
       sessionRequest(sessionId, 'detail', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}?messages=0`, { signal })),
       sessionRequest(sessionId, 'messages', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${INITIAL_MESSAGE_LIMIT}`, { signal })),
       sessionRequest(sessionId, 'agents', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}/agents`, { signal })),
+      sessionRequest(sessionId, 'bindings', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}/bindings`, { signal })),
     ]);
     if (!isCurrentSelection(sessionId, epoch) || state.displayedSessionId !== sessionId) return;
     applySessionSnapshot(runtime, {
@@ -1381,6 +1541,8 @@ async function revalidateSession(sessionId) {
       page,
       agentData,
       interactions: data.interactions,
+      bindings: bindingData?.bindings,
+      activeBindingId: bindingData?.activeBindingId,
     });
     syncViewFromRuntime(runtime);
     markSessionSeen(data.session);
@@ -2451,7 +2613,10 @@ function renderSessionEvent(runtime, change) {
       } else if (status === 'error') {
         setUserMessageStatus(runtime, message.turnId, '执行失败', 'error');
       }
-      if (status === 'done' || status === 'error' || status === 'frozen') scheduleSessionsRefresh();
+      if (status === 'done' || status === 'error' || status === 'frozen') {
+        scheduleSessionsRefresh();
+        scheduleBindingsRefresh();
+      }
       break;
     }
     case 'session': {
@@ -2463,6 +2628,7 @@ function renderSessionEvent(runtime, change) {
       }
       applySessionMode();
       scheduleSessionsRefresh();
+      scheduleBindingsRefresh();
       break;
     }
     case 'route': {
@@ -2936,6 +3102,10 @@ $('cancelBtn').onclick = () => {
   if (!state.currentSessionId || state.currentSession?.status === 'frozen') return;
   send({ type: 'cancel', sessionId: state.currentSessionId });
 };
+
+$('bindingRefresh')?.addEventListener('click', () => {
+  if (state.currentSessionId) void loadBindings(state.currentSessionId).catch((error) => toast(error.message));
+});
 
 async function submitMessage(mode = 'queue') {
   if (state.currentSession?.status === 'frozen') return toast('远端会话已删除，仅可删除本地副本');

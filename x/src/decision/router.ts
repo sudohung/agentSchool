@@ -6,6 +6,8 @@ import type { CapabilityRegistry } from './registry';
 import type { PeerSelectionConfig } from '../config/config';
 import { DEFAULT_ROUTING } from '../config/config';
 import { parseTarget } from './target';
+import { makeRef } from './executorRef';
+import type { ExecutorRef } from '../executor/types';
 
 export type RouteKind = 'local' | 'peer' | 'user';
 
@@ -21,6 +23,7 @@ export interface RouteCandidate {
 export interface RouteDecision {
   kind: RouteKind;
   reason: string;
+  executor?: ExecutorRef;
   agentId?: string;
   instanceId?: string;
   peerId?: string;
@@ -41,6 +44,7 @@ export interface RouteInput {
 
 export interface RouterOptions {
   registry: CapabilityRegistry;
+  localNodeId?: string;
   loadOf?: (agentId: string, peerId?: string) => number;
   peerLoadOf?: (peerId: string) => number;
   isPeerActive?: (peerId: string) => boolean;
@@ -223,6 +227,7 @@ export class Router {
       peerName: this.peerName(decision.peerId),
       agentId: selected.agentId,
       instanceId: selected.instanceId,
+      executor: makeRef('xpeer', decision.peerId, selected.agentId),
       reason: `llm selected peer ${decision.peerId}, agent ${selected.agentId}`,
       candidates: this.options.registry
         .snapshot()
@@ -368,13 +373,20 @@ export class Router {
   private decisionFromEntry(
     entry: CapabilityEntry,
     reason: string,
-  ): Pick<RouteDecision, 'kind' | 'reason' | 'agentId' | 'instanceId' | 'peerId' | 'peerName'> {
+  ): Pick<RouteDecision, 'kind' | 'reason' | 'executor' | 'agentId' | 'instanceId' | 'peerId' | 'peerName'> {
     if (entry.source === 'local') {
-      return { kind: 'local', reason, agentId: entry.agentId, instanceId: entry.instanceId };
+      return {
+        kind: 'local',
+        reason,
+        executor: makeRef('opencode', this.options.localNodeId ?? 'local', entry.agentId),
+        agentId: entry.agentId,
+        instanceId: entry.instanceId,
+      };
     }
     return {
       kind: 'peer',
       reason,
+      executor: makeRef('xpeer', entry.peerId ?? 'unknown', entry.agentId),
       agentId: entry.agentId,
       instanceId: entry.instanceId,
       peerId: entry.peerId,

@@ -24,6 +24,8 @@ export interface AgentProfileConfig {
   internal?: boolean;
   instanceId: string;
   provider?: string;
+  peerId?: string;
+  agentId?: string;
   providerOptions?: Record<string, unknown>;
   baseUrl: string;
   token?: string;
@@ -185,6 +187,30 @@ export function resolveTransport(input?: DeepPartial<TransportConfig>): Transpor
 
 type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? Partial<T[K]> : T[K] };
 
+export interface BindingsConfig {
+  enabled: boolean;
+  multi: boolean;
+  maxPerSession: number;
+  maxParkedPerSession: number;
+  maxParkedPerPeer: number;
+  parkedTtlMs: number;
+  reaperIntervalMs: number;
+  resumeTimeoutMs: number;
+  replayMaxMessages: number;
+}
+
+export const DEFAULT_BINDINGS: BindingsConfig = {
+  enabled: false,
+  multi: true,
+  maxPerSession: 4,
+  maxParkedPerSession: 2,
+  maxParkedPerPeer: 32,
+  parkedTtlMs: 30 * 60 * 1000,
+  reaperIntervalMs: 60 * 1000,
+  resumeTimeoutMs: 20 * 1000,
+  replayMaxMessages: 100,
+};
+
 export interface XConfig {
   nodeId: string;
   host: string;
@@ -213,6 +239,7 @@ export interface XConfig {
   transport?: TransportConfig;
   agentFile?: string;
   routing?: RoutingConfig;
+  bindings?: BindingsConfig;
 }
 
 const agentsFileSchema = z.object({
@@ -263,6 +290,8 @@ export const profilesFileSchema = z.object({
       id: z.string().min(1),
       instanceId: z.string().min(1).optional(),
       provider: z.string().min(1).optional(),
+      peerId: z.string().min(1).optional(),
+      agentId: z.string().min(1).optional(),
       providerOptions: z.record(z.unknown()).optional(),
       baseUrl: z.string().url(),
       token: z.string().optional(),
@@ -378,6 +407,19 @@ const mainFileSchema = z.object({
         .default({}),
     })
     .optional(),
+  bindings: z
+    .object({
+      enabled: z.boolean().default(false),
+      multi: z.boolean().default(true),
+      maxPerSession: z.number().int().positive().default(DEFAULT_BINDINGS.maxPerSession),
+      maxParkedPerSession: z.number().int().nonnegative().default(DEFAULT_BINDINGS.maxParkedPerSession),
+      maxParkedPerPeer: z.number().int().nonnegative().default(DEFAULT_BINDINGS.maxParkedPerPeer),
+      parkedTtlMs: z.number().int().positive().default(DEFAULT_BINDINGS.parkedTtlMs),
+      reaperIntervalMs: z.number().int().positive().default(DEFAULT_BINDINGS.reaperIntervalMs),
+      resumeTimeoutMs: z.number().int().positive().default(DEFAULT_BINDINGS.resumeTimeoutMs),
+      replayMaxMessages: z.number().int().positive().default(DEFAULT_BINDINGS.replayMaxMessages),
+    })
+    .default({}),
   transport: transportSchema,
   llm: z
     .object({
@@ -543,6 +585,7 @@ export function loadConfig(options: LoadConfigOptions = {}): XConfig {
     transport: resolveTransport(main.transport),
     agentFile: resolve(configDir, main.agentFile),
     routing,
+    bindings: main.bindings ?? DEFAULT_BINDINGS,
     llm: main.llm,
     agents: agents.map((a) => ({ ...a, enabled: a.enabled ?? true })),
     profiles,

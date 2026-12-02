@@ -44,6 +44,17 @@
     }
   },
   "agentFile": "xagent.md",
+  "bindings": {
+    "enabled": false,
+    "multi": true,
+    "maxPerSession": 4,
+    "maxParkedPerSession": 2,
+    "maxParkedPerPeer": 32,
+    "parkedTtlMs": 1800000,
+    "reaperIntervalMs": 60000,
+    "resumeTimeoutMs": 20000,
+    "replayMaxMessages": 100
+  },
   "peerPsk": "w7sTsk8LF5NvrqgfU7HOJmnaXAerkGVkGDGaTOYOHHY",
   "peerPskId": "x-net-ea0d3ea5",
   "routing": {

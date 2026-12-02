@@ -207,6 +207,9 @@ async function loadResources() {
   const pool = data.pool || {};
   const peers = data.peers || {};
   const storage = data.storage || {};
+  const bindings = data.bindings || {};
+  const bindingSummary = bindings.summary || {};
+  const bindingCounters = bindings.counters || {};
   $('resCpu').textContent = `${processInfo.cpuPercent ?? 0}%`;
   $('resRss').textContent = formatBytes(processInfo.rss);
   $('resHeap').textContent = `${formatBytes(processInfo.heapUsed)} / ${formatBytes(processInfo.heapTotal)}`;
@@ -232,6 +235,38 @@ async function loadResources() {
   $('resPool').textContent = `${pool.active ?? 0} active / ${pool.queued ?? 0} queued`;
   $('resPeers').textContent = `${peers.active?.length ?? 0} active / ${peers.configured ?? 0} configured`;
   $('resStorage').textContent = `DB ${formatBytes(storage.dbBytes)} · WAL ${formatBytes(storage.walBytes)}`;
+  $('resBindingsActive').textContent = String(bindingSummary.active ?? 0);
+  $('resBindingsTotal').textContent = `总计 ${bindingSummary.total ?? 0} · enabled=${bindings.enabled ? 'yes' : 'no'} · multi=${bindings.multi ? 'yes' : 'no'}`;
+  $('resBindingsParked').textContent = String(bindingSummary.parked ?? 0);
+  $('resBindingsOldest').textContent = bindingSummary.oldestParkedAt
+    ? `最久 ${formatDuration(Date.now() - Number(bindingSummary.oldestParkedAt))}`
+    : '暂无 parked';
+  $('resBindingsStale').textContent = String(bindingSummary.stale ?? 0);
+  $('resBindingsProviders').textContent = Object.entries(bindingSummary.byProvider || {})
+    .map(([key, value]) => `${key}:${value}`)
+    .join(' · ') || '-';
+  $('resBindingsResume').textContent = `${bindingCounters.resumed ?? 0} / ${bindingCounters.rebuilt ?? 0}`;
+  $('resBindingsReaped').textContent = `reaped ${bindingCounters.reaped ?? 0} · closed ${bindingCounters.closed ?? 0}`;
+  const bindingStates = Object.entries(bindingSummary.byState || {})
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  const bindingHints = {
+    active: '当前正在使用',
+    idle: '最近一轮已完成，仍保留句柄',
+    parked: '切走后保留，切回可复用',
+    stale: '对端断线/重启，等待 resume',
+    provisioning: '正在建立',
+    closing: '正在关闭',
+    closed: '已释放',
+    failed: '建立/恢复失败',
+  };
+  $('resBindingRows').innerHTML = bindingStates.length
+    ? bindingStates.map(([state, count]) => `
+      <tr>
+        <td class="mono">${escapeHtml(state)}</td>
+        <td>${count ?? 0}</td>
+        <td class="muted">${escapeHtml(bindingHints[state] || '-')}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="3" class="muted">暂无绑定</td></tr>';
 }
 
 let mermaidPromise;

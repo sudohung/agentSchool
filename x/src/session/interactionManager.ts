@@ -13,6 +13,7 @@ export interface InteractionView {
   sessionId: string;
   peerId?: string;
   turnId?: string;
+  bindingId?: string;
   channel: SessionChannel;
   kind: InteractionKind;
   externalId: string;
@@ -30,6 +31,7 @@ export interface CreateInteractionInput {
   sessionId: string;
   peerId?: string;
   turnId?: string;
+  bindingId?: string;
   channel: SessionChannel;
   kind: InteractionKind;
   externalId: string;
@@ -52,6 +54,7 @@ export function toInteractionView(record: PendingInteractionRecord): Interaction
     sessionId: record.sessionId,
     peerId: record.peerId,
     turnId: record.turnId,
+    bindingId: record.bindingId,
     channel: record.channel,
     kind: record.kind,
     externalId: record.externalId,

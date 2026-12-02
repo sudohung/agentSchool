@@ -2016,3 +2016,46 @@ html[data-theme="spring"] .flow-tooltip {
 }
 html[data-theme="spring"] .flow-tooltip-title { color: #213247; }
 html[data-theme="spring"] .flow-tooltip-line { color: #6d8198; }
+
+/* ---------- Binding panel ---------- */
+body.chat-page .binding-panel {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px solid rgba(151,163,198,.14);
+  border-radius: 11px;
+  background: rgba(16,20,29,.55);
+}
+body.chat-page .binding-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+body.chat-page .binding-panel-head .section-label { margin: 0; }
+body.chat-page .binding-refresh { padding: 3px 7px; font-size: 10.5px; }
+body.chat-page .binding-list { display: flex; flex-direction: column; gap: 6px; }
+body.chat-page .binding-empty { font-size: 11px; padding: 2px 0; }
+body.chat-page .binding-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border: 1px solid rgba(151,163,198,.12);
+  border-radius: 8px;
+  background: rgba(23,28,40,.72);
+}
+body.chat-page .binding-item.active { border-color: rgba(124,140,255,.45); background: rgba(124,140,255,.09); }
+body.chat-page .binding-item.stale,
+body.chat-page .binding-item.failed { border-color: rgba(245,158,11,.35); }
+body.chat-page .binding-row1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+body.chat-page .binding-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: #64748b; }
+body.chat-page .binding-item.active .binding-dot { background: #22c3a6; box-shadow: 0 0 0 3px rgba(34,195,166,.16); }
+body.chat-page .binding-item.parked .binding-dot { background: #f59e0b; }
+body.chat-page .binding-item.stale .binding-dot,
+body.chat-page .binding-item.failed .binding-dot { background: #ef4444; }
+body.chat-page .binding-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #dfe4f3; }
+body.chat-page .binding-state { margin-left: auto; font-size: 10px; color: #93a0b8; flex: 0 0 auto; }
+body.chat-page .binding-meta { font-size: 10.5px; color: #78839a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.chat-page .binding-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+body.chat-page .binding-actions button { padding: 3px 7px; font-size: 10.5px; }
