@@ -639,7 +639,9 @@ async function loadAgentCatalog(options = {}) {
     fillCatalogOptions('agentAgentOptions', data.agents);
     fillCatalogOptions('agentWorkdirOptions', data.paths);
     if (status) {
-      status.textContent = `已加载 ${data.models?.length || 0} 个模型、${data.agents?.length || 0} 个 Agent、${data.paths?.length || 0} 个工作目录`;
+      status.textContent = data.warning
+        ? `⚠️ ${data.warning}`
+        : `已加载 ${data.models?.length || 0} 个模型、${data.agents?.length || 0} 个 Agent、${data.paths?.length || 0} 个工作目录`;
     }
   } catch (error) {
     if (status) status.textContent = `加载失败：${error.message}`;

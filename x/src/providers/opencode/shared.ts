@@ -87,7 +87,9 @@ export function catalogModels(payload: unknown): AgentCatalogOption[] {
     return dedupeCatalog(
       flatModels.map((model) => {
         const providerId = stringOf(model.providerID ?? model.providerId);
-        const modelId = stringOf(model.modelID ?? model.modelId ?? model.id)!;
+        // 优先使用 id：opencode v2 的条目形如 {id:'fuyao-coding-high', modelID:'fuyao-coding', variants:[...]}，
+        // id 才是可直接调用的具体模型，modelID 只是基础模型名（用它建会话会报 Model unavailable）
+        const modelId = stringOf(model.id ?? model.modelID ?? model.modelId)!;
         const modelName = stringOf(model.name ?? model.label) ?? modelId;
         return {
           value: providerId ? `${providerId}/${modelId}` : modelId,

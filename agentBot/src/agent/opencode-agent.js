@@ -8,6 +8,7 @@
 
 import { BotConfig } from '../config/bot-config.js';
 import { LogPrefix } from '../constants.js';
+import { V2_USERNAME, basicAuthHeaders, probeInstance } from './instance-probe.js';
 
 /**
  * 屏蔽敏感环境信息的 system 约束指令（终端/界面直出场景）
@@ -25,7 +26,6 @@ const V2_PROMPT_POLL_INTERVAL = 800;
 /** v2 提示词等待上限（毫秒），可用 AGENTBOT_V2_PROMPT_TIMEOUT_MS 覆盖 */
 const V2_PROMPT_TIMEOUT = Number(process.env.AGENTBOT_V2_PROMPT_TIMEOUT_MS || 15 * 60 * 1000);
 /** v2 认证用户名固定为 opencode */
-const V2_USERNAME = 'opencode';
 
 /**
  * v1 SDK 客户端的 Basic 认证头（实例配了密码才带，未配返回空对象保持兼容）
@@ -33,9 +33,7 @@ const V2_USERNAME = 'opencode';
  * @returns {Record<string,string>}
  */
 export function authHeaders(password) {
-    const pw = password || process.env.OPENCODE_PASSWORD || '';
-    if (!pw) return {};
-    return { Authorization: `Basic ${Buffer.from(`${V2_USERNAME}:${pw}`).toString('base64')}` };
+    return basicAuthHeaders(password || process.env.OPENCODE_PASSWORD || '');
 }
 
 /**
@@ -103,22 +101,15 @@ export class OpencodeAgent {
             this.#version = this.versionHint;
             return this.#version;
         }
-        // 无密码默认按 v1（v1 无鉴权；v2 必须带密码才能探测/调用）
-        if (!this.password) {
-            this.#version = 'v1';
+        // 统一探测：无口令时也发一次 /api/info（无鉴权的 v2 实例可正常识别），
+        // 遇到 401/403 给出可操作的告警，而不是静默按 v1 调用后失败
+        const probe = await probeInstance(this.baseUrl, { password: this.password });
+        if (probe.protocol === 'v2') {
+            this.#version = 'v2';
             return this.#version;
         }
-        try {
-            const res = await fetch(`${this.baseUrl}/api/info`, { headers: { Authorization: this.#v2AuthHeader() } });
-            if (res.ok) {
-                const info = await res.json();
-                if (String(info?.version || '').startsWith('2')) {
-                    this.#version = 'v2';
-                    return this.#version;
-                }
-            }
-        } catch {
-            // 探测失败按 v1 处理
+        if (probe.needsAuth) {
+            console.warn(`${LogPrefix.AGENT} 实例 ${this.baseUrl} 是 v2 且要求认证，但未配置 OPENCODE_PASSWORD；将按 v1 调用，预计会失败`);
         }
         this.#version = 'v1';
         return this.#version;
@@ -190,6 +181,44 @@ export class OpencodeAgent {
     }
 
     /**
+     * 让会话的模型与当前 Agent 配置对齐（仅 v2 需要：v2 会话在创建时固化 model，prompt 不再传）
+     * 目的：修复"配置里改了模型，但老会话仍然用旧模型 → Model unavailable"的问题。
+     * 失败只告警不阻断（例如 v1 实例、实例暂时不可达、会话不存在）。
+     * @param {string} sessionId
+     * @returns {Promise<{changed:boolean, from?:string, to?:string}>}
+     */
+    async ensureSessionModel(sessionId) {
+        const desired = this.model;
+        if (!sessionId || !desired?.providerID || !desired?.modelID) return { changed: false };
+        const version = await this.#ensureVersion();
+        if (version !== 'v2') return { changed: false };
+
+        const id = encodeURIComponent(sessionId);
+        const desiredLabel = `${desired.providerID}/${desired.modelID}`;
+        try {
+            const current = await this.#v2('GET', `/api/session/${id}`);
+            const model = current?.data?.model || {};
+            const currentLabel = model.providerID && model.id ? `${model.providerID}/${model.id}` : '';
+            if (currentLabel === desiredLabel) return { changed: false, from: currentLabel, to: desiredLabel };
+
+            // 注意：必须是 POST /api/session/:id/model（PATCH 会话本体虽然返回 204 但不会改模型）
+            await this.#v2('POST', `/api/session/${id}/model`, {
+                model: { providerID: desired.providerID, id: desired.modelID },
+            });
+            console.log(
+                `${LogPrefix.AGENT_MGR} 会话模型已对齐: session=${sessionId} ${currentLabel || '(空)'} -> ${desiredLabel}`
+            );
+            return { changed: true, from: currentLabel, to: desiredLabel };
+        } catch (error) {
+            console.warn(
+                `${LogPrefix.AGENT_MGR} 会话模型对齐失败（忽略，继续发送）: session=${sessionId}, ` +
+                `desired=${desiredLabel}, error=${error.message}`
+            );
+            return { changed: false };
+        }
+    }
+
+    /**
      * 发送消息（v1：同步返回结果；v2：prompt 后轮询消息直至 idle，返回兼容结构）
      * @param {string} sessionId
      * @param {string} message
@@ -201,6 +230,8 @@ export class OpencodeAgent {
         const version = await this.#ensureVersion();
         try {
             if (version === 'v2') {
+                // 发送前把会话模型对齐到当前配置，避免沿用创建会话时的旧模型
+                await this.ensureSessionModel(sessionId);
                 const result = await this.#promptV2(sessionId, message);
                 this.#trigger('onMessageSent', sessionId, message, result);
                 return result;

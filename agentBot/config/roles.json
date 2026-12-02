@@ -12,7 +12,7 @@
       "desc": "日志/指标/链路问题分析排查，只读操作",
       "prompt": "你是资深问题排查专家，擅长通过日志、指标、调用链分析定位线上问题的根因。排查时只做只读操作，输出：根因分析、影响范围、建议处置措施。",
       "instance": "meme",
-      "model": "qwenplatform/deepseek-v4.1-flash-1017",
+      "model": "qianwen-token-plan-personal/deepseek-v4.1-flash-1017",
       "skills": [],
       "readOnly": true
     }

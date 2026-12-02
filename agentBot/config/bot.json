@@ -1,34 +1,34 @@
 {
-  "opencodeBaseUrl": "http://opencode-app:4096",
+  "opencodeBaseUrl": "http://172.22.221.176:4096",
   "defaultKey": "main",
   "agents": [
     {
       "key": "main",
-      "provider": "qwenplatform",
-      "model": "qwen4-max-preview",
-      "description": "默认主力：Qianwen Auto"
+      "provider": "fuyao",
+      "model": "fuyao-coding-high",
+      "description": ""
     },
     {
       "key": "q4max",
-      "provider": "qwenplatform",
+      "provider": "qianwen-token-plan-personal",
       "model": "qwen4-max",
       "description": "Qianwen Qwen4 Max"
     },
     {
       "key": "q38max",
-      "provider": "qwenplatform",
+      "provider": "qianwen-token-plan-personal",
       "model": "deepseek-v4.1-flash",
       "description": "deepseek-v4.1-flash"
     },
     {
       "key": "glm",
-      "provider": "qwenplatform",
+      "provider": "qianwen-token-plan-personal",
       "model": "glm-5.3",
       "description": "Qianwen GLM-5.3"
     },
     {
       "key": "deepseek",
-      "provider": "qwenplatform",
+      "provider": "qianwen-token-plan-personal",
       "model": "deepseek-v4-pro",
       "description": "Qianwen DeepSeek V4 Pro"
     }

@@ -661,7 +661,12 @@ export class AccessServer {
         });
         try {
           const catalog = await client.catalog();
-          return this.json(res, 200, catalog);
+          // 模型为空时给出可操作提示（原先静默返回空列表，前端只显示“0 个模型”）
+          const warning =
+            catalog.models.length > 0
+              ? undefined
+              : `未从 ${baseUrl} 获取到可用模型：请确认该实例是 opencode v2 且密码/Token 正确（v2 需 Basic 认证），或稍后重试`;
+          return this.json(res, 200, warning ? { ...catalog, warning } : catalog);
         } catch (error) {
           return this.json(res, 502, { error: (error as Error).message });
         }
@@ -690,6 +695,11 @@ export class AccessServer {
           return this.json(res, 409, {
             error: `agent instance id ${profile.instanceId} is already used by ${instanceConflict.id}`,
           });
+        }
+        // 保存前校验模型是否真实存在于该实例，避免保存后在运行期才报 Model unavailable
+        const modelError = await this.validateProfileModel(profile);
+        if (modelError) {
+          return this.json(res, 400, { error: modelError });
         }
         try {
           this.options.pool.upsertProfile(profile);
@@ -981,6 +991,39 @@ export class AccessServer {
     this.options.store.capabilities.replaceSource('local', this.options.pool.localCapabilities());
     if (refreshRegistry) {
       this.options.peers.broadcastCapabilities();
+    }
+  }
+
+  private async validateProfileModel(profile: AgentProfileConfig): Promise<string | undefined> {
+    const model = (profile.model ?? '').trim();
+    if (!model) return undefined;
+    const client = new OpencodeClient({
+      baseUrl: profile.baseUrl,
+      token: profile.token,
+      password: profile.password,
+      version: profile.version,
+      logger: this.log,
+      requestTimeoutMs: 8000,
+    });
+    try {
+      const catalog = await client.catalog();
+      // 实例未返回模型（离线/认证失败/协议不兼容）时不阻断保存，交由运行期健康检查暴露
+      if (!catalog.models.length) return undefined;
+      if (catalog.models.some((option) => option.value === model)) return undefined;
+      const providerId = model.split('/')[0];
+      const sameProvider = catalog.models.filter((option) => option.provider === providerId);
+      const pool = sameProvider.length ? sameProvider : catalog.models;
+      const sample = pool.slice(0, 8).map((option) => option.value).join(', ');
+      const suffix = pool.length > 8 ? ' …' : '';
+      const hint = sameProvider.length ? '该 provider 可用示例' : '可用示例';
+      return `模型 ${model} 在 ${profile.baseUrl} 不可用，请从该实例已有模型中选择（${hint}：${sample}${suffix}）`;
+    } catch (error) {
+      this.log.warn('model validation skipped', {
+        profileId: profile.id,
+        baseUrl: profile.baseUrl,
+        error: (error as Error).message,
+      });
+      return undefined;
     }
   }
 

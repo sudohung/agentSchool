@@ -10,6 +10,7 @@
 import { BotConfig } from '../config/bot-config.js';
 import { OcEventType, PartType, LogPrefix } from '../constants.js';
 import { authHeaders } from '../agent/opencode-agent.js';
+import { probeInstance } from '../agent/instance-probe.js';
 import { sendCardMessage, updateMessage, recallMessage } from '../feishu/message-sender.js';
 import { sanitizeText } from '../security/sanitizer.js';
 import { sendWebhookMessage } from '../webhook/webhook-sender.js';
@@ -130,19 +131,11 @@ export class OpencodeListener {
         if (!baseUrl) return 'v1';
         if (this.#version && this.#versionBaseUrl === baseUrl) return this.#version;
         this.#versionBaseUrl = baseUrl;
-        try {
-            const res = await fetch(`${baseUrl}/api/info`, { headers: authHeaders() });
-            if (res.ok) {
-                const info = await res.json().catch(() => null);
-                if (String(info?.version || '').startsWith('2')) {
-                    this.#version = 'v2';
-                    return this.#version;
-                }
-            }
-        } catch {
-            // 探测失败按 v1 处理
+        const probe = await probeInstance(baseUrl);
+        this.#version = probe.protocol;
+        if (probe.needsAuth) {
+            console.warn(`${LogPrefix.EVENTS} ${baseUrl} 需要认证，请确认已配置 OPENCODE_PASSWORD`);
         }
-        this.#version = 'v1';
         return this.#version;
     }
 

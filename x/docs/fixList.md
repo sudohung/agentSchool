@@ -746,3 +746,64 @@
 
 - [x] FIX-064 非 Secure Context UUID 兼容
 - [x] FIX-064 HTTP 局域网访问可正常发送消息
+
+## Round 24（Web 会话运行时隔离）
+
+### FIX-065: 快速切换会话时 A/B 流式内容串扰
+
+**File**: `web/app.js`, `web/chat.html`
+
+**Problem**: 会话切换与 WebSocket 流式事件并发时，旧 DOM 未立即清空；assistantEl/assistantText 为全局单例；初始消息请求返回前事件可能操作旧 DOM；同会话 500ms 忽略规则可能吞掉真实切换。
+
+**Fix**: 引入 `SessionRuntime` 按会话隔离消息、assistant run、route、Agent、交互、滚动和 pending event；区分 `currentSessionId` 与 `displayedSessionId`；切换时立即展示目标会话缓存或 loading 骨架；加载期间事件缓冲并在初始渲染后 replay；assistant run 按 `sessionId + turnId` 绑定；移除 500ms 忽略；按 session 保存滚动位置；完成后持久化 runtime。已修复。
+
+### Round 24 清单
+
+- [x] FIX-065 SessionRuntime 会话隔离
+- [x] FIX-065 切换立即清空旧 DOM / 加载骨架
+- [x] FIX-065 加载期间事件缓冲与重放
+- [x] FIX-065 assistant run 按 session + turn 隔离
+- [x] FIX-065 移除 500ms 会话切换忽略
+- [x] FIX-065 按会话恢复滚动位置
+
+## Round 25（模型配置可校验 / 可自愈）
+
+### FIX-066: 模型下拉给出基础 modelID，选中即不可用
+
+**File**: `src/providers/opencode/shared.ts`（X）、`src/admin/admin-server.js`（agentBot）
+
+**Problem**: opencode v2 `/api/model` 条目形如 `{id:'fuyao-coding-high', modelID:'fuyao-coding', variants:[...]}`，`id` 才是可调用模型。两端归一化都取 `modelID`，导致下拉选中 `fuyao/fuyao-coding`，保存后运行期报 `Model unavailable`。
+
+**Fix**: 两端改为优先取 `id`；agentBot 抽出纯函数 `buildV2Catalog()` 统一归一化。已修复。
+
+### FIX-067: 保存模型配置不做校验
+
+**File**: `src/access/server.ts`（X）、`src/admin/admin-server.js`（agentBot）
+
+**Problem**: 保存只校验字段非空，非法 provider/model 也能落库，运行期才报错。
+
+**Fix**: X 保存 profile 前用该实例 catalog 校验 model，不存在返回 400 并给出该 provider 的可用模型；agentBot `POST /api/config` 用 provider 列表校验全部 preset + defaultKey，实例不可达时降级告警。已修复。
+
+### FIX-068: 改了配置老会话仍用旧模型
+
+**File**: `src/agent/opencode-agent.js`（agentBot）
+
+**Problem**: v2 会话创建时固化 model，prompt 不再传；agentBot 按 chatId 复用会话，配置变更对老会话无效。
+
+**Fix**: 新增 `ensureSessionModel()`，发送前比对会话模型并调用 `POST /api/session/:id/model` 对齐（PATCH 会话本体返回 204 但不生效）；失败仅告警不阻断。已修复。
+
+### FIX-069: 模型拉取失败静默返回空
+
+**File**: `src/access/server.ts`（X）
+
+**Problem**: catalog 拉取失败时前端只显示“0 个模型”，无原因。
+
+**Fix**: catalog 模型为空时返回 `warning`，管理端状态栏展示可操作提示。已修复。
+
+### Round 25 清单
+
+- [x] FIX-066 模型列表取具体 id（X + agentBot）
+- [x] FIX-067 保存时校验模型（X + agentBot）
+- [x] FIX-068 发送前自动对齐会话模型
+- [x] FIX-069 catalog 空结果可见化
+- [x] 回归：agentBot `npm test` 10/10；X `tsc --noEmit` + 临时实例 E2E

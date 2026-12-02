@@ -1,4 +1,5 @@
-FROM node:22-alpine
+# 基础镜像用 node:24-alpine（本机已缓存；Docker Hub 直连超时，且项目 engines 要求 >=18）
+FROM node:24-alpine
 
 WORKDIR /app
 

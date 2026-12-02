@@ -13,6 +13,7 @@ import * as lark from '@larksuiteoapi/node-sdk';
 import './config/fetch-dispatcher.js';
 import { join } from 'path';
 import { BotConfig } from './config/bot-config.js';
+import { probeInstance } from './agent/instance-probe.js';
 import { ChatService } from './feishu/chat-service.js';
 import { FeishuGateway } from './feishu/feishu-gateway.js';
 import { AgentRegistry } from './agent/agent-registry.js';
@@ -35,6 +36,23 @@ if (!BotConfig.isValid()) {
     console.error('[agentBot] 请复制 .env.example 为 .env 并填写配置');
     process.exit(1);
 }
+
+// ==================== 步骤1.5：OpenCode 实例自检 ====================
+// 启动即探测一次协议，避免"配错地址/漏配口令"一直跑到第一次对话才暴露
+(async () => {
+    const baseUrl = BotConfig.getOpencodeBaseUrl();
+    const probe = await probeInstance(baseUrl, { timeoutMs: 5000 });
+    const hasPassword = Boolean(process.env.OPENCODE_PASSWORD);
+    const pwState = hasPassword ? '已配置' : '未配置';
+    if (probe.protocol === 'v2') {
+        console.log(`[agentBot] OpenCode 实例 ${baseUrl} 协议 v2（version=${probe.version}, 身份=${probe.identity}, 口令${pwState}）`);
+    } else if (probe.needsAuth) {
+        console.warn(`[agentBot] OpenCode 实例 ${baseUrl} 要求认证，口令${pwState}：${probe.reason}`);
+        console.warn('[agentBot] 请在 .env 中设置 OPENCODE_PASSWORD（v2 使用 HTTP Basic，用户名固定 opencode）');
+    } else {
+        console.warn(`[agentBot] OpenCode 实例 ${baseUrl} 判定为 v1（${probe.reason}），口令${pwState}`);
+    }
+})();
 
 // ==================== 步骤2：飞书服务 ====================
 const larkClient = new lark.Client({

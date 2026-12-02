@@ -12,9 +12,20 @@ import { BotConfig } from '../config/bot-config.js';
 import { LogPrefix } from '../constants.js';
 import { extractTextResponse } from '../handlers/commands.js';
 import { authHeaders } from '../agent/opencode-agent.js';
+import { probeInstance } from '../agent/instance-probe.js';
 
 /** 请求体大小上限（字节） */
 const BODY_LIMIT = 1024 * 1024;
+
+/** 协议探测缓存 TTL（毫秒）：避免配置页每次操作都请求实例 */
+const PROTOCOL_CACHE_TTL = 60_000;
+/** 模型列表缓存 TTL（毫秒） */
+const MODELS_CACHE_TTL = 60_000;
+
+/** 实例协议探测缓存：baseUrl -> { protocol, reason, expiresAt } */
+const PROTOCOL_CACHE = new Map();
+/** 模型列表缓存：baseUrl -> { providers, protocol, expiresAt } */
+const MODELS_CACHE = new Map();
 
 /** 管理页 HTML（内联，无外部依赖） */
 const ADMIN_HTML = `<!DOCTYPE html>
@@ -176,6 +187,28 @@ function fillProviderDatalist() {
   $('#dl-provider').innerHTML = MODEL_DATA.map(p => '<option value="' + p.id + '">' + p.name + '</option>').join('');
 }
 
+/** 标记表格中在实例上不存在的 provider/model（避免保存后才在运行期报 Model unavailable） */
+function markInvalidRows() {
+  if (!MODEL_DATA.length) return 0;
+  const map = new Map(MODEL_DATA.map(p => [p.id, new Set((p.models || []).map(m => m.id))]));
+  let bad = 0;
+  document.querySelectorAll('#tbl tbody tr').forEach(tr => {
+    const prov = tr.querySelector('.f-provider');
+    const model = tr.querySelector('.f-model');
+    if (!prov || !model) return;
+    const key = tr.querySelector('.f-key').value.trim() || '(未命名)';
+    const p = prov.value.trim();
+    const m = model.value.trim();
+    const models = map.get(p);
+    const ok = Boolean(p && m && models && models.has(m));
+    [prov, model].forEach(inp => { inp.style.borderColor = ok ? '' : '#d93025'; });
+    model.title = ok ? '' : (key + ': ' + p + '/' + m + (models ? ' 不在该 provider 的模型列表中' : ' 的 provider 不存在'));
+    if (!ok) bad += 1;
+  });
+  if (bad) showMsg('⚠️ 有 ' + bad + ' 个 preset 的模型在当前实例上不存在，请重新从下拉选择后再保存', false);
+  return bad;
+}
+
 /** 拉取指定 baseUrl 的可用 provider/模型列表，并刷新所有行的下拉选项 */
 async function fetchModels() {
   const baseUrl = $('#baseUrl').value.trim();
@@ -189,7 +222,9 @@ async function fetchModels() {
     fillProviderDatalist();
     document.querySelectorAll('#tbl tbody tr').forEach(fillModelDatalist);
     const total = MODEL_DATA.reduce((n, p) => n + p.models.length, 0);
-    showMsg('✅ 已获取 ' + MODEL_DATA.length + ' 个 provider / ' + total + ' 个模型，可在各行下拉选择', true);
+    const protoLabel = res.protocol === 'v2' ? 'v2' : 'v1';
+    showMsg('✅ [' + protoLabel + (res.cached ? '/缓存' : '') + '] 已获取 ' + MODEL_DATA.length + ' 个 provider / ' + total + ' 个模型，可在各行下拉选择', true);
+    markInvalidRows();
   } catch (e) { showMsg('获取模型失败: ' + e.message, false); }
 }
 
@@ -606,6 +641,92 @@ load();
 </html>`;
 
 /**
+ * 归一化 opencode v2 的 provider/model 列表（纯函数，便于单测）
+ * 注意：/api/model 的条目形如 {id:'fuyao-coding-high', modelID:'fuyao-coding', variants:[...]}，
+ * 其中 id 才是可直接使用的具体模型，modelID 是基础模型名（直接使用会报 Model unavailable）。
+ * @param {{data?:Array}} providerData - /api/provider 返回
+ * @param {{data?:Array}} modelData - /api/model 返回
+ * @returns {Array<{id:string, name:string, models:Array<{id:string, name:string}>}>}
+ */
+export function buildV2Catalog(providerData, modelData) {
+    const modelsByProvider = new Map();
+    for (const model of modelData?.data || []) {
+        const concreteId = model?.id || model?.modelID;
+        if (!concreteId || !model?.providerID || model.enabled === false) continue;
+        if (!modelsByProvider.has(model.providerID)) modelsByProvider.set(model.providerID, []);
+        modelsByProvider.get(model.providerID).push({ id: concreteId, name: model.name || concreteId });
+    }
+    for (const list of modelsByProvider.values()) {
+        list.sort((a, b) => a.id.localeCompare(b.id));
+    }
+    return (providerData?.data || [])
+        .filter((p) => p?.id && modelsByProvider.get(p.id)?.length)
+        .map((p) => ({ id: p.id, name: p.name || p.id, models: modelsByProvider.get(p.id) }));
+}
+
+/**
+ * 校验 preset 配置的 provider/model 是否真实存在于目标实例（纯函数，便于单测）
+ * @param {Array<{key?:string, provider?:string, model?:string}>} agents
+ * @param {string|undefined} defaultKey
+ * @param {Array<{id:string, models:Array<{id:string}>}>} providers - 实例返回的 provider 列表
+ * @returns {string[]} 错误信息列表（空数组表示校验通过）
+ */
+export function validateModelPresets(agents, defaultKey, providers) {
+    const providerMap = new Map(
+        (providers || []).map((p) => [String(p.id), new Set((p.models || []).map((m) => String(m.id)))])
+    );
+    const errors = [];
+    const seen = new Set();
+    const availableProviders = [...providerMap.keys()];
+
+    for (const agent of agents || []) {
+        const key = String(agent?.key || '').trim();
+        const provider = String(agent?.provider || '').trim();
+        const model = String(agent?.model || '').trim();
+        if (!key || !provider || !model) {
+            errors.push(`preset ${key || '(未命名)'} 缺少 key/provider/model`);
+            continue;
+        }
+        if (seen.has(key)) errors.push(`preset key 重复: ${key}`);
+        seen.add(key);
+
+        const models = providerMap.get(provider);
+        if (!models) {
+            errors.push(
+                `${key}: provider "${provider}" 不存在` +
+                (availableProviders.length ? `（可用: ${availableProviders.join(', ')}）` : '（实例未返回任何 provider）')
+            );
+            continue;
+        }
+        if (!models.has(model)) {
+            const list = [...models];
+            const sample = list.slice(0, 6).join(', ');
+            errors.push(
+                `${key}: 模型 "${provider}/${model}" 不存在` +
+                (list.length ? `（该 provider 可用: ${sample}${list.length > 6 ? ' …' : ''}）` : '（该 provider 下没有模型）')
+            );
+        }
+    }
+
+    if (defaultKey && !seen.has(defaultKey)) {
+        errors.push(`defaultKey "${defaultKey}" 不在 preset 列表中`);
+    }
+    return errors;
+}
+
+/**
+ * 从缓存中取出某实例的模型列表（避免 GET 配置时同步阻塞）
+ * @param {string} baseUrl
+ * @returns {Array<{id:string, models:Array<{id:string}>}>|null}
+ */
+function cachedProvidersFor(baseUrl) {
+    const base = String(baseUrl || '').replace(/\/+$/, '');
+    const cached = MODELS_CACHE.get(base);
+    if (cached && cached.expiresAt > Date.now() && Array.isArray(cached.providers)) return cached.providers;
+    return null;
+}
+
+/**
  * 配置管理服务类
  */
 export class AdminServer {
@@ -677,8 +798,12 @@ export class AdminServer {
             // baseUrl 可选：默认用当前配置的地址，便于修改前预览可用模型
             const baseUrl = url.searchParams.get('baseUrl') || BotConfig.getOpencodeBaseUrl();
             try {
-                const providers = await this.#fetchProviders(baseUrl);
-                return this.#json(res, 200, { providers });
+                const result = await this.#fetchProviders(baseUrl);
+                return this.#json(res, 200, {
+                    providers: result.providers,
+                    protocol: result.protocol,
+                    cached: result.cached,
+                });
             } catch (error) {
                 return this.#json(res, 502, { error: `获取可用模型失败: ${error.message}` });
             }
@@ -686,24 +811,48 @@ export class AdminServer {
 
         if (req.method === 'GET' && url.pathname === '/api/config') {
             const cfg = BotConfig.loadBotConfig();
+            // 基于缓存的模型列表给出失效项提示（不阻塞、不主动请求实例）
+            const cached = cachedProvidersFor(cfg.opencodeBaseUrl);
+            const modelIssues = cached ? validateModelPresets(cfg.agents, cfg.defaultKey, cached) : [];
             return this.#json(res, 200, {
                 opencodeBaseUrl: cfg.opencodeBaseUrl,
                 defaultKey: cfg.defaultKey,
                 agents: cfg.agents,
                 source: cfg.source,
                 security: BotConfig.getSecurityConfig(),
+                hasOpenCodePassword: Boolean(process.env.OPENCODE_PASSWORD),
                 feishuAppId: process.env.FEISHU_APP_ID || '',
                 feishuWs: this.#gateway?.getConnectionStatus?.() || null,
+                modelIssues,
+                modelIssuesChecked: Boolean(cached),
             });
         }
 
         if (req.method === 'POST' && url.pathname === '/api/config') {
             const body = await this.#readJson(req);
             try {
+                // 保存前校验模型：实例可达时强校验 provider/model 是否真实存在（不可达时降级为告警）
+                const agents = Array.isArray(body.agents) ? body.agents : [];
+                const baseUrl = String(body.opencodeBaseUrl || BotConfig.getOpencodeBaseUrl() || '');
+                let warning = '';
+                try {
+                    const { providers } = await this.#fetchProviders(baseUrl);
+                    const modelErrors = validateModelPresets(agents, body.defaultKey, providers);
+                    if (modelErrors.length) {
+                        return this.#json(res, 400, {
+                            error: `模型配置校验失败：\n${modelErrors.join('\n')}`,
+                            errors: modelErrors,
+                        });
+                    }
+                } catch (probeError) {
+                    warning = `实例不可达，已跳过模型校验：${probeError.message}`;
+                    console.warn(`${LogPrefix.ADMIN} ${warning}`);
+                }
+
                 const { urlChanged } = BotConfig.saveBotConfig(body);
                 const summary = this.#registry.reload();
                 console.log(`${LogPrefix.ADMIN} 配置已更新: ${summary.count} 个 Agent @ ${summary.baseUrl}`);
-                return this.#json(res, 200, { saved: true, urlChanged, summary });
+                return this.#json(res, 200, { saved: true, urlChanged, summary, warning: warning || undefined });
             } catch (error) {
                 // 配置校验失败：返回 400，不触发重载
                 return this.#json(res, 400, { error: error.message });
@@ -724,7 +873,7 @@ export class AdminServer {
                 return this.#json(res, 400, { error: '服务地址必须以 http:// 或 https:// 开头' });
             }
             try {
-                const version = await this.#detectInstanceVersion(baseUrl);
+                const { protocol: version } = await this.#detectProtocol(baseUrl);
                 const data = await this.#getInstanceJson(baseUrl, version === 'v2' ? '/api/project' : '/project');
                 const projects = (Array.isArray(data) ? data : [])
                     .map((p) => ({
@@ -747,7 +896,7 @@ export class AdminServer {
                 return this.#json(res, 400, { error: '服务地址必须以 http:// 或 https:// 开头' });
             }
             try {
-                const version = await this.#detectInstanceVersion(baseUrl);
+                const { protocol: version } = await this.#detectProtocol(baseUrl);
                 if (version === 'v2') {
                     // v2 用 /api/location 提供当前目录与项目根
                     const data = await this.#getInstanceJson(baseUrl, '/api/location');
@@ -873,25 +1022,28 @@ export class AdminServer {
         if (!baseUrl || !/^https?:\/\//.test(baseUrl)) {
             throw new Error('服务地址必须以 http:// 或 https:// 开头');
         }
-        const version = await this.#detectInstanceVersion(baseUrl);
+        const base = baseUrl.replace(/\/+$/, '');
+
+        // 命中缓存直接返回：配置页反复打开/切换行时无需重复请求实例
+        const cached = MODELS_CACHE.get(base);
+        if (cached && cached.expiresAt > Date.now()) {
+            return { providers: cached.providers, protocol: cached.protocol, cached: true };
+        }
+
+        const probe = await this.#detectProtocol(base);
         let providers;
 
-        if (version === 'v2') {
+        if (probe.protocol === 'v2') {
             const [providerData, modelData] = await Promise.all([
-                this.#getInstanceJson(baseUrl, '/api/provider'),
-                this.#getInstanceJson(baseUrl, '/api/model'),
+                this.#getInstanceJson(base, '/api/provider'),
+                this.#getInstanceJson(base, '/api/model'),
             ]);
-            const modelsByProvider = new Map();
-            for (const model of modelData?.data || []) {
-                if (!model?.modelID || !model?.providerID || model.enabled === false) continue;
-                if (!modelsByProvider.has(model.providerID)) modelsByProvider.set(model.providerID, []);
-                modelsByProvider.get(model.providerID).push({ id: model.modelID, name: model.name || model.modelID });
-            }
-            providers = (providerData?.data || [])
-                .filter((p) => p?.id && modelsByProvider.get(p.id)?.length)
-                .map((p) => ({ id: p.id, name: p.name || p.id, models: modelsByProvider.get(p.id) }));
+            providers = buildV2Catalog(providerData, modelData);
         } else {
-            const data = await this.#getInstanceJson(baseUrl, '/config/providers');
+            const data = await this.#getInstanceJson(base, '/config/providers').catch((error) => {
+                // v1 路径在 v2 实例上会命中 SPA 兜底并返回 HTML，补上可操作的提示
+                throw new Error(`${error.message}${probe.reason ? `；探测结论：${probe.reason}` : ''}`);
+            });
             providers = (data?.providers || [])
                 .filter((p) => p?.id && p?.models && Object.keys(p.models).length > 0)
                 .map((p) => ({
@@ -905,28 +1057,29 @@ export class AdminServer {
         }
 
         if (providers.length === 0) {
-            throw new Error('OpenCode 未返回任何可用模型');
+            throw new Error(`OpenCode 未返回任何可用模型（协议 ${probe.protocol}）`);
         }
-        return providers;
+        MODELS_CACHE.set(base, { providers, protocol: probe.protocol, expiresAt: Date.now() + MODELS_CACHE_TTL });
+        return { providers, protocol: probe.protocol, cached: false };
     }
 
     /**
-     * 探测实例协议版本（v2 才有 /api/info 的 version 字段）
+     * 探测实例协议（带 TTL 缓存，内部复用统一探测逻辑）
      * @param {string} baseUrl
-     * @returns {Promise<'v1'|'v2'>}
+     * @returns {Promise<{protocol:'v1'|'v2', reason:string}>}
      */
-    async #detectInstanceVersion(baseUrl) {
+    async #detectProtocol(baseUrl) {
         const base = baseUrl.replace(/\/+$/, '');
-        try {
-            const resp = await fetch(`${base}/api/info`, { headers: authHeaders(), signal: AbortSignal.timeout(8000) });
-            if (resp.ok) {
-                const info = await resp.json().catch(() => null);
-                if (String(info?.version || '').startsWith('2')) return 'v2';
-            }
-        } catch {
-            // 探测失败按 v1 处理
+        const cached = PROTOCOL_CACHE.get(base);
+        if (cached && cached.expiresAt > Date.now()) return cached;
+
+        const probe = await probeInstance(base);
+        const entry = { protocol: probe.protocol, reason: probe.reason, expiresAt: Date.now() + PROTOCOL_CACHE_TTL };
+        PROTOCOL_CACHE.set(base, entry);
+        if (probe.needsAuth) {
+            console.warn(`${LogPrefix.ADMIN} ${base} 需要认证，请确认已配置 OPENCODE_PASSWORD`);
         }
-        return 'v1';
+        return entry;
     }
 
     /**

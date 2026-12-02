@@ -7,6 +7,7 @@
  */
 
 import { authHeaders } from './opencode-agent.js';
+import { probeInstance } from './instance-probe.js';
 import { LogPrefix } from '../constants.js';
 
 /** 默认探活间隔（毫秒），可用 AGENTBOT_HEALTH_INTERVAL_MS 覆盖 */
@@ -77,23 +78,13 @@ export class HealthMonitor {
         if (!baseUrl) return { ok: false };
         const headers = authHeaders();
 
-        // v2：/api/info 返回 JSON（含 version/pid/hostname）
-        try {
-            const res = await fetch(`${baseUrl}/api/info`, { headers, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
-            const contentType = res.headers.get('content-type') || '';
-            if (res.ok && contentType.includes('json')) {
-                const info = await res.json().catch(() => null);
-                if (String(info?.version || '').startsWith('2')) {
-                    return {
-                        ok: true,
-                        protocol: 'v2',
-                        version: info.version,
-                        identity: `${info.hostname || ''}#${info.pid ?? ''}`,
-                    };
-                }
-            }
-        } catch {
-            // 继续尝试 v1 探活
+        // v2：/api/info 返回 JSON（含 version/pid/hostname），统一走 probeInstance
+        const probe = await probeInstance(baseUrl, { timeoutMs: PROBE_TIMEOUT_MS });
+        if (probe.protocol === 'v2') {
+            return { ok: true, protocol: 'v2', version: probe.version, identity: probe.identity };
+        }
+        if (probe.needsAuth) {
+            console.warn(`${LogPrefix.EVENTS} ${baseUrl} 需要认证，请确认已配置 OPENCODE_PASSWORD`);
         }
 
         // v1：/global/health 返回 JSON
