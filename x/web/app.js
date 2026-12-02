@@ -44,6 +44,10 @@ const AGENT_COLOR_PALETTE = ['#6b7cff', '#22c3a6', '#f59e0b', '#ec4899', '#06b6d
 const INITIAL_MESSAGE_LIMIT = 10;
 const OLDER_MESSAGE_LIMIT = 20;
 const OLDER_PREFETCH_REMAINING = 4;
+const MAX_RUNTIME_SESSIONS = 32;
+const MAX_CACHED_SESSIONS = 32;
+const MAX_CACHED_MESSAGES = 600;
+const MAX_PENDING_EVENTS = 400;
 
 const state = {
   token: storageGet('x-token'),
@@ -54,13 +58,13 @@ const state = {
   seenInitialized: false,
   ws: null,
   nodeId: '',
-  currentSessionId: null,
+  // desiredSessionId: 用户最后选择的会话；displayedSessionId: 当前真正渲染的会话
+  desiredSessionId: null,
+  displayedSessionId: null,
   currentSession: null,
-  sessionLoadToken: 0,
-  sessionLoadingId: null,
-  lastSessionLoadId: null,
-  lastSessionLoadAt: 0,
-  sessionAbortController: null,
+  sessionRuntime: new Map(),
+  // sessionId + 请求类型 -> { promise, controller }，用于同会话同请求去重
+  sessionRequests: new Map(),
   messageHasMore: false,
   oldestMessageSeq: undefined,
   loadingOlder: false,
@@ -73,18 +77,141 @@ const state = {
   sessionAgentSummaries: new Map(),
   messageCache: new Map(),
   mention: null,
-  assistantTurnId: null,
-  assistantEl: null,
-  assistantText: '',
   stickToBottom: true,
+  // 按 `${sessionId}:${turnId}` 保存用户消息节点，避免跨会话错挂
   userMessageEls: new Map(),
   quote: null,
   reconnectTimer: null,
   manualClose: false,
 };
 
+// 兼容既有调用：currentSessionId 始终表示“用户希望查看的会话”。
+Object.defineProperty(state, 'currentSessionId', {
+  configurable: true,
+  get() { return this.desiredSessionId; },
+  set(value) { this.desiredSessionId = value; },
+});
+
 const $ = (id) => document.getElementById(id);
 const messagesEl = $('messages');
+
+function createSessionRuntime(id) {
+  return {
+    id,
+    phase: 'idle',
+    epoch: 0,
+    detail: null,
+    messages: [],
+    messageIndex: new Map(),
+    messageEls: new Map(),
+    assistantEls: new Map(),
+    assistantRuns: new Map(),
+    routeByTurn: new Map(),
+    sessionAgents: new Map(),
+    sessionAgentSummaries: new Map(),
+    settledTurns: new Set(),
+    activeTurnId: null,
+    oldestSeq: undefined,
+    hasMore: false,
+    loadingOlder: false,
+    pendingEvents: [],
+    needsResync: false,
+    revalidating: false,
+    scrollTop: 0,
+    stickToBottom: true,
+    lastError: '',
+    lastUpdatedAt: 0,
+  };
+}
+
+function evictRuntimes() {
+  if (state.sessionRuntime.size <= MAX_RUNTIME_SESSIONS) return;
+  const idleFirst = [...state.sessionRuntime.entries()].sort(([, a], [, b]) => {
+    const rank = (runtime) => {
+      if (runtime.id === state.desiredSessionId || runtime.id === state.displayedSessionId) return 0;
+      if (runtime.phase === 'loading') return 1;
+      if (runtime.assistantRuns.size > 0) return 2;
+      if (runtime.phase === 'ready') return 3;
+      return 4;
+    };
+    const delta = rank(a) - rank(b);
+    return delta !== 0 ? delta : (a.lastUpdatedAt || 0) - (b.lastUpdatedAt || 0);
+  });
+  for (const [id, runtime] of idleFirst) {
+    if (state.sessionRuntime.size <= MAX_RUNTIME_SESSIONS) break;
+    if (id === state.desiredSessionId || id === state.displayedSessionId) continue;
+    if (runtime.phase === 'loading' || runtime.pendingEvents.length > 0) continue;
+    state.sessionRuntime.delete(id);
+  }
+}
+
+function runtimeFor(sessionId) {
+  if (!sessionId) return null;
+  let runtime = state.sessionRuntime.get(sessionId);
+  if (!runtime) {
+    runtime = createSessionRuntime(sessionId);
+    state.sessionRuntime.set(sessionId, runtime);
+    evictRuntimes();
+  }
+  return runtime;
+}
+
+function currentRuntime() {
+  return runtimeFor(state.desiredSessionId);
+}
+
+function isCurrentSelection(sessionId, epoch) {
+  if (state.desiredSessionId !== sessionId) return false;
+  const runtime = runtimeFor(sessionId);
+  return Boolean(runtime && runtime.epoch === epoch);
+}
+
+function syncViewFromRuntime(runtime) {
+  if (!runtime) return;
+  state.currentSession = runtime.detail;
+  state.sessionMessages = runtime.messages;
+  state.messageHasMore = runtime.hasMore;
+  state.oldestMessageSeq = runtime.oldestSeq;
+  state.routeByTurn = runtime.routeByTurn;
+  state.sessionAgents = runtime.sessionAgents;
+  state.sessionAgentSummaries = runtime.sessionAgentSummaries;
+  state.loadingOlder = runtime.loadingOlder;
+  state.stickToBottom = runtime.stickToBottom;
+}
+
+function persistRuntimeView(runtime, { captureScroll = true } = {}) {
+  if (!runtime) return;
+  runtime.messageIndex = new Map(runtime.messages.filter((message) => message.id).map((message) => [message.id, message]));
+  if (runtime.id === state.displayedSessionId) {
+    runtime.stickToBottom = state.stickToBottom;
+    if (captureScroll) runtime.scrollTop = messagesEl.scrollTop;
+  }
+  runtime.lastUpdatedAt = Date.now();
+}
+
+function assistantKey(sessionId, turnId) {
+  return `${sessionId}:${turnId}`;
+}
+
+function assistantRunFor(runtime, turnId, create = true) {
+  if (!runtime || !turnId) return null;
+  const key = assistantKey(runtime.id, turnId);
+  let run = runtime.assistantRuns.get(key);
+  if (!run && create) {
+    run = {
+      sessionId: runtime.id,
+      turnId,
+      el: runtime.assistantEls.get(turnId) || null,
+      text: '',
+      reasoning: '',
+      tools: [],
+      renderTimer: null,
+      streaming: true,
+    };
+    runtime.assistantRuns.set(key, run);
+  }
+  return run || null;
+}
 
 function randomId() {
   const cryptoApi = globalThis.crypto;
@@ -111,6 +238,11 @@ function scrollMessagesToBottom(force = false) {
   if (!force && !state.stickToBottom) return;
   state.stickToBottom = true;
   messagesEl.scrollTop = messagesEl.scrollHeight;
+  const runtime = currentRuntime();
+  if (runtime) {
+    runtime.stickToBottom = true;
+    runtime.scrollTop = messagesEl.scrollTop;
+  }
   requestAnimationFrame(updateScrollBottomButton);
 }
 
@@ -126,6 +258,11 @@ messagesEl.addEventListener('scroll', () => {
     lastScrollTop = currentTop;
     const nearBottom = messagesEl.scrollHeight - currentTop - messagesEl.clientHeight < 72;
     state.stickToBottom = nearBottom;
+    const runtime = currentRuntime();
+    if (runtime) {
+      runtime.scrollTop = currentTop;
+      runtime.stickToBottom = nearBottom;
+    }
     updateScrollBottomButton();
     if (scrollingUp && shouldPreloadOlder()) void loadOlderMessages();
   });
@@ -376,8 +513,8 @@ function cancelAssistantRender() {
   pendingMarkdown = null;
 }
 
-function scheduleAssistantRender(el) {
-  pendingMarkdown = { el, text: state.assistantText };
+function scheduleAssistantRender(el, run = null) {
+  pendingMarkdown = { el, text: run?.text ?? '' };
   if (markdownRenderTimer) return;
   markdownRenderTimer = setTimeout(() => {
     markdownRenderTimer = null;
@@ -389,8 +526,8 @@ function scheduleAssistantRender(el) {
   }, 80);
 }
 
-function flushAssistantRender(el) {
-  const text = state.assistantText;
+function flushAssistantRender(el, run = null) {
+  const text = run?.text ?? '';
   cancelAssistantRender();
   if (el) {
     renderAssistantBody(el, text);
@@ -447,6 +584,45 @@ async function api(path, options = {}) {
   return data;
 }
 
+// ---------------------------------------------------------------------------
+// Session request coordinator
+// 同一会话同一类请求复用 Promise；不同会话允许并行；切换会话时只中止旧会话请求。
+// ---------------------------------------------------------------------------
+function sessionRequestKey(sessionId, name) {
+  return `${sessionId}:${name}`;
+}
+
+function sessionRequest(sessionId, name, fn) {
+  const key = sessionRequestKey(sessionId, name);
+  const existing = state.sessionRequests.get(key);
+  if (existing) return existing.promise;
+  const controller = new AbortController();
+  const entry = { sessionId, name, controller, promise: null };
+  entry.promise = Promise.resolve()
+    .then(() => fn(controller.signal))
+    .finally(() => {
+      if (state.sessionRequests.get(key) === entry) state.sessionRequests.delete(key);
+    });
+  state.sessionRequests.set(key, entry);
+  return entry.promise;
+}
+
+function abortSessionRequests(sessionId) {
+  if (!sessionId) return;
+  for (const [key, entry] of [...state.sessionRequests]) {
+    if (entry.sessionId !== sessionId) continue;
+    try { entry.controller.abort(); } catch { /* already settled */ }
+    state.sessionRequests.delete(key);
+  }
+}
+
+function abortAllSessionRequests() {
+  for (const [key, entry] of [...state.sessionRequests]) {
+    try { entry.controller.abort(); } catch { /* already settled */ }
+    state.sessionRequests.delete(key);
+  }
+}
+
 function wsUrl() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const token = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
@@ -473,10 +649,13 @@ function connect() {
     if (connectButton) connectButton.textContent = '已连接';
     setChatSub('connected');
     scheduleSessionsRefresh(0);
-    if (state.currentSessionId) void selectSession(state.currentSessionId);
+    // 重连恢复：已就绪的会话做增量校准，不盲目重建整个会话视图。
+    void recoverSessionAfterReconnect();
   };
   ws.onclose = (event) => {
     if (state.ws !== ws) return;
+    // 断线后中止在途快照请求，重连时统一做增量校准。
+    abortAllSessionRequests();
     if (connectButton) connectButton.textContent = '连接';
     $('nodeInfo').textContent = '未连接';
     if (event.code === 4001) {
@@ -538,6 +717,7 @@ async function refreshSessions() {
     state.sessions = data.sessions || [];
     initializeSeenSessions();
     renderSessions();
+    syncSidebarCanvasStats();
   } catch (error) {
     toast(error.message);
   } finally {
@@ -629,14 +809,35 @@ function updateSessionMoreButton() {
 function renderSessionSheet() {
   const list = $('sessionSheetList');
   if (!list) return;
+  const isRemote = state.sessionScope === 'remote';
   list.innerHTML = '';
+  if (!isRemote) list.appendChild(buildCreateSessionItem('sheet'));
   if (state.sessions.length === 0) {
-    list.innerHTML = '<div class="muted" style="padding:16px">暂无会话</div>';
-    return;
+    if (isRemote) list.appendChild(buildSessionEmptyItem('暂无远端会话', 'sheet'));
+  } else {
+    for (const session of state.sessions) list.appendChild(buildSessionItem(session, 'sheet'));
   }
-  for (const session of state.sessions) list.appendChild(buildSessionItem(session, 'sheet'));
   const meta = $('sessionSheetMeta');
-  if (meta) meta.textContent = `${state.sessionScope === 'remote' ? '远端接入' : '本机会话'} · ${state.sessions.length} 个`;
+  if (meta) meta.textContent = `${isRemote ? '远端接入' : '本地会话'} · ${state.sessions.length} 个`;
+}
+
+function buildCreateSessionItem(variant = 'strip') {
+  const el = document.createElement('div');
+  el.className = `${variant === 'sheet' ? 'sheet-session-item' : 'session-item'} new-session-item`;
+  el.dataset.create = '1';
+  el.innerHTML = '<div class="s-title">＋ 新建会话</div><div class="s-meta"><span>local</span><span>点击创建</span></div>';
+  el.onclick = () => {
+    closeSessionSheet();
+    void createSession();
+  };
+  return el;
+}
+
+function buildSessionEmptyItem(text, variant = 'strip') {
+  const el = document.createElement('div');
+  el.className = `${variant === 'sheet' ? 'sheet-session-item' : 'session-item'} session-empty-item`;
+  el.innerHTML = `<div class="s-meta">${escapeHtml(text)}</div>`;
+  return el;
 }
 
 function openSessionSheet() {
@@ -649,14 +850,20 @@ function closeSessionSheet() {
 }
 
 function renderSessions() {
+  const isRemote = state.sessionScope === 'remote';
+  // 新建入口只属于本地会话；远端接入不提供创建。
+  const createEl = isRemote ? null : buildCreateSessionItem();
+  for (const node of sessionListEl.querySelectorAll('.new-session-item, .session-empty-item')) node.remove();
   if (state.sessions.length === 0) {
     sessionItemEls.clear();
-    sessionListEl.innerHTML = '<div class="session-item"><div class="s-meta">暂无会话</div></div>';
+    sessionListEl.innerHTML = '';
+    sessionListEl.appendChild(createEl || buildSessionEmptyItem('暂无远端会话'));
     updateSessionMoreButton();
     if (!$('sessionSheet').classList.contains('hidden')) renderSessionSheet();
     return;
   }
   const alive = new Set();
+  if (createEl) sessionListEl.appendChild(createEl);
   for (const session of state.sessions) {
     alive.add(session.id);
     let el = sessionItemEls.get(session.id);
@@ -688,6 +895,25 @@ function setChatSub(text) {
   $('chatStatus').textContent = text || '';
 }
 
+function syncSidebarCanvasStats() {
+  const chart = window.xSidebarCanvas;
+  if (!chart) return;
+  const peerIds = new Set();
+  for (const entry of state.capabilities) {
+    if (entry.source === 'peer' && entry.peerId) peerIds.add(entry.peerId);
+  }
+  chart.setStats({
+    sessions: state.sessions.length,
+    agents: state.capabilities.length,
+    peers: peerIds.size,
+    running: state.sessions.filter((session) => ['running', 'queued', 'waiting', 'cancelling'].includes(session.status)).length,
+  });
+}
+
+function pulseSidebarCanvas(type) {
+  window.xSidebarCanvas?.pulse(type);
+}
+
 function applySessionMode() {
   const remote = state.currentSession?.channel === 'peer';
   const frozen = state.currentSession?.status === 'frozen';
@@ -698,14 +924,17 @@ function applySessionMode() {
   $('target').title = running ? '当前会话有进行中的内容，结束后可切换执行者' : '选择执行者';
   $('remoteSessionBadge').classList.toggle('hidden', !remote);
   $('remoteSessionBadge').textContent = frozen ? '远端已删除 · 已冻结' : '远端会话';
-  $('newSession').classList.toggle('hidden', state.sessionScope === 'remote');
   $('abortBtn').disabled = frozen;
   $('cancelBtn').disabled = frozen;
   const canAppend = !remote && !frozen && state.currentSession?.status === 'running';
-  $('appendBtn').disabled = !canAppend;
+  const sendButton = $('sendBtn');
+  if (sendButton) {
+    sendButton.disabled = frozen;
+    sendButton.textContent = canAppend ? '追加' : '发送';
+    sendButton.title = canAppend ? '追加到当前轮（Ctrl / ⌘ + Enter）' : '发送消息';
+    sendButton.classList.toggle('is-append', canAppend);
+  }
   $('input').disabled = frozen;
-  const sendButton = document.querySelector('#composer button[type="submit"]');
-  if (sendButton) sendButton.disabled = frozen;
   $('input').placeholder = frozen
     ? '远端已删除，本会话已冻结；仅可删除本地副本'
     : remote
@@ -722,6 +951,8 @@ function setSidebarOpen(open) {
 }
 
 function shouldPreloadOlder() {
+  const runtime = currentRuntime();
+  if (!runtime || runtime.phase !== 'ready') return false;
   if (!state.messageHasMore || state.loadingOlder || state.oldestMessageSeq === undefined) return false;
   const containerTop = messagesEl.getBoundingClientRect().top;
   let above = 0;
@@ -733,10 +964,14 @@ function shouldPreloadOlder() {
 }
 
 async function loadOlderMessages() {
-  const sessionId = state.currentSessionId;
-  if (!sessionId || !state.messageHasMore || state.loadingOlder || state.oldestMessageSeq === undefined) return;
+  const sessionId = state.displayedSessionId;
+  const runtime = runtimeFor(sessionId);
+  if (!runtime || runtime.phase !== 'ready' || runtime.id !== state.displayedSessionId) return;
+  if (!sessionId || !runtime.hasMore || runtime.loadingOlder || runtime.oldestSeq === undefined) return;
+  const epoch = runtime.epoch;
+  runtime.loadingOlder = true;
   state.loadingOlder = true;
-  const beforeSeq = state.oldestMessageSeq;
+  const beforeSeq = runtime.oldestSeq;
   const previousHeight = messagesEl.scrollHeight;
   const previousTop = messagesEl.scrollTop;
   const containerTop = messagesEl.getBoundingClientRect().top;
@@ -746,13 +981,14 @@ async function loadOlderMessages() {
   const anchorTop = anchor?.getBoundingClientRect().top;
   const previousBehavior = messagesEl.style.scrollBehavior;
   try {
-    const page = await api(
+    const page = await sessionRequest(sessionId, 'older', (signal) => api(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${OLDER_MESSAGE_LIMIT}&beforeSeq=${encodeURIComponent(beforeSeq)}`,
-      { signal: state.sessionAbortController?.signal },
-    );
-    if (state.currentSessionId !== sessionId) return;
+      { signal },
+    ));
+    if (!isCurrentSelection(sessionId, epoch) || state.displayedSessionId !== sessionId) return;
     const older = page.messages || [];
     if (older.length === 0) {
+      runtime.hasMore = false;
       state.messageHasMore = false;
       return;
     }
@@ -762,6 +998,9 @@ async function loadOlderMessages() {
         agent: message.agent,
         createdAt: message.createdAt,
         status: message.status,
+        sessionId,
+        messageId: message.id,
+        turnId: message.turnId,
         fragment,
         history: true,
       });
@@ -774,15 +1013,23 @@ async function loadOlderMessages() {
       messagesEl.scrollTop = previousTop + (messagesEl.scrollHeight - previousHeight);
     }
     lastScrollTop = messagesEl.scrollTop;
-    state.sessionMessages = [...older, ...state.sessionMessages];
-    state.oldestMessageSeq = page.oldestSeq;
-    state.messageHasMore = Boolean(page.hasMore);
-    rememberSessionMessages(sessionId, state.sessionMessages, state.messageHasMore, state.oldestMessageSeq);
+    runtime.messages = [...older, ...runtime.messages];
+    runtime.oldestSeq = page.oldestSeq;
+    runtime.hasMore = Boolean(page.hasMore);
+    runtime.messageIndex = new Map(runtime.messages.filter((message) => message.id).map((message) => [message.id, message]));
+    state.sessionMessages = runtime.messages;
+    state.oldestMessageSeq = runtime.oldestSeq;
+    state.messageHasMore = runtime.hasMore;
     state.stickToBottom = false;
+    runtime.stickToBottom = false;
+    runtime.scrollTop = messagesEl.scrollTop;
+    runtime.lastUpdatedAt = Date.now();
+    rememberSessionMessages(sessionId, runtime.messages, runtime.hasMore, runtime.oldestSeq);
     updateScrollBottomButton();
   } catch (error) {
     if (error.name !== 'AbortError') toast(error.message);
   } finally {
+    runtime.loadingOlder = false;
     state.loadingOlder = false;
     requestAnimationFrame(() => {
       messagesEl.style.scrollBehavior = previousBehavior;
@@ -790,110 +1037,405 @@ async function loadOlderMessages() {
   }
 }
 
-async function selectSession(sessionId) {
-  const now = Date.now();
-  if (state.sessionLoadingId === sessionId) return;
-  if (state.lastSessionLoadId === sessionId && now - state.lastSessionLoadAt < 500) return;
-  state.sessionLoadingId = sessionId;
-  let succeeded = false;
-  closeSessionSheet();
-  closeMobileAgentSheet();
-  setSidebarOpen(false);
-  state.currentSessionId = sessionId;
-  const loadToken = ++state.sessionLoadToken;
-  state.sessionAbortController?.abort();
-  const controller = new AbortController();
-  state.sessionAbortController = controller;
-  state.loadingOlder = false;
-  state.messageHasMore = false;
-  state.oldestMessageSeq = undefined;
-  cancelAssistantRender();
-  state.assistantEl = null;
-  state.assistantText = '';
-  state.assistantTurnId = null;
-  state.routeByTurn.clear();
-  $('routeInfo').classList.add('hidden');
-  clearQuote();
-  renderSessions();
-  try {
-    const [data, page, agentData] = await Promise.all([
-      api(`/api/sessions/${encodeURIComponent(sessionId)}?messages=0`, { signal: controller.signal }),
-      api(`/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${INITIAL_MESSAGE_LIMIT}`, { signal: controller.signal }),
-      api(`/api/sessions/${encodeURIComponent(sessionId)}/agents`, { signal: controller.signal }),
-    ]);
-    if (loadToken !== state.sessionLoadToken) return;
-    state.currentSession = data.session;
-    markSessionSeen(data.session);
-    applySessionMode();
-    $('target').value = preferredTarget(sessionId);
-    $('chatTitle').textContent = data.session.title || sessionId;
-    resetSessionTitleEditor();
-    $('chatSessionId').textContent = data.session.id || sessionId;
-    $('chatSessionId').title = data.session.id || sessionId;
-    const remote = data.session.channel === 'peer';
-    setChatSub(`${data.session.status}${data.session.status === 'frozen' ? ' · 远端已删除，仅可删除本地副本' : ''}${remote ? ' · 远端接入 peer:' + (data.session.peerId || '') : data.session.peerId ? ' · peer:' + data.session.peerId : ''}`);
-    const cachedPage = mergeCachedMessages(sessionId, page);
-    state.sessionMessages = cachedPage.messages;
-    state.messageHasMore = cachedPage.hasMore;
-    state.oldestMessageSeq = cachedPage.oldestSeq;
-    rememberSessionMessages(sessionId, state.sessionMessages, state.messageHasMore, state.oldestMessageSeq);
-    state.sessionAgentSummaries = new Map(
-      (agentData.agents || [])
-        .filter((item) => item.agent?.key)
-        .map((item) => [item.agent.key, { identity: item.agent, count: Number(item.count) || 0 }]),
-    );
-    state.sessionAgents = new Map(
-      state.sessionMessages
-        .filter((message) => message.role === 'assistant' && message.agent?.key)
-        .map((message) => [message.agent.key, message.agent]),
-    );
-    messagesEl.innerHTML = '';
-    const messages = state.sessionMessages;
-    if (messages.length === 0) {
-      messagesEl.innerHTML = '<div class="empty">发第一条消息开始</div>';
-    } else {
-      const fragment = document.createDocumentFragment();
-      for (const message of messages) {
-        appendMessage(message.role || 'user', message.content, {
-          agent: message.agent,
-          createdAt: message.createdAt,
-          status: message.status,
-          fragment,
-          history: true,
-        });
-      }
-      messagesEl.appendChild(fragment);
-    }
-    scrollMessagesToBottom(true);
-    lastScrollTop = messagesEl.scrollTop;
-    for (const interaction of data.interactions || []) upsertInteraction(interaction, false);
-    renderInteractions();
-    renderSessions();
-    succeeded = true;
-  } catch (error) {
-    if (error.name !== 'AbortError') toast(error.message);
-  } finally {
-    if (state.sessionLoadingId === sessionId) state.sessionLoadingId = null;
-    if (succeeded) {
-      state.lastSessionLoadId = sessionId;
-      state.lastSessionLoadAt = Date.now();
-    }
+const REPLAYABLE_EVENT_TYPES = new Set(['route', 'status', 'chunk', 'tool', 'question', 'permission', 'done', 'error']);
+
+function mergeSnapshotMessages(base, incoming, oldestSeq) {
+  if (!base.length) return [...incoming];
+  const incomingIds = new Set(incoming.map((message) => message.id).filter(Boolean));
+  const incomingAssistantTurns = new Set(
+    incoming
+      .filter((message) => message.role === 'assistant' && message.turnId)
+      .map((message) => message.turnId),
+  );
+  const incomingUserKeys = new Set(
+    incoming
+      .filter((message) => message.role === 'user' && message.turnId)
+      .map((message) => `${message.turnId}:${message.content}`),
+  );
+  const incomingPeerContents = new Set(
+    incoming
+      .filter((message) => message.role === 'peer')
+      .map((message) => message.content),
+  );
+  const before = [];
+  const extra = [];
+  for (const message of base) {
+    if (message.id && incomingIds.has(message.id)) continue;
+    if (message.role === 'assistant' && message.turnId && incomingAssistantTurns.has(message.turnId)) continue;
+    if (message.role === 'user' && message.turnId && incomingUserKeys.has(`${message.turnId}:${message.content}`)) continue;
+    if (message.role === 'peer' && incomingPeerContents.has(message.content)) continue;
+    const seq = Number(message.seq);
+    if (oldestSeq !== undefined && Number.isFinite(seq) && seq < oldestSeq) before.push(message);
+    else extra.push(message);
+  }
+  before.sort((a, b) => Number(a.seq) - Number(b.seq));
+  return [...before, ...incoming, ...extra];
+}
+
+function buildStreamingRuns(runtime, previousRuns) {
+  runtime.assistantRuns.clear();
+  runtime.assistantEls.clear();
+  runtime.messageEls.clear();
+  for (const message of runtime.messages) {
+    if (message.role !== 'assistant' || message.status !== 'streaming' || !message.turnId) continue;
+    const key = assistantKey(runtime.id, message.turnId);
+    const prior = previousRuns.get(key);
+    const run = {
+      sessionId: runtime.id,
+      turnId: message.turnId,
+      el: null,
+      text: prior && prior.text.length > (message.content || '').length ? prior.text : (message.content || ''),
+      reasoning: prior?.reasoning || '',
+      tools: prior?.tools ? [...prior.tools] : [],
+      renderTimer: null,
+      streaming: true,
+    };
+    runtime.assistantRuns.set(key, run);
   }
 }
 
+function applySessionSnapshot(runtime, { detail, page, agentData, interactions }) {
+  const previousRuns = new Map(runtime.assistantRuns);
+  const pageMessages = page.messages || [];
+  if (detail) runtime.detail = detail;
+  runtime.messages = mergeSnapshotMessages(runtime.messages, pageMessages, page.oldestSeq);
+  runtime.messageIndex = new Map(
+    runtime.messages.filter((message) => message.id).map((message) => [message.id, message]),
+  );
+  runtime.hasMore = Boolean(page.hasMore);
+  runtime.oldestSeq = page.oldestSeq;
+  runtime.settledTurns = new Set(
+    runtime.messages
+      .filter((message) => message.role === 'assistant'
+        && (message.status === 'done' || message.status === 'error' || message.status === 'cancelled')
+        && message.turnId)
+      .map((message) => message.turnId),
+  );
+  runtime.sessionAgentSummaries = new Map(
+    (agentData?.agents || [])
+      .filter((item) => item.agent?.key)
+      .map((item) => [item.agent.key, { identity: item.agent, count: Number(item.count) || 0 }]),
+  );
+  runtime.sessionAgents = new Map(
+    runtime.messages
+      .filter((message) => message.role === 'assistant' && message.agent?.key)
+      .map((message) => [message.agent.key, message.agent]),
+  );
+  buildStreamingRuns(runtime, previousRuns);
+  for (const interaction of interactions || []) upsertInteraction(interaction, false);
+}
+
+function renderRuntimeMessages(runtime, emptyText = '发第一条消息开始') {
+  messagesEl.innerHTML = '';
+  const messages = runtime.messages;
+  if (messages.length === 0) {
+    messagesEl.innerHTML = `<div class="empty">${escapeHtml(emptyText)}</div>`;
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const message of messages) {
+    appendMessage(message.role || 'user', message.content, {
+      agent: message.agent,
+      createdAt: message.createdAt,
+      status: message.status,
+      sessionId: runtime.id,
+      messageId: message.id,
+      turnId: message.turnId,
+      fragment,
+      history: true,
+    });
+  }
+  messagesEl.appendChild(fragment);
+  // 重新渲染后恢复流式卡片的思考过程 / 工具列表。
+  for (const run of runtime.assistantRuns.values()) {
+    if (!run.el || (!run.reasoning && run.tools.length === 0)) continue;
+    renderRunProcess(run.el, run);
+  }
+}
+
+function restoreRuntimeScroll(runtime) {
+  state.stickToBottom = runtime.stickToBottom;
+  if (runtime.stickToBottom || runtime.scrollTop <= 0) {
+    scrollMessagesToBottom(true);
+  } else {
+    messagesEl.scrollTop = runtime.scrollTop;
+  }
+  lastScrollTop = messagesEl.scrollTop;
+}
+
+function renderLoadingSkeleton(text = '加载会话…') {
+  messagesEl.innerHTML = `<div class="empty">${escapeHtml(text)}</div>`;
+}
+
+function renderSessionLoadError(runtime) {
+  messagesEl.innerHTML = '';
+  const box = document.createElement('div');
+  box.className = 'empty';
+  box.textContent = `加载失败：${runtime.lastError || '未知错误'}`;
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.className = 'ghost';
+  retry.textContent = '重试';
+  retry.style.marginLeft = '8px';
+  retry.onclick = () => void selectSession(runtime.id, { force: true });
+  box.appendChild(retry);
+  messagesEl.appendChild(box);
+}
+
+function updateSessionHeader(runtime) {
+  const detail = runtime.detail;
+  const sessionId = runtime.id;
+  $('chatTitle').textContent = detail?.title || sessionId;
+  resetSessionTitleEditor();
+  $('chatSessionId').textContent = detail?.id || sessionId;
+  $('chatSessionId').title = detail?.id || sessionId;
+  if (detail) {
+    const remote = detail.channel === 'peer';
+    setChatSub(`${detail.status}${detail.status === 'frozen' ? ' · 远端已删除，仅可删除本地副本' : ''}${remote ? ' · 远端接入 peer:' + (detail.peerId || '') : detail.peerId ? ' · peer:' + detail.peerId : ''}`);
+    $('target').value = preferredTarget(sessionId);
+  }
+}
+
+// 快照里的 assistant 草稿可能已经包含部分加载期间到达的 chunk。
+// 如果快照文本以这段 chunk 结尾，说明这些事件已被快照吸收，重放时跳过，避免文本重复。
+function bufferedChunksIncluded(runtime, events) {
+  const groups = new Map();
+  for (const event of events) {
+    if (event.type !== 'chunk' || event.data?.kind === 'reasoning') continue;
+    const turnId = event.turnId || runtime.activeTurnId;
+    if (!turnId) continue;
+    if (!groups.has(turnId)) groups.set(turnId, []);
+    groups.get(turnId).push(event);
+  }
+  const included = new Set();
+  for (const [turnId, list] of groups) {
+    const run = runtime.assistantRuns.get(assistantKey(runtime.id, turnId));
+    if (!run || !run.text) continue;
+    const text = list.map((event) => event.data?.text || '').join('');
+    if (text && run.text.endsWith(text)) {
+      for (const event of list) included.add(event);
+    }
+  }
+  return included;
+}
+
+function drainPendingEvents(runtime) {
+  const pending = runtime.pendingEvents.splice(0);
+  if (runtime.needsResync) {
+    runtime.needsResync = false;
+    if (runtime.id === state.displayedSessionId) scheduleRevalidate(runtime.id, 60);
+    return;
+  }
+  const included = bufferedChunksIncluded(runtime, pending);
+  for (const event of pending) {
+    if (event.turnId && runtime.settledTurns.has(event.turnId) && REPLAYABLE_EVENT_TYPES.has(event.type)) continue;
+    if (included.has(event)) continue;
+    if (event.type === 'session' && event.data?.deleted) {
+      handleMessage(event);
+      continue;
+    }
+    const change = applySessionEvent(runtime, event);
+    renderSessionEvent(runtime, change);
+  }
+}
+
+async function selectSession(sessionId, options = {}) {
+  if (!sessionId) return;
+  const current = state.sessionRuntime.get(sessionId);
+  // 同会话正在加载时复用进行中的请求，不吞掉用户对其他会话的选择。
+  if (!options.force && state.desiredSessionId === sessionId && current?.phase === 'loading') return;
+  const previousId = state.desiredSessionId;
+  // 切换前保存旧会话滚动位置，切回来时恢复。
+  const previousRuntime = state.displayedSessionId ? state.sessionRuntime.get(state.displayedSessionId) : null;
+  if (previousRuntime) {
+    previousRuntime.scrollTop = messagesEl.scrollTop;
+    previousRuntime.stickToBottom = state.stickToBottom;
+  }
+  closeSessionSheet();
+  closeMobileAgentSheet();
+  setSidebarOpen(false);
+
+  state.desiredSessionId = sessionId;
+  if (previousId && previousId !== sessionId) abortSessionRequests(previousId);
+
+  const runtime = runtimeFor(sessionId);
+  const epoch = ++runtime.epoch;
+  runtime.phase = 'loading';
+  runtime.pendingEvents = [];
+  runtime.needsResync = false;
+  runtime.loadingOlder = false;
+  runtime.lastError = '';
+  // runtime 被淘汰后从 SessionSnapshot Cache 恢复，命中缓存可先展示旧内容。
+  if (runtime.messages.length === 0) {
+    const cached = state.messageCache.get(sessionId);
+    if (cached?.messages?.length) {
+      runtime.messages = cached.messages.map((message) => ({ ...message }));
+      runtime.hasMore = cached.hasMore;
+      runtime.oldestSeq = cached.oldestSeq;
+    }
+  }
+  // DOM 引用已失效，但保留 assistant run 的文本状态用于恢复流式卡片。
+  runtime.messageEls.clear();
+  runtime.assistantEls.clear();
+  cancelAssistantRender();
+  state.loadingOlder = false;
+  state.displayedSessionId = null;
+  $('routeInfo').classList.add('hidden');
+  clearQuote();
+  syncViewFromRuntime(runtime);
+  state.currentSession = runtime.detail || null;
+  updateSessionHeader(runtime);
+  state.currentSession = runtime.detail || null;
+  if (!runtime.detail) {
+    $('chatTitle').textContent = sessionId;
+    $('chatSessionId').textContent = sessionId;
+    $('chatSessionId').title = sessionId;
+  }
+  setChatSub('加载会话…');
+  applySessionMode();
+  // 请求前立即清空旧会话 DOM：命中缓存展示本会话缓存，否则展示 loading 骨架。
+  if (runtime.messages.length > 0) {
+    syncViewFromRuntime(runtime);
+    renderRuntimeMessages(runtime, '加载会话…');
+    restoreRuntimeScroll(runtime);
+    // 缓存预览本身就是目标会话内容，允许它成为当前渲染会话；
+    // loading 期间事件仍会进入 pendingEvents，不会直接改写 DOM。
+    state.displayedSessionId = sessionId;
+  } else {
+    renderLoadingSkeleton();
+  }
+  renderSessions();
+
+  try {
+    const [data, page, agentData] = await Promise.all([
+      sessionRequest(sessionId, 'detail', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}?messages=0`, { signal })),
+      sessionRequest(sessionId, 'messages', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${INITIAL_MESSAGE_LIMIT}`, { signal })),
+      sessionRequest(sessionId, 'agents', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}/agents`, { signal })),
+    ]);
+    if (!isCurrentSelection(sessionId, epoch)) return;
+
+    applySessionSnapshot(runtime, {
+      detail: data.session,
+      page,
+      agentData,
+      interactions: data.interactions,
+    });
+    syncViewFromRuntime(runtime);
+    markSessionSeen(data.session);
+    updateSessionHeader(runtime);
+    applySessionMode();
+    renderRuntimeMessages(runtime);
+    restoreRuntimeScroll(runtime);
+    rememberSessionMessages(sessionId, runtime.messages, runtime.hasMore, runtime.oldestSeq);
+    renderInteractions();
+    renderSessions();
+    runtime.phase = 'ready';
+    runtime.lastError = '';
+    runtime.lastUpdatedAt = Date.now();
+    state.displayedSessionId = sessionId;
+    persistRuntimeView(runtime);
+    drainPendingEvents(runtime);
+  } catch (error) {
+    if (error.name === 'AbortError') {
+      // 被更新的会话选择取代时退出 loading，否则后续事件会被无限缓冲。
+      if (!isCurrentSelection(sessionId, epoch) && runtime.phase === 'loading') {
+        // 加载期间已缓冲的事件先落入 runtime，避免下次选中时丢失。
+        for (const event of runtime.pendingEvents.splice(0)) {
+          if (event.type === 'session' && event.data?.deleted) continue;
+          applySessionEvent(runtime, event);
+        }
+        runtime.phase = runtime.messages.length > 0 ? 'ready' : 'idle';
+      }
+      return;
+    }
+    if (!isCurrentSelection(sessionId, epoch)) return;
+    runtime.phase = 'error';
+    runtime.lastError = error.message;
+    setChatSub(`加载失败：${error.message}`);
+    if (runtime.messages.length === 0) {
+      renderSessionLoadError(runtime);
+    } else {
+      // 有缓存时保留缓存内容，并允许后续事件继续增量更新。
+      state.displayedSessionId = sessionId;
+      syncViewFromRuntime(runtime);
+      restoreRuntimeScroll(runtime);
+    }
+    toast(error.message);
+  }
+}
+
+async function revalidateSession(sessionId) {
+  const runtime = runtimeFor(sessionId);
+  if (!runtime || runtime.id !== state.displayedSessionId || runtime.phase !== 'ready' || runtime.revalidating) return;
+  const epoch = runtime.epoch;
+  runtime.revalidating = true;
+  try {
+    const [data, page, agentData] = await Promise.all([
+      sessionRequest(sessionId, 'detail', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}?messages=0`, { signal })),
+      sessionRequest(sessionId, 'messages', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${INITIAL_MESSAGE_LIMIT}`, { signal })),
+      sessionRequest(sessionId, 'agents', (signal) => api(`/api/sessions/${encodeURIComponent(sessionId)}/agents`, { signal })),
+    ]);
+    if (!isCurrentSelection(sessionId, epoch) || state.displayedSessionId !== sessionId) return;
+    applySessionSnapshot(runtime, {
+      detail: data.session,
+      page,
+      agentData,
+      interactions: data.interactions,
+    });
+    syncViewFromRuntime(runtime);
+    markSessionSeen(data.session);
+    updateSessionHeader(runtime);
+    applySessionMode();
+    renderRuntimeMessages(runtime);
+    restoreRuntimeScroll(runtime);
+    rememberSessionMessages(sessionId, runtime.messages, runtime.hasMore, runtime.oldestSeq);
+    renderInteractions();
+    renderSessions();
+    runtime.lastError = '';
+    runtime.lastUpdatedAt = Date.now();
+    persistRuntimeView(runtime);
+  } catch (error) {
+    if (error.name !== 'AbortError') {
+      runtime.lastError = error.message;
+      toast(`会话校准失败：${error.message}`);
+    }
+  } finally {
+    runtime.revalidating = false;
+  }
+}
+
+let revalidateTimer = null;
+function scheduleRevalidate(sessionId, delay = 120) {
+  if (revalidateTimer) return;
+  revalidateTimer = setTimeout(() => {
+    revalidateTimer = null;
+    void revalidateSession(sessionId);
+  }, delay);
+}
+
+function recoverSessionAfterReconnect() {
+  const sessionId = state.desiredSessionId;
+  if (!sessionId) return;
+  const runtime = runtimeFor(sessionId);
+  if (runtime.phase === 'ready') void revalidateSession(sessionId);
+  else void selectSession(sessionId, { force: true });
+}
+
 function clearChat() {
-  state.sessionLoadToken += 1;
-  state.sessionAbortController?.abort();
-  state.sessionAbortController = null;
+  const activeId = state.displayedSessionId || state.desiredSessionId;
+  if (activeId) {
+    abortSessionRequests(activeId);
+    state.sessionRuntime.delete(activeId);
+    state.messageCache.delete(activeId);
+  }
+  state.desiredSessionId = null;
+  state.currentSession = null;
+  state.displayedSessionId = null;
   state.messageHasMore = false;
   state.oldestMessageSeq = undefined;
-  state.currentSessionId = null;
-  state.currentSession = null;
+  state.loadingOlder = false;
   cancelAssistantRender();
-  state.assistantEl = null;
-  state.assistantText = '';
-  state.assistantTurnId = null;
-  state.routeByTurn.clear();
+  state.routeByTurn = new Map();
   state.sessionMessages = [];
   state.sessionAgents = new Map();
   state.sessionAgentSummaries = new Map();
@@ -918,10 +1460,12 @@ async function deleteSession(sessionId) {
   if (!confirm('删除该会话及其本地消息？')) return;
   try {
     await api(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+    abortSessionRequests(sessionId);
     state.targetBySession.delete(sessionId);
     state.messageCache.delete(sessionId);
+    state.sessionRuntime.delete(sessionId);
     persistTargets();
-    if (state.currentSessionId === sessionId) clearChat();
+    if (state.displayedSessionId === sessionId || state.desiredSessionId === sessionId) clearChat();
     await refreshSessions();
     toast('会话已删除');
   } catch (error) {
@@ -943,48 +1487,24 @@ function newestMessageSeq(messages) {
   return newest || undefined;
 }
 
-function mergeMessageLists(base, incoming) {
-  if (base.length === 0) return [...incoming];
-  const incomingById = new Map(incoming.map((message) => [message.id, message]));
-  const baseIds = new Set(base.map((message) => message.id));
-  const merged = base.map((message) => incomingById.get(message.id) || message);
-  for (const message of incoming) {
-    if (!baseIds.has(message.id)) merged.push(message);
-  }
-  return merged;
-}
-
-function mergeCachedMessages(sessionId, page) {
-  const cached = state.messageCache.get(sessionId);
-  const latest = page.messages || [];
-  const hasGap = Boolean(
-    cached
-      && cached.newestSeq
-      && page.oldestSeq
-      && cached.newestSeq < page.oldestSeq,
-  );
-  if (!cached || cached.messages.length === 0 || hasGap) {
-    return {
-      messages: latest,
-      hasMore: Boolean(page.hasMore),
-      oldestSeq: page.oldestSeq,
-    };
-  }
-  return {
-    messages: mergeMessageLists(cached.messages, latest),
-    hasMore: Boolean(cached.hasMore),
-    oldestSeq: cached.oldestSeq ?? page.oldestSeq,
-  };
-}
-
 function rememberSessionMessages(sessionId, messages, hasMore, oldestSeq) {
   if (!sessionId) return;
+  const trimmed = messages.length > MAX_CACHED_MESSAGES
+    ? messages.slice(messages.length - MAX_CACHED_MESSAGES)
+    : [...messages];
   state.messageCache.set(sessionId, {
-    messages: [...messages],
+    messages: trimmed,
     hasMore: Boolean(hasMore),
     oldestSeq,
-    newestSeq: newestMessageSeq(messages),
+    newestSeq: newestMessageSeq(trimmed),
   });
+  if (state.messageCache.size > MAX_CACHED_SESSIONS) {
+    for (const key of [...state.messageCache.keys()]) {
+      if (state.messageCache.size <= MAX_CACHED_SESSIONS) break;
+      if (key === sessionId || key === state.displayedSessionId || key === state.desiredSessionId) continue;
+      state.messageCache.delete(key);
+    }
+  }
 }
 
 const QUOTE_PREFIX = '【引用内容】\n';
@@ -1116,13 +1636,14 @@ function agentColor(identity) {
   return palette[parseInt(digest.slice(0, 8), 16) % palette.length];
 }
 
-function agentForTurn(turnId) {
+function agentForTurn(turnId, sessionId = state.displayedSessionId || state.desiredSessionId) {
+  const runtime = sessionId ? state.sessionRuntime.get(sessionId) : null;
   if (turnId) {
-    const route = state.routeByTurn.get(turnId);
+    const route = runtime?.routeByTurn.get(turnId) || state.routeByTurn.get(turnId);
     const fromRoute = agentFromRoute(route);
     if (fromRoute) return fromRoute;
   }
-  const session = state.currentSession;
+  const session = runtime?.detail || state.currentSession;
   if (session?.remoteAgentId) {
     return agentFromRoute({
       kind: 'peer',
@@ -1203,8 +1724,17 @@ function appendMessageTime(el, timestamp) {
 
 function appendMessage(role, text, options = {}) {
   if (!options.fragment) clearEmpty();
+  const runtime = options.sessionId ? runtimeFor(options.sessionId) : null;
+  // keyed DOM：同一 message id / turnId 已存在时复用节点，避免重复挂载。
+  const existing = runtime && options.messageId ? runtime.messageEls.get(options.messageId) : null;
+  if (existing?.isConnected) {
+    if (role === 'assistant') renderAssistantBody(existing, text);
+    return existing;
+  }
   const el = document.createElement('div');
   el.className = `msg ${role}${options.history ? ' history' : ''}${role === 'assistant' && options.status === 'streaming' ? ' streaming' : ''}`;
+  if (options.messageId) el.dataset.messageId = options.messageId;
+  if (options.turnId) el.dataset.turnId = options.turnId;
   if (role === 'assistant' || role === 'peer') {
     el.innerHTML = `<div class="msg-meta">${role === 'peer' ? 'peer · 人工回复' : 'assistant'}</div>`;
     const body = document.createElement('div');
@@ -1230,7 +1760,6 @@ function appendMessage(role, text, options = {}) {
       status.textContent = options.status;
       el.appendChild(status);
     }
-    if (options.turnId) state.userMessageEls.set(options.turnId, el);
   } else {
     el.textContent = text;
   }
@@ -1247,18 +1776,53 @@ function appendMessage(role, text, options = {}) {
   }
   if (role === 'assistant') applyAgentColor(el, options.agent);
   appendMessageTime(el, options.createdAt);
+  const messageSessionId = runtime?.id;
+  if (runtime) {
+    if (options.messageId) runtime.messageEls.set(options.messageId, el);
+    if (options.turnId) {
+      if (role === 'user') state.userMessageEls.set(`${runtime.id}:${options.turnId}`, el);
+      if (role === 'assistant') {
+        runtime.assistantEls.set(options.turnId, el);
+        const key = assistantKey(runtime.id, options.turnId);
+        let run = runtime.assistantRuns.get(key);
+        // 只有流式消息才需要 run；历史 done 消息不创建 run，避免 done 重放重复收尾。
+        if (!run && options.status === 'streaming') {
+          run = {
+            sessionId: runtime.id,
+            turnId: options.turnId,
+            el,
+            text: '',
+            reasoning: '',
+            tools: [],
+            renderTimer: null,
+            streaming: true,
+          };
+          runtime.assistantRuns.set(key, run);
+        }
+        if (run) {
+          run.el = el;
+          if (options.status === 'streaming' && text.length >= run.text.length) run.text = text;
+          // 快照内容可能落后于 runtime 中已累积的 chunk，恢复时以更长文本为准。
+          if (options.status === 'streaming' && run.text.length > text.length) {
+            renderAssistantBody(el, run.text);
+          }
+        }
+      }
+    }
+  }
   if (options.fragment) {
     options.fragment.appendChild(el);
   } else {
     messagesEl.appendChild(el);
-    scrollMessagesToBottom();
+    if (messageSessionId && messageSessionId === state.displayedSessionId) scrollMessagesToBottom();
   }
   return el;
 }
 
-function setUserMessageStatus(turnId, text, tone = '') {
+function setUserMessageStatus(runtime, turnId, text, tone = '') {
   if (!turnId) return;
-  const el = state.userMessageEls.get(turnId);
+  const sessionId = runtime?.id || state.displayedSessionId;
+  const el = state.userMessageEls.get(`${sessionId}:${turnId}`);
   if (!el) return;
   let status = el.querySelector('.msg-status');
   if (!status) {
@@ -1270,23 +1834,46 @@ function setUserMessageStatus(turnId, text, tone = '') {
   status.className = `msg-status${tone ? ` ${tone}` : ''}`;
 }
 
-function ensureAssistant() {
-  if (state.assistantEl) return state.assistantEl;
+function ensureAssistant(runtime, turnId) {
+  if (!runtime) return null;
+  const activeTurnId = turnId || runtime.activeTurnId || `draft-${randomId()}`;
+  runtime.activeTurnId = activeTurnId;
+  const run = assistantRunFor(runtime, activeTurnId, true);
+  if (!run) return null;
+  if (run.el?.isConnected) return run.el;
+  const existing = runtime.assistantEls.get(activeTurnId);
+  if (existing?.isConnected) {
+    run.el = existing;
+    return existing;
+  }
   clearEmpty();
   const el = document.createElement('div');
   el.className = 'msg assistant streaming';
   el.innerHTML = '<div class="msg-meta">assistant</div>' +
     '<div class="msg-process hidden"><details class="process"><summary>思考过程</summary><div class="process-body"><div class="process-reasoning"></div><div class="process-tools"></div></div></details></div>' +
     '<div class="msg-body"></div>';
+  el.dataset.turnId = activeTurnId;
   el.querySelector('details')?.addEventListener('toggle', (event) => {
     if (event.target.open) scrollProcessToBottom(el);
   });
-  applyAgentColor(el, agentForTurn(state.assistantTurnId));
+  applyAgentColor(el, agentForTurn(activeTurnId, runtime.id));
   appendMessageTime(el, Date.now());
   messagesEl.appendChild(el);
-  state.assistantEl = el;
-  state.assistantText = '';
+  run.el = el;
+  runtime.assistantEls.set(activeTurnId, el);
   return el;
+}
+
+function renderRunProcess(el, run) {
+  if (!el || !run) return;
+  const blocks = processBlocks(el);
+  if (blocks.reasoning) blocks.reasoning.textContent = run.reasoning || '';
+  if (blocks.tools) {
+    blocks.tools.innerHTML = '';
+    for (const tool of run.tools) appendToolRow(blocks.tools, tool);
+  }
+  updateProcessSummary(el, !run.streaming);
+  scrollProcessToBottom(el);
 }
 
 function scrollProcessToBottom(el) {
@@ -1345,29 +1932,24 @@ function appendToolRow(tools, data) {
     (output ? `<pre class="tool-detail">${escapeHtml(output)}</pre>` : '');
 }
 
-function appendChunk(kind, text) {
-  const el = ensureAssistant();
-  if (kind === 'reasoning') {
-    const blocks = processBlocks(el);
-    if (blocks.reasoning) {
-      blocks.reasoning.textContent += text;
-      scrollProcessToBottom(el);
-    }
-    updateProcessSummary(el);
-  } else {
-    state.assistantText += text;
-    scheduleAssistantRender(el);
-  }
+function renderAssistantChunk(runtime, turnId, kind) {
+  const run = assistantRunFor(runtime, turnId, false);
+  if (!run || !run.streaming) return;
+  const el = ensureAssistant(runtime, turnId);
+  if (!el) return;
+  applyAgentColor(el, agentForTurn(turnId, runtime.id));
+  if (kind === 'reasoning') renderRunProcess(el, run);
+  else scheduleAssistantRender(el, run);
   scrollMessagesToBottom();
 }
 
-function appendTool(data) {
-  const el = ensureAssistant();
-  const blocks = processBlocks(el);
-  if (!blocks.tools) return;
-  appendToolRow(blocks.tools, data);
-  updateProcessSummary(el);
-  scrollProcessToBottom(el);
+function renderAssistantTool(runtime, turnId) {
+  const run = assistantRunFor(runtime, turnId, false);
+  if (!run || !run.streaming) return;
+  const el = ensureAssistant(runtime, turnId);
+  if (!el) return;
+  applyAgentColor(el, agentForTurn(turnId, runtime.id));
+  renderRunProcess(el, run);
   scrollMessagesToBottom();
 }
 
@@ -1431,7 +2013,7 @@ function renderInteractions() {
   const total = [...state.interactions.values()].filter((item) =>
     ['pending', 'submitting', 'failed'].includes(item.status),
   ).length;
-  document.title = `${total ? `(${total}) ` : ''}X · Agent 协作节点`;
+  document.title = `${total ? `(${total}) ` : ''}X`;
 }
 
 function fieldValues(payload) {
@@ -1648,9 +2230,8 @@ async function respondInteraction(item, body) {
   }
 }
 
-function legacyInteraction(kind, data) {
-  const sessionId = state.currentSessionId;
-  if (!sessionId) return;
+function legacyInteraction(sessionId, kind, data) {
+  if (!sessionId || !data) return;
   const externalId = kind === 'permission' ? data.permissionId : data.questionId;
   if (!externalId) return;
   const exists = [...state.interactions.values()].some(
@@ -1669,6 +2250,316 @@ function legacyInteraction(kind, data) {
     attempts: 0,
     createdAt: Date.now(),
   });
+}
+
+function bufferSessionEvent(runtime, message) {
+  if (!runtime || runtime.phase !== 'loading') return;
+  runtime.pendingEvents.push(message);
+  if (runtime.pendingEvents.length > MAX_PENDING_EVENTS) {
+    runtime.pendingEvents = runtime.pendingEvents.slice(-Math.floor(MAX_PENDING_EVENTS * 0.75));
+    // 丢弃过多事件后无法保证增量完整，标记一次全量校准。
+    runtime.needsResync = true;
+  }
+}
+
+function upsertAssistantMessage(runtime, turnId, text, status, agent) {
+  let target = runtime.messages.find((message) => message.role === 'assistant' && message.turnId === turnId);
+  if (target) {
+    target.content = text;
+    target.status = status;
+    if (agent) target.agent = agent;
+    if (target.id) runtime.messageIndex.set(target.id, target);
+    return { message: target, added: false };
+  }
+  target = {
+    role: 'assistant',
+    content: text,
+    status,
+    turnId,
+    agent: agent || undefined,
+    createdAt: Date.now(),
+  };
+  runtime.messages.push(target);
+  return { message: target, added: true };
+}
+
+// 只更新 session runtime，不触碰 DOM；所有会话（当前/非当前）共用同一套事件语义。
+function applySessionEvent(runtime, message) {
+  const change = { message, turnId: message.turnId || null, run: null, messageEntry: null, added: false };
+  runtime.lastUpdatedAt = Number(message.at) || Date.now();
+  switch (message.type) {
+    case 'status': {
+      const status = message.data?.status;
+      if (status && runtime.detail) runtime.detail = { ...runtime.detail, status };
+      break;
+    }
+    case 'session': {
+      if (message.data?.deleted) {
+        runtime.phase = 'idle';
+        runtime.detail = null;
+        runtime.messages = [];
+        runtime.messageIndex.clear();
+        runtime.messageEls.clear();
+        runtime.assistantEls.clear();
+        runtime.assistantRuns.clear();
+        runtime.settledTurns.clear();
+        change.deleted = true;
+      } else if (message.data) {
+        runtime.detail = { ...(runtime.detail || {}), ...message.data };
+      }
+      break;
+    }
+    case 'route': {
+      if (message.turnId && message.data) runtime.routeByTurn.set(message.turnId, message.data);
+      break;
+    }
+    case 'message': {
+      if (message.data?.role !== 'peer') break;
+      const id = message.data.id || message.data.replyId || message.id;
+      const content = message.data.content || '';
+      const turnId = message.turnId || message.data.turnId;
+      if (id && runtime.messageIndex.has(id)) break;
+      if (!id && runtime.messages.some((item) => item.role === 'peer' && item.content === content && item.turnId === turnId)) break;
+      const entry = { id, role: 'peer', content, turnId, createdAt: Number(message.at) || Date.now() };
+      runtime.messages.push(entry);
+      if (id) runtime.messageIndex.set(id, entry);
+      change.messageEntry = entry;
+      break;
+    }
+    case 'chunk': {
+      const turnId = message.turnId || runtime.activeTurnId;
+      if (!turnId || runtime.settledTurns.has(turnId)) break;
+      runtime.activeTurnId = turnId;
+      change.turnId = turnId;
+      const run = assistantRunFor(runtime, turnId, true);
+      const kind = message.data?.kind;
+      const text = message.data?.text || '';
+      if (kind === 'reasoning') run.reasoning += text;
+      else run.text += text;
+      change.run = run;
+      break;
+    }
+    case 'tool': {
+      const turnId = message.turnId || runtime.activeTurnId;
+      if (!turnId || runtime.settledTurns.has(turnId)) break;
+      runtime.activeTurnId = turnId;
+      change.turnId = turnId;
+      const run = assistantRunFor(runtime, turnId, true);
+      const toolId = message.data?.toolId;
+      const existing = toolId ? run.tools.findIndex((tool) => tool.toolId === toolId) : -1;
+      if (existing >= 0) run.tools[existing] = message.data;
+      else run.tools.push(message.data);
+      change.run = run;
+      break;
+    }
+    case 'question': {
+      if (message.data?.questionId === 'route') {
+        const entry = {
+          role: 'system',
+          content: `需要指定执行者：${message.data.text || ''}`,
+          createdAt: Number(message.at) || Date.now(),
+        };
+        runtime.messages.push(entry);
+        change.messageEntry = entry;
+      } else {
+        legacyInteraction(runtime.id, 'question', message.data || {});
+      }
+      break;
+    }
+    case 'permission': {
+      legacyInteraction(runtime.id, 'permission', message.data || {});
+      break;
+    }
+    case 'done': {
+      const turnId = message.turnId || runtime.activeTurnId;
+      if (!turnId) break;
+      runtime.activeTurnId = turnId;
+      change.turnId = turnId;
+      const run = assistantRunFor(runtime, turnId, true);
+      const serverText = message.data?.text || '';
+      if (serverText && serverText.length >= run.text.length) run.text = serverText;
+      run.streaming = false;
+      runtime.settledTurns.add(turnId);
+      const agent = message.data?.agent || agentForTurn(turnId, runtime.id) || null;
+      const result = upsertAssistantMessage(runtime, turnId, run.text, 'done', agent);
+      change.added = result.added;
+      change.run = run;
+      if (agent?.key) {
+        runtime.sessionAgents.set(agent.key, agent);
+        const summary = runtime.sessionAgentSummaries.get(agent.key);
+        runtime.sessionAgentSummaries.set(agent.key, {
+          identity: agent,
+          count: (summary?.count || 0) + (result.added ? 1 : 0),
+        });
+      }
+      break;
+    }
+    case 'error': {
+      const turnId = message.turnId || runtime.activeTurnId;
+      if (turnId) {
+        runtime.activeTurnId = turnId;
+        change.turnId = turnId;
+        const run = assistantRunFor(runtime, turnId, true);
+        run.streaming = false;
+        runtime.settledTurns.add(turnId);
+        if (run.text) {
+          upsertAssistantMessage(runtime, turnId, run.text, 'error', message.data?.agent || agentForTurn(turnId, runtime.id));
+        }
+        change.run = run;
+      }
+      const entry = {
+        role: 'error',
+        content: message.data?.message || 'error',
+        createdAt: Number(message.at) || Date.now(),
+      };
+      runtime.messages.push(entry);
+      change.messageEntry = entry;
+      break;
+    }
+    default:
+      break;
+  }
+  return change;
+}
+
+// 只渲染 displayedSessionId 的会话；非当前会话只更新 runtime 缓存。
+function renderSessionEvent(runtime, change) {
+  if (!runtime || runtime.id !== state.displayedSessionId) return;
+  syncViewFromRuntime(runtime);
+  const message = change.message;
+  switch (message.type) {
+    case 'status': {
+      const status = message.data?.status;
+      applySessionMode();
+      setChatSub(status);
+      if (status === 'queued') {
+        setUserMessageStatus(runtime, message.turnId, '已排队，等待当前轮结束', 'muted');
+      } else if (status === 'running') {
+        if (message.data?.stage === 'agent-recovered') {
+          toast('Agent 会话已恢复，已重新关联当前 X 会话');
+        }
+        setUserMessageStatus(
+          runtime,
+          message.turnId,
+          message.data?.stage === 'appended' ? '已追加到当前轮' : '已发送，Agent 处理中',
+          'active',
+        );
+      } else if (status === 'waiting') {
+        setUserMessageStatus(runtime, message.turnId, '等待你的操作', 'warn');
+      } else if (status === 'done') {
+        setUserMessageStatus(runtime, message.turnId, '已完成', 'ok');
+      } else if (status === 'error') {
+        setUserMessageStatus(runtime, message.turnId, '执行失败', 'error');
+      }
+      if (status === 'done' || status === 'error' || status === 'frozen') scheduleSessionsRefresh();
+      break;
+    }
+    case 'session': {
+      if (change.deleted) break;
+      if (message.data?.title) $('chatTitle').textContent = message.data.title;
+      if (typeof message.data?.target === 'string') {
+        renderTargetOptions(state.capabilities);
+        $('target').value = preferredTarget(runtime.id);
+      }
+      applySessionMode();
+      scheduleSessionsRefresh();
+      break;
+    }
+    case 'route': {
+      showRoute(message.data);
+      const kind = message.data?.kind;
+      setUserMessageStatus(
+        runtime,
+        message.turnId,
+        kind === 'peer' ? '已路由到对端，等待 Agent 接收' : kind === 'local' ? '已路由到本机 Agent' : '路由失败',
+        kind === 'user' ? 'error' : 'active',
+      );
+      break;
+    }
+    case 'message': {
+      if (change.messageEntry) {
+        appendMessage(change.messageEntry.role, change.messageEntry.content, {
+          createdAt: change.messageEntry.createdAt,
+          sessionId: runtime.id,
+          messageId: change.messageEntry.id,
+          turnId: change.messageEntry.turnId,
+          history: true,
+        });
+      }
+      scheduleSessionsRefresh();
+      break;
+    }
+    case 'chunk': {
+      if (change.turnId) renderAssistantChunk(runtime, change.turnId, message.data?.kind);
+      break;
+    }
+    case 'tool': {
+      if (change.turnId) renderAssistantTool(runtime, change.turnId);
+      break;
+    }
+    case 'question': {
+      if (change.messageEntry) {
+        appendMessage('system', change.messageEntry.content, { sessionId: runtime.id });
+      } else {
+        renderInteractions();
+      }
+      break;
+    }
+    case 'permission': {
+      renderInteractions();
+      break;
+    }
+    case 'done': {
+      setUserMessageStatus(runtime, message.turnId, '已完成', 'ok');
+      const turnId = change.turnId;
+      const run = change.run;
+      if (run && turnId) {
+        const el = ensureAssistant(runtime, turnId);
+        if (el) {
+          applyAgentColor(el, agentForTurn(turnId, runtime.id));
+          run.streaming = false;
+          flushAssistantRender(el, run);
+          updateProcessSummary(el, true);
+          el.classList.remove('streaming');
+          runtime.assistantEls.set(turnId, el);
+        }
+        runtime.assistantRuns.delete(assistantKey(runtime.id, turnId));
+      }
+      scrollMessagesToBottom();
+      renderSessions();
+      scheduleSessionsRefresh();
+      break;
+    }
+    case 'error': {
+      const turnId = change.turnId;
+      if (change.run && turnId) {
+        const el = ensureAssistant(runtime, turnId);
+        if (el) {
+          el.classList.remove('streaming');
+          updateProcessSummary(el, true);
+        }
+        runtime.assistantRuns.delete(assistantKey(runtime.id, turnId));
+      }
+      setUserMessageStatus(runtime, message.turnId, `失败：${message.data?.message || 'error'}`, 'error');
+      if (change.messageEntry) {
+        appendMessage('error', change.messageEntry.content, { sessionId: runtime.id });
+      }
+      scheduleSessionsRefresh();
+      break;
+    }
+    default:
+      break;
+  }
+  // 流式增量事件不需要重建 messageIndex，避免每个 token 做 O(n) 扫描。
+  if (message.type === 'chunk' || message.type === 'tool') {
+    if (runtime.id === state.displayedSessionId) {
+      runtime.stickToBottom = state.stickToBottom;
+      runtime.scrollTop = messagesEl.scrollTop;
+    }
+    runtime.lastUpdatedAt = Date.now();
+  } else {
+    persistRuntimeView(runtime);
+  }
 }
 
 function handleMessage(message) {
@@ -1699,9 +2590,7 @@ function handleMessage(message) {
     return;
   }
   if (message.type === 'session_created') {
-    if (!state.currentSessionId) {
-      selectSession(message.session.id);
-    }
+    if (!state.desiredSessionId) void selectSession(message.session.id);
     scheduleSessionsRefresh();
     return;
   }
@@ -1710,146 +2599,33 @@ function handleMessage(message) {
     toast(message.error || 'error');
     return;
   }
-  if (!message.sessionId || message.sessionId !== state.currentSessionId) {
-    if (message.type === 'status' || message.type === 'done' || message.type === 'session' || message.type === 'message') {
-      scheduleSessionsRefresh();
-    }
+  if (!message.sessionId) return;
+
+  if (message.type === 'chunk' || message.type === 'tool' || message.type === 'route'
+    || message.type === 'done' || message.type === 'error' || message.type === 'status') {
+    pulseSidebarCanvas(message.type);
+  }
+
+  const runtime = runtimeFor(message.sessionId);
+  // 会话删除：清理 runtime / 缓存 / 进行中的请求。
+  if (message.type === 'session' && message.data?.deleted) {
+    const wasActive = state.displayedSessionId === message.sessionId || state.desiredSessionId === message.sessionId;
+    abortSessionRequests(message.sessionId);
+    state.sessionRuntime.delete(message.sessionId);
+    state.messageCache.delete(message.sessionId);
+    if (wasActive) clearChat();
+    scheduleSessionsRefresh();
     return;
   }
-  switch (message.type) {
-    case 'status': {
-      const status = message.data?.status;
-      if (state.currentSession && status) {
-        state.currentSession.status = status;
-        applySessionMode();
-      }
-      setChatSub(status);
-      if (status === 'queued') {
-        setUserMessageStatus(message.turnId, '已排队，等待当前轮结束', 'muted');
-      } else if (status === 'running') {
-        if (message.data?.stage === 'agent-recovered') {
-          toast('Agent 会话已恢复，已重新关联当前 X 会话');
-        }
-        setUserMessageStatus(
-          message.turnId,
-          message.data?.stage === 'appended' ? '已追加到当前轮' : '已发送，Agent 处理中',
-          'active',
-        );
-      } else if (status === 'waiting') {
-        setUserMessageStatus(message.turnId, '等待你的操作', 'warn');
-      } else if (status === 'done') {
-        setUserMessageStatus(message.turnId, '已完成', 'ok');
-      } else if (status === 'error') {
-        setUserMessageStatus(message.turnId, '执行失败', 'error');
-      }
-      if (status === 'done' || status === 'error' || status === 'frozen') scheduleSessionsRefresh();
-      break;
-    }
-    case 'session':
-      if (message.data?.deleted) {
-        if (state.currentSessionId === message.sessionId) clearChat();
-        scheduleSessionsRefresh();
-      } else if (state.currentSessionId === message.sessionId) {
-        state.currentSession = { ...(state.currentSession || {}), ...message.data };
-        if (message.data?.title) $('chatTitle').textContent = message.data.title;
-        if (typeof message.data?.target === 'string') {
-          renderTargetOptions(state.capabilities);
-          $('target').value = preferredTarget(message.sessionId);
-        }
-        scheduleSessionsRefresh();
-      }
-      break;
-    case 'route': {
-      if (message.turnId) state.routeByTurn.set(message.turnId, message.data);
-      showRoute(message.data);
-      const kind = message.data?.kind;
-      setUserMessageStatus(
-        message.turnId,
-        kind === 'peer' ? '已路由到对端，等待 Agent 接收' : kind === 'local' ? '已路由到本机 Agent' : '路由失败',
-        kind === 'user' ? 'error' : 'active',
-      );
-      break;
-    }
-    case 'message':
-      if (message.data.role === 'peer') {
-        appendMessage('peer', message.data.content || '', { createdAt: message.at });
-      }
-      scheduleSessionsRefresh();
-      break;
-    case 'chunk': {
-      if (message.turnId) state.assistantTurnId = message.turnId;
-      const assistant = ensureAssistant();
-      applyAgentColor(assistant, agentForTurn(state.assistantTurnId));
-      appendChunk(message.data.kind, message.data.text);
-      break;
-    }
-    case 'tool': {
-      if (message.turnId) state.assistantTurnId = message.turnId;
-      const assistant = ensureAssistant();
-      applyAgentColor(assistant, agentForTurn(state.assistantTurnId));
-      appendTool(message.data);
-      break;
-    }
-    case 'question':
-      if (message.data?.questionId === 'route') {
-        appendMessage('system', `需要指定执行者：${message.data.text || ''}`);
-      } else {
-        legacyInteraction('question', message.data);
-      }
-      break;
-    case 'permission':
-      legacyInteraction('permission', message.data);
-      break;
-    case 'done': {
-      setUserMessageStatus(message.turnId, '已完成', 'ok');
-      if (message.turnId) state.assistantTurnId = message.turnId;
-      const el = ensureAssistant();
-      applyAgentColor(el, agentForTurn(state.assistantTurnId));
-      const serverText = message.data?.text || '';
-      if (serverText && serverText.length >= state.assistantText.length) {
-        state.assistantText = serverText;
-      }
-      flushAssistantRender(el);
-      updateProcessSummary(el, true);
-      el.classList.remove('streaming');
-      const doneAgent = agentForTurn(message.turnId) || message.data?.agent || null;
-      const doneText = message.data?.text || state.assistantText;
-      let added = false;
-      if (message.turnId && doneText && !state.sessionMessages.some((item) => item.role === 'assistant' && item.turnId === message.turnId)) {
-        state.sessionMessages.push({
-          role: 'assistant',
-          content: doneText,
-          agent: doneAgent,
-          turnId: message.turnId,
-          createdAt: Date.now(),
-        });
-        added = true;
-      }
-      if (doneAgent?.key) {
-        state.sessionAgents.set(doneAgent.key, doneAgent);
-        const summary = state.sessionAgentSummaries.get(doneAgent.key);
-        state.sessionAgentSummaries.set(doneAgent.key, {
-          identity: doneAgent,
-          count: (summary?.count || 0) + (added ? 1 : 0),
-        });
-      }
-      // Keep the final assistant bubble at the bottom to match updated_at order.
-      messagesEl.appendChild(el);
-      scrollMessagesToBottom();
-      state.assistantEl = null;
-      state.assistantText = '';
-      state.assistantTurnId = null;
-      scheduleSessionsRefresh();
-      break;
-    }
-    case 'error':
-      if (state.assistantEl) state.assistantEl.classList.remove('streaming');
-      setUserMessageStatus(message.turnId, `失败：${message.data.message || 'error'}`, 'error');
-      appendMessage('error', message.data.message || 'error');
-      scheduleSessionsRefresh();
-      break;
-    default:
-      break;
+  // 加载期间所有目标会话事件先缓冲，快照渲染后统一 drain。
+  if (runtime.phase === 'loading') {
+    bufferSessionEvent(runtime, message);
+    return;
+  }
+  const change = applySessionEvent(runtime, message);
+  renderSessionEvent(runtime, change);
+  if (message.type === 'status' || message.type === 'done' || message.type === 'session' || message.type === 'message' || message.type === 'error') {
+    scheduleSessionsRefresh();
   }
 }
 
@@ -2002,6 +2778,7 @@ function renderTargetOptions(entries) {
 
 function renderCapabilities(entries) {
   state.capabilities = entries;
+  syncSidebarCanvasStats();
   renderTargetOptions(entries);
   const box = $('capabilities');
   box.innerHTML = '';
@@ -2091,7 +2868,6 @@ async function verifyToken(token) {
   return data;
 }
 
-$('newSession').onclick = createSession;
 $('renameSessionBtn').onclick = () => {
   if (editingSessionTitle) void commitSessionRename();
   else beginSessionRename();
@@ -2130,19 +2906,24 @@ $('mobileSessionDetails').onclick = () => {
   closeMobileAgentSheet();
   setSidebarOpen(true);
 };
+$('sidebarToggle').onclick = () => setSidebarOpen(!document.body.classList.contains('sidebar-open'));
 $('sidebarBackdrop').onclick = () => setSidebarOpen(false);
 window.addEventListener('resize', () => {
   if (window.innerWidth > 860) setSidebarOpen(false);
 });
 
 for (const button of document.querySelectorAll('.session-scope-tabs button')) {
+  button.setAttribute('aria-selected', button.classList.contains('active') ? 'true' : 'false');
   button.onclick = () => {
     state.sessionScope = button.dataset.scope;
     for (const item of document.querySelectorAll('.session-scope-tabs button')) {
       item.classList.toggle('active', item === button);
+      item.setAttribute('aria-selected', item === button ? 'true' : 'false');
     }
     applySessionMode();
     scheduleSessionsRefresh(0);
+    // 小屏切换范围后收起侧栏，直接回到会话列表。
+    if (window.innerWidth <= 860) setSidebarOpen(false);
   };
 }
 
@@ -2202,16 +2983,21 @@ async function submitMessage(mode = 'queue') {
     turnId,
   });
   if (!sent) return;
+  const createdAt = Date.now();
+  const statusText = effectiveMode === 'append' ? '已追加到当前轮' : '已提交';
   appendMessage('user', outgoingText, {
+    sessionId,
     turnId,
-    createdAt: Date.now(),
-    status: effectiveMode === 'append' ? '已追加到当前轮' : '已提交',
+    createdAt,
+    status: statusText,
   });
-  scrollMessagesToBottom(true);
-  if (effectiveMode !== 'append') {
-    state.assistantEl = null;
-    state.assistantText = '';
+  const runtime = runtimeFor(sessionId);
+  if (runtime) {
+    // 乐观消息也进入 runtime，后续快照合并时按 turnId + 内容去重。
+    runtime.messages.push({ role: 'user', content: outgoingText, turnId, createdAt, status: statusText });
+    if (effectiveMode !== 'append') runtime.activeTurnId = turnId;
   }
+  scrollMessagesToBottom(true);
   $('routeInfo').classList.add('hidden');
   clearQuote();
   input.value = '';
@@ -2223,10 +3009,6 @@ $('composer').onsubmit = async (event) => {
 };
 
 $('cancelQuote').onclick = clearQuote;
-$('appendBtn').onclick = () => {
-  if ($('appendBtn').disabled) return;
-  void submitMessage('append');
-};
 
 function currentTargetIdentity() {
   const raw = $('target').value.trim();
@@ -2361,16 +3143,16 @@ async function selectMention(identity) {
   closeMentionPanel();
   let messages = [];
   try {
-    const data = await api(
+    const data = await sessionRequest(sessionId, `agent-messages:${identity.key}`, (signal) => api(
       `/api/sessions/${encodeURIComponent(sessionId)}/agent-messages?agentKey=${encodeURIComponent(identity.key)}&limit=100`,
-      { signal: state.sessionAbortController?.signal },
-    );
+      { signal },
+    ));
     messages = data.messages || [];
   } catch (error) {
-    if (error.name === 'AbortError' || state.currentSessionId !== sessionId) return;
+    if (error.name === 'AbortError' || state.desiredSessionId !== sessionId) return;
     messages = state.sessionMessages.filter((message) => message.role === 'assistant' && message.agent?.key === identity.key);
   }
-  if (state.currentSessionId !== sessionId) return;
+  if (state.desiredSessionId !== sessionId) return;
   const history = messages
     .map((message, index) => {
       const time = message.createdAt ? new Date(message.createdAt).toLocaleString('zh-CN', { hour12: false }) : '-';
@@ -2426,7 +3208,8 @@ $('input').addEventListener('keydown', (event) => {
   if (mentionKeydown(event)) return;
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
-    if (!$('appendBtn').disabled) void submitMessage('append');
+    if (state.currentSession?.status === 'running') void submitMessage('append');
+    else $('composer').requestSubmit();
     return;
   }
   if (event.key === 'Enter' && !event.shiftKey) {

@@ -4,13 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>X · 管理端验证</title>
-<link rel="stylesheet" href="styles.css?v=17">
+<link rel="icon" type="image/svg+xml" href="x-icon.svg?v=1">
+<link rel="stylesheet" href="styles.css?v=19">
 <script src="theme.js?v=2"></script>
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
-    <span class="logo">X</span>
+    <span class="logo" aria-hidden="true"><canvas id="brandCanvas" width="40" height="40"></canvas></span>
     <div>
       <div class="title">X 管理端</div>
       <div class="sub">管理 Token 验证</div>
@@ -40,6 +41,7 @@
   </form>
 </main>
 
+<script src="brand-canvas.js?v=1"></script>
 <script src="admin-login.js"></script>
 </body>
 </html>

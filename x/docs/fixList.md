@@ -807,3 +807,86 @@
 - [x] FIX-068 发送前自动对齐会话模型
 - [x] FIX-069 catalog 空结果可见化
 - [x] 回归：agentBot `npm test` 10/10；X `tsc --noEmit` + 临时实例 E2E
+
+## Round 26（Web 会话运行时完整收敛）
+
+### FIX-070: Round 24 只完成止血，非当前会话流式事件未进入 runtime
+
+**File**: `web/app.js`, `web/chat.html`, `docs/x-web-session-runtime-design.md`
+
+**Problem**: Round 24 引入了 `SessionRuntime` 雏形，但仍保留全局 `assistantEl/assistantText/assistantTurnId`；非当前会话的 `chunk/tool/done` 只更新 route/status，不累积 assistant run，切回时流式内容会丢失；`done` 仍可能 append 已存在节点；加载期间事件 replay 未处理“快照已吸收部分 chunk”导致文本重复；请求仍共用单个 AbortController 与 `sessionLoadingId`，重连则直接重新 `selectSession`。
+
+**Fix**: 按 `docs/x-web-session-runtime-design.md` 完整落地：
+- `desiredSessionId / displayedSessionId` 分离，移除全局 assistant 单例；
+- `applySessionEvent` 只更新 runtime，`renderSessionEvent` 只渲染 displayed 会话；
+- assistant run 严格按 `sessionId + turnId` 绑定，`settledTurns` 拦截迟到事件，重复 done 幂等；
+- 加载期间 pendingEvents 缓冲 + 快照后 drain，按文本后缀跳过已被快照吸收的 chunk；
+- 请求按 `${sessionId}:${requestName}` 复用 Promise，切换仅中止旧会话，epoch 校验淘汰旧响应；
+- SessionSnapshot Cache 带容量上限；切换前保存滚动位置；
+- 重连改为 `revalidateSession` 增量校准，断线中止在途请求。
+
+### Round 26 清单
+
+- [x] FIX-070 desired/displayed 分离与 assistant run 会话隔离
+- [x] FIX-070 非当前会话事件只更新 runtime、不碰 DOM
+- [x] FIX-070 请求去重 + epoch + 切换中止旧会话
+- [x] FIX-070 加载期间事件缓冲、去重 drain、超限全量校准
+- [x] FIX-070 done 幂等、迟到事件拦截、keyed DOM
+- [x] FIX-070 滚动位置按会话保存恢复
+- [x] FIX-070 重连增量校准
+- [x] 验证：`tests/web-session-runtime.e2e.py`（Playwright）10 个并发切换场景通过；`tsc --noEmit` 通过
+- [ ] 已知环境问题：`npm test` 因缺失 `@rollup/rollup-linux-x64-gnu` 无法启动；补装后 205 用例 204 通过，`access.test.ts` 新增 profile 用例返回 400（与本次前端改动无关）
+
+## Round 27（Web 会话入口与发送交互收敛）
+
+### FIX-071: 会话列表空态不能直接新建
+
+**File**: `web/app.js`, `web/chat.html`, `web/styles.css`
+
+**Problem**: 没有会话时列表显示不可点击的“暂无会话”；新建会话依赖主区单独一行按钮。
+
+**Fix**: 本地会话列表最左侧固定展示“＋ 新建会话”Tab，点击直接 `POST /api/sessions` 并选中新会话；会话弹层顶部同样提供创建入口。远端接入不展示创建入口，空态显示“暂无远端会话”。
+
+### FIX-072: 会话范围切换占用主区整行，小屏入口缺失
+
+**File**: `web/chat.html`, `web/app.js`, `web/styles.css`
+
+**Problem**: `session-dock-top` 同时放范围切换和新建按钮，占用主区空间；小屏只能通过 Agent 弹层的“会话详情”间接触发侧栏。
+
+**Fix**: 删除整行 `session-dock-top` 与 `#newSession`；范围切换移到左侧侧栏顶部；顶部新增小屏“会话”按钮打开侧栏；小屏侧栏改为从 topbar 下方展开，并修复 `.layout` 动画持久化 transform 导致的 stacking context 问题（遮罩盖住侧栏）。
+
+### FIX-073: 顶部名称统一
+
+**File**: `web/chat.html`, `web/web-login.html`, `web/app.js`, `tests/access.test.ts`
+
+**Fix**: 产品名称统一为“X”，同步更新页面标题与 `document.title`。
+
+### FIX-074: 发送 / 追加双按钮合并
+
+**File**: `web/chat.html`, `web/app.js`, `web/styles.css`
+
+**Fix**: 移除 `#appendBtn`，只保留 `#sendBtn`；会话运行中按钮文案变为“追加”并使用青绿色，结束后恢复“发送”；Enter 发送、Ctrl/⌘+Enter 追加到当前轮。
+
+### FIX-075: 左侧缺少实时态势图
+
+**File**: `web/sidebar-canvas.js`（新增）, `web/chat.html`, `web/styles.css`, `web/app.js`
+
+**Fix**: 左侧新增动态 Canvas 图表：中心 X 核心、Agent/Peer 轨道节点、流动虚线、雷达扫描、底部活动波形与粒子脉冲；实时读取 sessions/agents/peers/running 数量，WS 的 `chunk/tool/route/done/error/status` 触发粒子；支持 hover 视差、主题色适配、DPR、可见性/隐藏页暂停、`prefers-reduced-motion` 静态降级。
+
+### FIX-076: 品牌图标与浏览器 favicon 缺失
+
+**File**: `web/brand-canvas.js`（新增）, `web/x-icon.svg`（新增）, `web/chat.html`, `web/web-login.html`, `web/admin.html`, `web/admin-login.html`, `web/styles.css`
+
+**Fix**: 左上角 Logo 改为动态 Canvas 图标：渐变底 + 深色 X + 四端节点 + 旋转六边形 + 轨道光点 + 呼吸环，hover 加速；四个页面统一接入 `brand-canvas.js`。新增 `x-icon.svg` 作为 favicon，统一浏览器标签页图标。
+
+### Round 27 清单
+
+- [x] FIX-071 本地会话列表左侧新建 Tab（含会话弹层）
+- [x] FIX-071 远端接入无创建入口，空态提示“暂无远端会话”
+- [x] FIX-072 移除 session-dock-top 整行，范围切换移入侧栏
+- [x] FIX-072 小屏“会话”按钮 + 侧栏从 topbar 下方展开 + 遮罩层叠修复
+- [x] FIX-073 统一命名为“X”
+- [x] FIX-074 发送/追加单按钮与动态文案
+- [x] FIX-075 左侧动态 Canvas 态势图（暗色/春风主题适配）
+- [x] FIX-076 左上角动态 Canvas Logo + favicon（四个页面统一）
+- [x] 验证：`tests/web-session-runtime.e2e.py` 15 项（含 UI/Canvas/图标/小屏）通过；`tsc --noEmit` 通过；`access.test.ts` 23/24（剩余失败为既有 profile 校验问题）

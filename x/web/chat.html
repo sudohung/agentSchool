@@ -3,16 +3,17 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>X · Agent 协作节点</title>
-<link rel="stylesheet" href="styles.css?v=27">
+<title>X</title>
+<link rel="icon" type="image/svg+xml" href="x-icon.svg?v=1">
+<link rel="stylesheet" href="styles.css?v=31">
 <script src="theme.js?v=2"></script>
 </head>
 <body class="chat-page">
 <header class="topbar">
   <div class="brand">
-    <span class="logo">X</span>
+    <span class="logo" aria-hidden="true"><canvas id="brandCanvas" width="40" height="40"></canvas></span>
     <div>
-      <div class="title">Agent 协作节点</div>
+      <div class="title">X</div>
       <div class="sub" id="nodeInfo">未连接</div>
     </div>
   </div>
@@ -22,6 +23,7 @@
       <button type="button" data-theme-choice="spring" aria-pressed="false">春风</button>
       <button type="button" data-theme-choice="tech" aria-pressed="false">科技</button>
     </div>
+    <button id="sidebarToggle" class="ghost mobile-only" type="button" aria-label="打开会话侧栏" aria-expanded="false">会话</button>
     <button id="mobileAgentBtn" class="ghost mobile-only" type="button" aria-label="选择 Agent">Agent</button>
   </div>
 </header>
@@ -29,6 +31,19 @@
 <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
 <div id="chatView" class="layout">
   <aside class="sidebar">
+    <div class="sidebar-scope">
+      <div class="session-scope-tabs" role="tablist" aria-label="会话范围">
+        <button type="button" role="tab" data-scope="local" class="active" aria-selected="true">本地会话</button>
+        <button type="button" role="tab" data-scope="remote" aria-selected="false">远端接入</button>
+      </div>
+    </div>
+    <div class="sidebar-canvas-card">
+      <canvas id="sidebarCanvas" role="img" aria-label="Agent 协作网络实时视图"></canvas>
+      <div class="sidebar-canvas-hud">
+        <span class="canvas-live"><i></i>LIVE</span>
+        <span id="canvasStats">0 agents · 0 peers</span>
+      </div>
+    </div>
     <div class="sidebar-current">
       <div class="section-label">当前会话</div>
       <div class="chat-title-row">
@@ -67,13 +82,6 @@
 
   <main class="chat">
     <div class="session-dock">
-      <div class="session-dock-top">
-        <div class="session-scope-tabs">
-          <button type="button" data-scope="local" class="active">本机会话</button>
-          <button type="button" data-scope="remote">远端接入</button>
-        </div>
-        <button id="newSession" class="primary compact" type="button">＋ 新建会话</button>
-      </div>
       <div class="session-strip-wrap">
         <div id="sessionList" class="session-list session-strip"></div>
         <button id="sessionMoreBtn" class="session-more hidden" type="button" title="查看全部会话">…</button>
@@ -94,8 +102,7 @@
     <form id="composer" class="composer">
       <textarea id="input" rows="2" placeholder="输入任务，Enter 发送，Shift+Enter 换行；输入 @ 引用历史 Agent"></textarea>
       <div id="mentionPanel" class="mention-panel hidden"></div>
-      <button id="appendBtn" class="ghost" type="button" title="追加到当前轮" disabled>追加</button>
-      <button class="primary" type="submit">发送</button>
+      <button id="sendBtn" class="primary" type="submit" title="发送消息">发送</button>
     </form>
   </main>
 </div>
@@ -133,6 +140,8 @@
 
 <div id="toast" class="toast hidden"></div>
 <script src="md5.js?v=1"></script>
-<script src="app.js?v=36"></script>
+<script src="brand-canvas.js?v=1"></script>
+<script src="sidebar-canvas.js?v=1"></script>
+<script src="app.js?v=40"></script>
 </body>
 </html>

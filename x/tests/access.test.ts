@@ -88,7 +88,7 @@ describe('access layer', () => {
 
     const cookie = login.headers.get('set-cookie')?.split(';')[0] || '';
     const chat = await fetch(`${base}/`, { headers: { cookie } });
-    expect(await chat.text()).toContain('Agent 协作节点');
+    expect(await chat.text()).toContain('<div class="title">X</div>');
   });
 
   it('appends a follow-up to the active local turn without creating a new turn', async () => {
@@ -455,7 +455,7 @@ describe('web/admin port separation', () => {
     const adminUi = await (await fetch(`${adminBase}/admin.html`)).text();
     expect(webPage).toContain('进入接入端');
     expect(webPage).toContain('web-login.js');
-    expect(webApp).toContain('Agent 协作节点');
+    expect(webApp).toContain('<div class="title">X</div>');
     expect(adminPage).toContain('X 管理端');
     expect(adminPage).toContain('验证并进入');
     expect(adminUi).toContain('id="adminContent"');
