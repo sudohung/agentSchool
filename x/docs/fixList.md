@@ -1033,3 +1033,18 @@
 - [x] FIX-090（P3）peer listen 就绪语义
 - [x] FIX-091（P3）close 等待远端确认
 - [x] 本轮 P3 已修复并验证：`npm run typecheck` + `npm test`；`npm run smoke:peer` 通过；Docker smoke 通过
+
+## Round 30（追加提问后 agent 回复落底）
+
+### FIX-092: 追加提问后 agent 气泡停在用户消息上方
+
+**File**: `src/store/dao.ts`, `web/app.js`, `tests/store.test.ts`
+
+**Problem**: `a0c4381` 重写分页/前端渲染时丢了 Round 9 的“done 时把 assistant 气泡移动到末尾”，同时 `listPage`/`listForDisplay` 先按 turn 排序再按 `updated_at`，导致 turn 内追加的 user 消息被排到 assistant 后面，页面上 agent 回复停在追加提问上方。
+
+**Fix**: 展示顺序在 turn 内恢复“user/peer 在前、assistant 在后”，再按 `updated_at`/`seq`；前端追加提问插入当前 assistant 气泡之前，done 时再把最终 assistant 气泡移动到消息列表末尾。新增/修正 store 单测覆盖“assistant 已完成后又追加 user”的场景。
+
+### Round 30 清单
+
+- [x] FIX-092 追加提问后 agent 回复保持在最下面
+- [x] `npx vitest run` 全量通过（215 tests）

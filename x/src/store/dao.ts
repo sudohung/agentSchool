@@ -652,6 +652,7 @@ export class MessageStore {
          ORDER BY
            COALESCE(turn_started_at, created_at) ASC,
            turn_order_key ASC,
+           CASE WHEN role = 'assistant' THEN 1 ELSE 0 END ASC,
            COALESCE(updated_at, created_at) ASC,
            seq ASC`,
       )
@@ -726,6 +727,7 @@ export class MessageStore {
            ORDER BY
              COALESCE(t.started_at, m.created_at) ASC,
              COALESCE(t.id, m.turn_id, '') ASC,
+             CASE WHEN m.role = 'assistant' THEN 1 ELSE 0 END ASC,
              COALESCE(m.updated_at, m.created_at) ASC,
              m.seq ASC
            LIMIT ?`,

@@ -1975,7 +1975,13 @@ function appendMessage(role, text, options = {}) {
   if (options.fragment) {
     options.fragment.appendChild(el);
   } else {
-    messagesEl.appendChild(el);
+    const before = options.beforeEl;
+    if (before?.isConnected && before.parentElement === messagesEl) {
+      // 追加提问时插到当前 assistant 气泡之前，保证 agent 回复始终在最下面。
+      messagesEl.insertBefore(el, before);
+    } else {
+      messagesEl.appendChild(el);
+    }
     if (messageSessionId && messageSessionId === state.displayedSessionId) scrollMessagesToBottom();
   }
   return el;
@@ -2688,6 +2694,11 @@ function renderSessionEvent(runtime, change) {
           updateProcessSummary(el, true);
           el.classList.remove('streaming');
           runtime.assistantEls.set(turnId, el);
+          // agent 回复完成后，按最后更新时间把最终气泡落到底部；
+          // 追加的 user 消息已插到它前面，这里保证顺序与服务端展示一致。
+          if (el.parentElement !== messagesEl || messagesEl.lastElementChild !== el) {
+            messagesEl.appendChild(el);
+          }
         }
         runtime.assistantRuns.delete(assistantKey(runtime.id, turnId));
       }
@@ -3139,8 +3150,9 @@ async function submitMessage(mode = 'queue') {
   if (effectiveMode === 'append' && state.currentSession?.status !== 'running') {
     return toast('当前没有执行中的轮次');
   }
+  const runtime = runtimeFor(sessionId);
   const turnId = effectiveMode === 'append'
-    ? state.currentSession?.turnId || randomId()
+    ? state.currentSession?.turnId || runtime?.activeTurnId || randomId()
     : randomId();
   const target = $('target').value.trim();
   const outgoingText = state.quote ? quotePrompt(state.quote, text) : text;
@@ -3155,16 +3167,25 @@ async function submitMessage(mode = 'queue') {
   if (!sent) return;
   const createdAt = Date.now();
   const statusText = effectiveMode === 'append' ? '已追加到当前轮' : '已提交';
+  const assistantEl = effectiveMode === 'append'
+    ? runtime?.assistantEls.get(turnId) || runtime?.assistantEls.get(runtime?.activeTurnId || '') || null
+    : null;
   appendMessage('user', outgoingText, {
     sessionId,
     turnId,
     createdAt,
     status: statusText,
+    beforeEl: assistantEl,
   });
-  const runtime = runtimeFor(sessionId);
   if (runtime) {
     // 乐观消息也进入 runtime，后续快照合并时按 turnId + 内容去重。
-    runtime.messages.push({ role: 'user', content: outgoingText, turnId, createdAt, status: statusText });
+    const entry = { role: 'user', content: outgoingText, turnId, createdAt, status: statusText };
+    const assistantIndex = runtime.messages.findIndex(
+      (message) => message.role === 'assistant' && message.turnId === turnId,
+    );
+    // 追加提问始终排在当前 agent 回复之前，和服务端展示顺序保持一致。
+    if (assistantIndex >= 0) runtime.messages.splice(assistantIndex, 0, entry);
+    else runtime.messages.push(entry);
     if (effectiveMode !== 'append') runtime.activeTurnId = turnId;
   }
   scrollMessagesToBottom(true);

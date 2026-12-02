@@ -103,14 +103,14 @@ describe('store', () => {
     expect(store.messages.listForDisplay(session.id).map((message) => message.content)).toEqual(['u1', 'u2', 'a1', 'u3', 'a2']);
   });
 
-  it('keeps assistant before a later appended user when assistant was finalized first', async () => {
+  it('keeps assistant after a later appended user message in the same turn', async () => {
     const session = store.sessions.create({ ownerNode: 'x-a' });
     const turn = store.turns.create({ id: 'turn-final-before-append', sessionId: session.id });
     store.messages.append({ sessionId: session.id, role: 'user', content: 'u1', traceId: 't', turnId: turn.id });
     store.messages.append({ sessionId: session.id, role: 'assistant', content: 'a1', traceId: 't', turnId: turn.id, status: 'done' });
     await new Promise((resolve) => setTimeout(resolve, 2));
     store.messages.append({ sessionId: session.id, role: 'user', content: 'u2', traceId: 't', turnId: turn.id });
-    expect(store.messages.listForDisplay(session.id).map((message) => message.content)).toEqual(['u1', 'a1', 'u2']);
+    expect(store.messages.listForDisplay(session.id).map((message) => message.content)).toEqual(['u1', 'u2', 'a1']);
   });
 
   it('keeps the longest turn output and clears parts only explicitly', () => {
