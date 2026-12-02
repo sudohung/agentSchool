@@ -31,6 +31,8 @@ export function syncProfiles({ roleRegistry, configDir }) {
                 baseUrl: meta.baseUrl || BotConfig.getOpencodeBaseUrl(),
                 // X 的 provider 是「执行后端」，不是 opencode 的模型供应商。
                 provider: 'opencode',
+                password: meta.password || process.env.OPENCODE_PASSWORD || undefined,
+                version: meta.version || undefined,
                 // opencode 需要完整的 "provider/model" 字符串。
                 model: normalizeModel(role.model),
                 workdir: meta.directory || BotConfig.getOpencodeDirectory() || undefined,
@@ -69,11 +71,13 @@ function normalizeModel(spec) {
 }
 
 function normalizeInstance(raw) {
-    if (!raw) return { baseUrl: '', directory: '' };
-    if (typeof raw === 'string') return { baseUrl: raw, directory: '' };
+    if (!raw) return { baseUrl: '', directory: '', password: '', version: '' };
+    if (typeof raw === 'string') return { baseUrl: raw, directory: '', password: '', version: '' };
     return {
         baseUrl: raw.baseUrl || '',
         directory: raw.directory || '',
+        password: raw.password || '',
+        version: raw.version || '',
     };
 }
 

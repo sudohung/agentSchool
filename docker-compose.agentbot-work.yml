@@ -1,0 +1,60 @@
+name: agentbot-work
+
+services:
+  agentbot:
+    build:
+      context: ./agentBot
+      dockerfile: Dockerfile
+    image: agent-bot:agentbot-work
+    container_name: agentbot-work
+    restart: unless-stopped
+    ports:
+      - "8082:8081"
+      - "8083:8083"
+      - "8790:8790"
+    env_file:
+      - ./agentBot/.env
+      - /root/.config/agentConfig/feishu.env
+    environment:
+      - ADMIN_PORT=8081
+      - MCP_PORT=8083
+      - X_PEER_ENABLED=1
+    volumes:
+      - ./agentBot/config:/app/config
+    networks:
+      - agentbot-work
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  x:
+    build:
+      context: ./x
+      dockerfile: Dockerfile
+    image: x-agent-net:agentbot-work
+    container_name: x-agentbot-work
+    restart: unless-stopped
+    ports:
+      - "8788:8788"
+      - "8789:8789"
+    environment:
+      - X_CONFIG_DIR=/app/config
+      - X_WEB_DIR=/app/web
+      - X_ADMIN_PORT=8789
+    volumes:
+      - ./x/config:/app/config
+      - x-data:/app/data
+    networks:
+      - agentbot-work
+    depends_on:
+      - agentbot
+
+networks:
+  agentbot-work:
+    name: agentbot-work
+
+volumes:
+  x-data:
+    name: agentbot-work-x-data
