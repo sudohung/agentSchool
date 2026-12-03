@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { loadConfig, ensureRuntimeDirs, type PeerConfig } from './config/config';
 import { PeerConfigStore } from './config/peerConfigStore';
 import { ProfileConfigStore } from './config/profileConfigStore';
+import { GoalConfigStore } from './goal/goalConfig';
 import { createFileLogger, defaultLogDir } from './logging/fileLogger';
 import { errorFields } from './logger';
 import { generateIdentity, fingerprintOfPublicKey } from './connection/crypto';
@@ -237,7 +238,8 @@ async function cmdServe(): Promise<void> {
         logger,
       })
     : undefined;
-  const node = createXNode(config, { store, logger, persistence });
+  const goalConfigs = new GoalConfigStore(join(config.configDir, 'goal.json'), logger);
+  const node = createXNode(config, { store, logger, persistence, goalConfigStore: goalConfigs });
   const webDir = resolve(process.env.X_WEB_DIR ?? resolve(process.cwd(), 'web'));
   const peerConfigs = new PeerConfigStore(join(config.configDir, 'peers.json'));
   const profileConfigs = new ProfileConfigStore(join(config.configDir, 'profiles.json'));
@@ -248,6 +250,8 @@ async function cmdServe(): Promise<void> {
     pool: node.pool,
     registry: node.registry,
     sessions: node.sessions,
+    goals: node.goals,
+    goalConfigs,
     peers: node.peers,
     peerConfigs,
     profileConfigs,

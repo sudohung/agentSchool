@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { resolveRouting, resolveTransport, type XConfig } from '../config/config';
 import { fingerprintOfPublicKey } from '../connection/crypto';
 import { NonceStore } from '../connection/nonceStore';
@@ -11,6 +12,8 @@ import { OpenAiLlmDecider } from '../decision/llm';
 import { createLogger, type Logger } from '../logger';
 import { AgentPool, type AgentClient } from '../pool/pool';
 import { SessionManager, type PeerTransport } from '../session/sessionManager';
+import { GoalConfigStore } from '../goal/goalConfig';
+import { GoalManager } from '../goal/goalManager';
 import { InlinePersistence } from '../persistence/inline';
 import type { OutboxPersistence } from '../persistence/types';
 import type { Store } from '../store/dao';
@@ -23,6 +26,7 @@ export interface XNodeOptions {
   features?: string[];
   kind?: string;
   persistence?: OutboxPersistence;
+  goalConfigStore?: GoalConfigStore;
   sessionOptions?: {
     executionTimeoutMs?: number;
     openTimeoutMs?: number;
@@ -36,6 +40,7 @@ export interface XNode {
   registry: CapabilityRegistry;
   router: Router;
   sessions: SessionManager;
+  goals: GoalManager;
   peers: PeerManager;
   persistence: OutboxPersistence;
   manifest: XAgentManifest;
@@ -125,6 +130,18 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     openTimeoutMs: options.sessionOptions?.openTimeoutMs,
   });
 
+  const goalConfigStore = options.goalConfigStore
+    ?? new GoalConfigStore(join(config.configDir, 'goal.json'), logger);
+  goalConfigStore.ensure();
+  const goals = new GoalManager({
+    nodeId: config.nodeId,
+    sessions,
+    pool,
+    store: options.store,
+    configStore: goalConfigStore,
+    logger,
+  });
+
   peerManager = new PeerManager({
     nodeId: config.nodeId,
     identity: config.identity,
@@ -210,6 +227,7 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     registry,
     router,
     sessions,
+    goals,
     peers: peerManager,
     persistence,
     manifest,
@@ -230,6 +248,7 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
           lastSeen: 0,
         });
       }
+      goals.recoverOnBoot();
       pool.start();
       sessions.start();
       peerManager?.start();
@@ -241,6 +260,7 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     async stop() {
       started = false;
       manifest.stop();
+      await goals.stop();
       await peerManager?.stop();
       sessions.stop();
       await persistence.close();

@@ -83,6 +83,8 @@ const state = {
   quote: null,
   reconnectTimer: null,
   manualClose: false,
+  // 目标模式：下一次发送用于创建目标，而不是普通对话。
+  goalMode: false,
 };
 
 // 兼容既有调用：currentSessionId 始终表示“用户希望查看的会话”。
@@ -124,6 +126,7 @@ function createSessionRuntime(id) {
     stickToBottom: true,
     lastError: '',
     lastUpdatedAt: 0,
+    goal: null,
   };
 }
 
@@ -921,10 +924,14 @@ function applySessionMode() {
   const remote = state.currentSession?.channel === 'peer';
   const frozen = state.currentSession?.status === 'frozen';
   const running = ['running', 'queued', 'waiting'].includes(state.currentSession?.status);
+  const goal = currentGoalForSession(state.currentSessionId);
+  const goalActive = isGoalActive(goal);
   $('target').classList.toggle('hidden', remote);
-  $('target').disabled = remote || frozen || running;
+  $('target').disabled = remote || frozen || running || goalActive;
   syncTargetPickerState();
-  $('target').title = running ? '当前会话有进行中的内容，结束后可切换执行者' : '选择执行者';
+  $('target').title = goalActive
+    ? '目标执行中，执行者已固定'
+    : running ? '当前会话有进行中的内容，结束后可切换执行者' : '选择执行者';
   $('remoteSessionBadge').classList.toggle('hidden', !remote);
   $('remoteSessionBadge').textContent = frozen ? '远端已删除 · 已冻结' : '远端会话';
   $('abortBtn').disabled = frozen;
@@ -933,17 +940,164 @@ function applySessionMode() {
   const sendButton = $('sendBtn');
   if (sendButton) {
     sendButton.disabled = frozen;
-    sendButton.textContent = canAppend ? '追加' : '发送';
-    sendButton.title = canAppend ? '追加到当前轮（Ctrl / ⌘ + Enter）' : '发送消息';
-    sendButton.classList.toggle('is-append', canAppend);
+    if (state.goalMode) {
+      sendButton.textContent = '开始目标';
+      sendButton.title = '以目标模式发送：自动评审并循环完善';
+    } else if (goalActive) {
+      sendButton.textContent = '补充';
+      sendButton.title = '作为目标补充内容，在下一轮纳入';
+    } else {
+      sendButton.textContent = canAppend ? '追加' : '发送';
+      sendButton.title = canAppend ? '追加到当前轮（Ctrl / ⌘ + Enter）' : '发送消息';
+    }
+    sendButton.classList.toggle('is-append', !state.goalMode && !goalActive && canAppend);
   }
   $('input').disabled = frozen;
   $('input').placeholder = frozen
     ? '远端已删除，本会话已冻结；仅可删除本地副本'
-    : remote
-      ? `向 peer:${state.currentSession?.peerId || ''} 发送人工回复`
-      : '输入任务，Enter 发送，Shift+Enter 换行';
+    : state.goalMode
+      ? '描述你要达成的目标，系统会自动评审并循环完善'
+      : goalActive
+        ? '目标进行中：发送内容将作为补充，在下一轮纳入'
+        : remote
+          ? `向 peer:${state.currentSession?.peerId || ''} 发送人工回复`
+          : '输入任务，Enter 发送，Shift+Enter 换行';
   renderBindingPanel();
+}
+
+
+// ==================== 目标功能（Goal Loop） ====================
+
+const GOAL_TERMINAL_STATUSES = new Set(['passed', 'exhausted', 'cancelled', 'interrupted', 'failed']);
+const GOAL_STRICTNESS_LABELS = { 1: '宽松', 2: '较宽松', 3: '标准', 4: '严格', 5: '极严' };
+const GOAL_STATUS_LABELS = {
+  pending: '准备中',
+  running: '执行中',
+  waiting_input: '等待你的操作',
+  judging: '评审中',
+  passed: '已达成',
+  exhausted: '未达线',
+  cancelled: '已取消',
+  interrupted: '已中断',
+  failed: '执行失败',
+};
+
+function currentGoalForSession(sessionId) {
+  if (!sessionId) return null;
+  return state.sessionRuntime.get(sessionId)?.goal || null;
+}
+
+function isGoalActive(goal) {
+  return Boolean(goal && !GOAL_TERMINAL_STATUSES.has(goal.status));
+}
+
+function goalStrictnessText(goal) {
+  const level = Number(goal?.strictness) || 0;
+  return goal?.strictnessLabel || GOAL_STRICTNESS_LABELS[level] || `等级 ${level || '-'}`;
+}
+
+function renderGoalBar(runtimeArg) {
+  const bar = $('goalBar');
+  if (!bar) return;
+  const sessionId = runtimeArg?.id || state.displayedSessionId || state.desiredSessionId;
+  const goal = runtimeArg ? runtimeArg.goal : currentGoalForSession(sessionId);
+  if (!goal) {
+    bar.classList.add('hidden');
+    $('goalDetails').classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  $('goalBarTitle').textContent = `目标：${goal.goal || ''}`;
+  const parts = [
+    `#${goal.id}`,
+    GOAL_STATUS_LABELS[goal.status] || goal.status,
+    `严格度 ${goalStrictnessText(goal)}（通过线 ${goal.threshold}）`,
+    `第 ${goal.round || 0}/${goal.maxRounds || 0} 轮`,
+  ];
+  if (goal.lastVerdict && Number.isFinite(Number(goal.lastVerdict.score))) {
+    parts.push(`最近评分 ${goal.lastVerdict.score}`);
+  }
+  if (Number(goal.bestScore) >= 0) parts.push(`最佳 ${goal.bestScore}`);
+  $('goalBarMeta').textContent = parts.join(' · ');
+  const active = isGoalActive(goal);
+  const resumable = ['interrupted', 'failed', 'exhausted'].includes(goal.status);
+  $('goalCancelBtn').classList.toggle('hidden', !active);
+  $('goalResumeBtn').classList.toggle('hidden', !resumable);
+  $('goalDetailsBtn').classList.toggle('hidden', !goal.id);
+  if (!active) $('goalDetails').classList.add('hidden');
+}
+
+function renderGoalDetails(detail) {
+  const panel = $('goalDetails');
+  if (!panel || !detail) return;
+  const rounds = Array.isArray(detail.rounds) ? detail.rounds : [];
+  if (rounds.length === 0) {
+    panel.textContent = '暂无轮次记录（目标刚开始，等待第一轮执行）。';
+    return;
+  }
+  panel.innerHTML = rounds.map((round) => {
+    const verdict = round.verdict || null;
+    const scoreText = verdict ? `${verdict.score}/${detail.threshold}` : (round.error ? '执行失败' : '进行中');
+    const scoreClass = verdict ? (verdict.passed ? 'pass' : 'fail') : 'fail';
+    const lines = [];
+    if (verdict?.summary) lines.push(verdict.summary);
+    if (verdict?.reasons?.length) lines.push(`原因：\n${verdict.reasons.map((item, index) => `${index + 1}. ${item}`).join('\n')}`);
+    if (verdict?.missing?.length) lines.push(`缺口：${verdict.missing.join('；')}`);
+    if (verdict?.nextActions?.length) lines.push(`下一步：${verdict.nextActions.join('；')}`);
+    if (round.error) lines.push(`错误：${round.error}`);
+    return `<div class="goal-round">
+      <div class="goal-round-head">
+        <span class="goal-round-title">第 ${round.round} 轮</span>
+        <span class="goal-score ${scoreClass}">${escapeHtml(scoreText)}</span>
+      </div>
+      <div class="goal-round-body">${escapeHtml(lines.join('\n') || '（暂无评审详情）')}</div>
+    </div>`;
+  }).join('');
+}
+
+async function toggleGoalDetails() {
+  const panel = $('goalDetails');
+  if (!panel) return;
+  if (!panel.classList.contains('hidden')) {
+    panel.classList.add('hidden');
+    return;
+  }
+  const goal = currentGoalForSession(state.displayedSessionId || state.desiredSessionId);
+  if (!goal?.id) return;
+  panel.classList.remove('hidden');
+  panel.textContent = '加载中…';
+  try {
+    const data = await api(`/api/goals/${encodeURIComponent(goal.id)}`);
+    if (!panel.classList.contains('hidden')) renderGoalDetails(data.goal);
+  } catch (error) {
+    panel.textContent = `加载失败：${error.message}`;
+  }
+}
+
+function setGoalMode(enabled) {
+  state.goalMode = Boolean(enabled);
+  const button = $('goalBtn');
+  if (button) {
+    button.classList.toggle('active', state.goalMode);
+    button.setAttribute('aria-pressed', state.goalMode ? 'true' : 'false');
+  }
+  applySessionMode();
+  if (state.goalMode) $('input').focus();
+}
+
+function appendOptimisticGoalMessage(sessionId, content, status) {
+  const runtime = runtimeFor(sessionId);
+  if (!runtime) return;
+  const entry = { role: 'user', content, createdAt: Date.now(), status };
+  runtime.messages.push(entry);
+  if (runtime.id === state.displayedSessionId) {
+    appendMessage('user', content, {
+      sessionId,
+      createdAt: entry.createdAt,
+      status,
+    });
+    scrollMessagesToBottom(true);
+  }
 }
 
 function setSidebarOpen(open) {
@@ -1041,7 +1195,7 @@ async function loadOlderMessages() {
   }
 }
 
-const REPLAYABLE_EVENT_TYPES = new Set(['route', 'status', 'chunk', 'tool', 'question', 'permission', 'done', 'error']);
+const REPLAYABLE_EVENT_TYPES = new Set(['route', 'status', 'chunk', 'tool', 'question', 'permission', 'done', 'error', 'goal']);
 
 function mergeSnapshotMessages(base, incoming, oldestSeq) {
   if (!base.length) return [...incoming];
@@ -1101,7 +1255,10 @@ function buildStreamingRuns(runtime, previousRuns) {
 function applySessionSnapshot(runtime, { detail, page, agentData, interactions, bindings, activeBindingId }) {
   const previousRuns = new Map(runtime.assistantRuns);
   const pageMessages = page.messages || [];
-  if (detail) runtime.detail = detail;
+  if (detail) {
+    runtime.detail = detail;
+    runtime.goal = detail.goal || null;
+  }
   if (Array.isArray(bindings)) runtime.bindings = bindings;
   if (typeof activeBindingId === 'string' || activeBindingId === undefined) {
     runtime.activeBindingId = activeBindingId || '';
@@ -1417,6 +1574,7 @@ async function selectSession(sessionId, options = {}) {
   const runtime = runtimeFor(sessionId);
   const epoch = ++runtime.epoch;
   runtime.phase = 'loading';
+  $('goalDetails').classList.add('hidden');
   runtime.pendingEvents = [];
   runtime.needsResync = false;
   runtime.loadingOlder = false;
@@ -1485,6 +1643,7 @@ async function selectSession(sessionId, options = {}) {
     applySessionMode();
     renderRuntimeMessages(runtime);
     restoreRuntimeScroll(runtime);
+    renderGoalBar(runtime);
     rememberSessionMessages(sessionId, runtime.messages, runtime.hasMore, runtime.oldestSeq);
     renderInteractions();
     renderSessions();
@@ -1550,6 +1709,7 @@ async function revalidateSession(sessionId) {
     applySessionMode();
     renderRuntimeMessages(runtime);
     restoreRuntimeScroll(runtime);
+    renderGoalBar(runtime);
     rememberSessionMessages(sessionId, runtime.messages, runtime.hasMore, runtime.oldestSeq);
     renderInteractions();
     renderSessions();
@@ -1611,6 +1771,9 @@ function clearChat() {
   $('chatSessionId').title = '';
   setChatSub('');
   messagesEl.innerHTML = '<div class="empty">连接后新建会话开始</div>';
+  $('goalBar').classList.add('hidden');
+  $('goalDetails').classList.add('hidden');
+  setGoalMode(false);
   $('interactionPanel').classList.add('hidden');
   $('routeInfo').classList.add('hidden');
   renderInteractions();
@@ -1886,6 +2049,9 @@ function appendMessageTime(el, timestamp) {
 
 function appendMessage(role, text, options = {}) {
   if (!options.fragment) clearEmpty();
+  // 目标循环的自动轮次提示词只服务于模型，不进入用户可见消息流；
+  // 用户可见的是目标状态条与系统评审消息。
+  if (role === 'user' && typeof text === 'string' && /^\[目标·第\d+轮\]/.test(text)) return null;
   const runtime = options.sessionId ? runtimeFor(options.sessionId) : null;
   // keyed DOM：同一 message id / turnId 已存在时复用节点，避免重复挂载。
   const existing = runtime && options.messageId ? runtime.messageEls.get(options.messageId) : null;
@@ -2584,6 +2750,27 @@ function applySessionEvent(runtime, message) {
       change.messageEntry = entry;
       break;
     }
+    case 'goal': {
+      const goal = message.data?.goal || null;
+      runtime.goal = goal;
+      change.goal = goal;
+      change.goalEvent = message.event || '';
+      const entry = message.data?.message;
+      if (entry?.id && !runtime.messageIndex.has(entry.id)) {
+        const item = {
+          id: entry.id,
+          role: entry.role || 'system',
+          content: entry.content || '',
+          turnId: entry.turnId,
+          createdAt: Number(entry.createdAt) || Number(message.at) || Date.now(),
+        };
+        runtime.messages.push(item);
+        runtime.messageIndex.set(item.id, item);
+        change.messageEntry = item;
+        change.added = true;
+      }
+      break;
+    }
     default:
       break;
   }
@@ -2722,6 +2909,21 @@ function renderSessionEvent(runtime, change) {
         appendMessage('error', change.messageEntry.content, { sessionId: runtime.id });
       }
       scheduleSessionsRefresh();
+      break;
+    }
+    case 'goal': {
+      renderGoalBar(runtime);
+      applySessionMode();
+      if (change.messageEntry) {
+        appendMessage(change.messageEntry.role || 'system', change.messageEntry.content, {
+          createdAt: change.messageEntry.createdAt,
+          sessionId: runtime.id,
+          messageId: change.messageEntry.id,
+          turnId: change.messageEntry.turnId,
+          history: true,
+        });
+        scrollMessagesToBottom();
+      }
       break;
     }
     default:
@@ -3141,6 +3343,24 @@ async function submitMessage(mode = 'queue') {
       return;
     }
   }
+  const activeGoal = currentGoalForSession(sessionId);
+  if (state.goalMode) {
+    const goalText = state.quote ? quotePrompt(state.quote, text) : text;
+    const sent = send({ type: 'goal_start', sessionId, goal: goalText });
+    if (!sent) return;
+    setGoalMode(false);
+    clearQuote();
+    input.value = '';
+    return;
+  }
+  if (activeGoal && isGoalActive(activeGoal)) {
+    const sent = send({ type: 'goal_supplement', goalId: activeGoal.id, text });
+    if (!sent) return;
+    appendOptimisticGoalMessage(sessionId, text, '已记录补充，下一轮纳入');
+    clearQuote();
+    input.value = '';
+    return;
+  }
   // While a turn is running, a normal follow-up should reach the same
   // execution immediately instead of being silently queued behind it.
   const effectiveMode = mode === 'append' ||
@@ -3197,6 +3417,23 @@ async function submitMessage(mode = 'queue') {
 $('composer').onsubmit = async (event) => {
   event.preventDefault();
   await submitMessage('queue');
+};
+
+$('goalBtn').onclick = () => setGoalMode(!state.goalMode);
+
+$('goalDetailsBtn').onclick = () => void toggleGoalDetails();
+
+$('goalResumeBtn').onclick = () => {
+  const goal = currentGoalForSession(state.currentSessionId);
+  if (!goal?.id) return;
+  send({ type: 'goal_resume', goalId: goal.id });
+};
+
+$('goalCancelBtn').onclick = () => {
+  const goal = currentGoalForSession(state.currentSessionId);
+  if (!goal?.id) return;
+  if (!confirm('取消当前目标？已产生的最佳结果会保留。')) return;
+  send({ type: 'goal_cancel', goalId: goal.id });
 };
 
 $('cancelQuote').onclick = clearQuote;

@@ -86,7 +86,7 @@ async function api(path, options = {}) {
 }
 
 async function loadAll() {
-  await Promise.all([loadAdmin(), loadAgents(), loadTopology(), loadSecurity(), loadResources()]);
+  await Promise.all([loadAdmin(), loadAgents(), loadTopology(), loadSecurity(), loadResources(), loadGoalConfig(), loadGoals()]);
 }
 
 let totpSetupId = '';
@@ -579,6 +579,151 @@ async function loadAgents() {
   renderAgents(data.profiles || []);
 }
 
+
+// ==================== 目标验收（Goal Loop） ====================
+
+let goalConfigState = null;
+
+const GOAL_STATUS_TEXT = {
+  pending: '准备中',
+  running: '执行中',
+  waiting_input: '等待输入',
+  judging: '评审中',
+  passed: '已达成',
+  exhausted: '未达线',
+  cancelled: '已取消',
+  interrupted: '已中断',
+  failed: '失败',
+};
+
+function goalIsActive(status) {
+  return ['pending', 'running', 'waiting_input', 'judging'].includes(status);
+}
+
+async function loadGoalConfig() {
+  const data = await api('/api/admin/goal/config');
+  goalConfigState = data;
+  const config = data.config || {};
+  const judge = config.judge || {};
+  $('goalEnabled').checked = config.enabled !== false;
+  const profileSelect = $('goalJudgeProfile');
+  profileSelect.innerHTML = '';
+  for (const profile of data.profiles || []) {
+    const option = document.createElement('option');
+    option.value = profile.id;
+    option.textContent = `${profile.id}${profile.internal ? '（内置）' : ''}${profile.model ? ` · ${profile.model}` : ''}`;
+    profileSelect.appendChild(option);
+  }
+  if (judge.profileId && ![...profileSelect.options].some((option) => option.value === judge.profileId)) {
+    const option = document.createElement('option');
+    option.value = judge.profileId;
+    option.textContent = `${judge.profileId}（未在 Agent 池中）`;
+    profileSelect.appendChild(option);
+  }
+  profileSelect.value = judge.profileId || 'x-router';
+  $('goalJudgeModel').value = judge.model || '';
+  $('goalJudgeTimeout').value = judge.timeoutMs || 120000;
+  $('goalStrictness').value = String(config.strictness || 3);
+  $('goalPassScore').value = config.passScore === null || config.passScore === undefined ? '' : config.passScore;
+  $('goalMaxRounds').value = config.maxRounds || 5;
+  $('goalRoundTimeoutMin').value = Math.round((config.roundTimeoutMs || 1800000) / 60000);
+  $('goalMaxDurationMin').value = Math.round((config.maxDurationMs || 7200000) / 60000);
+  $('goalNoProgressRounds').value = config.noProgressRounds || 2;
+  $('goalMinScoreDelta').value = config.minScoreDelta ?? 2;
+  $('goalOnExhausted').value = config.onExhausted || 'deliver_best';
+  $('goalOnJudgeError').value = config.onJudgeError || 'retry_then_deliver_best';
+  $('goalMaxConcurrent').value = config.maxConcurrentGoals || 2;
+  $('goalPinWorker').checked = config.pinWorker !== false;
+  updateGoalThreshold();
+}
+
+function updateGoalThreshold() {
+  const levels = goalConfigState?.strictnessLevels || [];
+  const level = Number($('goalStrictness').value) || 3;
+  const custom = $('goalPassScore').value.trim();
+  const threshold = custom === ''
+    ? (levels.find((item) => Number(item.value) === level)?.threshold ?? 80)
+    : Number(custom);
+  $('goalEffectiveThreshold').value = Number.isFinite(threshold) ? `${Math.round(threshold)} 分` : '';
+}
+
+async function saveGoalConfig(event) {
+  event.preventDefault();
+  const button = $('goalSaveBtn');
+  await withButtonBusy(button, async () => {
+    try {
+      const payload = {
+        config: {
+          enabled: $('goalEnabled').checked,
+          judge: {
+            profileId: $('goalJudgeProfile').value,
+            model: $('goalJudgeModel').value.trim(),
+            timeoutMs: Number($('goalJudgeTimeout').value) || 120000,
+          },
+          strictness: Number($('goalStrictness').value) || 3,
+          passScore: $('goalPassScore').value.trim() === '' ? null : Number($('goalPassScore').value),
+          maxRounds: Number($('goalMaxRounds').value) || 5,
+          roundTimeoutMs: Math.max(1, Number($('goalRoundTimeoutMin').value) || 30) * 60000,
+          maxDurationMs: Math.max(1, Number($('goalMaxDurationMin').value) || 120) * 60000,
+          noProgressRounds: Number($('goalNoProgressRounds').value) || 2,
+          minScoreDelta: Number($('goalMinScoreDelta').value) || 0,
+          onExhausted: $('goalOnExhausted').value,
+          onJudgeError: $('goalOnJudgeError').value,
+          pinWorker: $('goalPinWorker').checked,
+          maxConcurrentGoals: Number($('goalMaxConcurrent').value) || 2,
+        },
+      };
+      const data = await api('/api/admin/goal/config', { method: 'POST', body: JSON.stringify(payload) });
+      goalConfigState = { ...goalConfigState, config: data.config, effectiveThreshold: data.effectiveThreshold };
+      $('goalEffectiveThreshold').value = `${data.effectiveThreshold} 分`;
+      $('goalFormStatus').textContent = `已保存，下一个目标生效（判别线 ${data.effectiveThreshold} 分）`;
+      toast('目标验收策略已保存');
+    } catch (error) {
+      $('goalFormStatus').textContent = `保存失败：${error.message}`;
+      toast(error.message);
+    }
+  });
+}
+
+async function loadGoals() {
+  const data = await api('/api/admin/goals?limit=50');
+  renderGoals(data.goals || []);
+}
+
+function renderGoals(goals) {
+  const tbody = $('goalRows');
+  if (!tbody) return;
+  if (goals.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">暂无目标</td></tr>';
+    return;
+  }
+  tbody.innerHTML = goals.map((goal) => {
+    const cancel = goalIsActive(goal.status)
+      ? `<button class="ghost" data-goal-cancel="${escapeHtml(goal.id)}">取消</button>`
+      : '';
+    return `<tr>
+      <td title="${escapeHtml(goal.goal || '')}">${escapeHtml((goal.goal || '').slice(0, 60))}</td>
+      <td class="mono" title="${escapeHtml(goal.sessionId || '')}">${escapeHtml((goal.sessionId || '').slice(0, 12))}</td>
+      <td>${escapeHtml(GOAL_STATUS_TEXT[goal.status] || goal.status)}</td>
+      <td>${Number(goal.round) || 0}/${Number(goal.maxRounds) || 0}</td>
+      <td>${Number(goal.bestScore) >= 0 ? Number(goal.bestScore) : '-'}</td>
+      <td>${escapeHtml(formatTime(goal.createdAt))}</td>
+      <td>${cancel}</td>
+    </tr>`;
+  }).join('');
+  for (const button of tbody.querySelectorAll('[data-goal-cancel]')) {
+    button.onclick = () => withButtonBusy(button, async () => {
+      try {
+        await api(`/api/admin/goals/${encodeURIComponent(button.dataset.goalCancel)}/cancel`, { method: 'POST' });
+        toast('目标已取消');
+        await loadGoals();
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+  }
+}
+
 function renderAgents(profiles) {
   const tbody = $('agentRows');
   if (!profiles.length) {
@@ -811,6 +956,13 @@ $('agentCancelEdit').onclick = resetAgentForm;
 $('agentLoadCatalog').onclick = () => loadAgentCatalog().catch((error) => toast(error.message));
 $('agentBaseUrl').addEventListener('change', () => loadAgentCatalog({ silent: true }));
 bindRefresh('refreshAgents', loadAgents);
+bindRefresh('refreshGoals', async () => {
+  await loadGoalConfig();
+  await loadGoals();
+});
+$('goalForm').addEventListener('submit', saveGoalConfig);
+$('goalStrictness').addEventListener('change', updateGoalThreshold);
+$('goalPassScore').addEventListener('input', updateGoalThreshold);
 bindRefresh('refreshTopology', loadTopology);
 bindRefresh('refreshResources', loadResources);
 function setupAdminNav() {
@@ -978,6 +1130,7 @@ void boot();
 setInterval(() => {
   loadAdmin().catch(() => {});
   if (!state.editingAgentId) loadAgents().catch(() => {});
+  loadGoals().catch(() => {});
 }, 4000);
 
 setInterval(() => {

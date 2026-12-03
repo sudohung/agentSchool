@@ -36,6 +36,7 @@
       <button type="button" data-target="resourcesView">资源监控</button>
       <button type="button" data-target="adminView">连接管理</button>
       <button type="button" data-target="agentsView">Agent 池</button>
+      <button type="button" data-target="goalsView">目标验收</button>
       <button type="button" data-target="securityView">安全设置</button>
     </aside>
     <div class="admin-main">
@@ -209,6 +210,73 @@
       <datalist id="agentAgentOptions"></datalist>
       <datalist id="agentWorkdirOptions"></datalist>
     </form>
+  </div>
+</section>
+
+
+<section id="goalsView">
+  <div class="admin-head">
+    <div>
+      <h2>目标验收（Goal Loop）</h2>
+      <p class="muted">普通 Agent 执行 + 内置决策 Agent 评审，按「严格程度」控制是否通过；配置写入 <code>config/goal.json</code>，保存后下一个目标立即生效。</p>
+    </div>
+    <button id="refreshGoals" class="ghost refresh-btn">刷新</button>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">验收策略</div>
+    <form id="goalForm" class="agent-form">
+      <label class="check"><span>启用目标功能</span><input id="goalEnabled" type="checkbox" checked></label>
+      <label>评审 Agent（profile）
+        <select id="goalJudgeProfile"></select>
+      </label>
+      <label>评审模型<input id="goalJudgeModel" placeholder="留空沿用 profile/实例默认模型"></label>
+      <label>评审超时（毫秒）<input id="goalJudgeTimeout" type="number" min="1000" step="1000"></label>
+      <label>目标完成度严格程度
+        <select id="goalStrictness">
+          <option value="1">宽松</option>
+          <option value="2">较宽松</option>
+          <option value="3">标准</option>
+          <option value="4">严格</option>
+          <option value="5">极严</option>
+        </select>
+      </label>
+      <label>实际判别线<input id="goalEffectiveThreshold" readonly></label>
+      <label>自定义通过线（留空=按严格程度）<input id="goalPassScore" type="number" min="0" max="100" placeholder="留空"></label>
+      <label>最大轮次<input id="goalMaxRounds" type="number" min="1" max="10"></label>
+      <label>单轮超时（分钟）<input id="goalRoundTimeoutMin" type="number" min="1"></label>
+      <label>总超时（分钟）<input id="goalMaxDurationMin" type="number" min="1"></label>
+      <label>无进步提前停止（轮数）<input id="goalNoProgressRounds" type="number" min="1" max="10"></label>
+      <label>最小提升分<input id="goalMinScoreDelta" type="number" min="0" max="100" step="1"></label>
+      <label>预算耗尽策略
+        <select id="goalOnExhausted">
+          <option value="deliver_best">交付最佳结果</option>
+          <option value="fail">直接失败</option>
+        </select>
+      </label>
+      <label>评审异常策略
+        <select id="goalOnJudgeError">
+          <option value="retry_then_deliver_best">重试后交付最佳</option>
+          <option value="fail">直接失败</option>
+        </select>
+      </label>
+      <label>最大并发目标<input id="goalMaxConcurrent" type="number" min="1" max="8"></label>
+      <label class="check"><span>首轮后固定执行者</span><input id="goalPinWorker" type="checkbox" checked></label>
+      <div class="agent-form-actions">
+        <button class="primary" type="submit" id="goalSaveBtn">保存策略</button>
+      </div>
+      <div id="goalFormStatus" class="muted"></div>
+    </form>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">最近目标</div>
+    <table class="peer-table agent-table">
+      <thead>
+        <tr><th>目标</th><th>会话</th><th>状态</th><th>轮次</th><th>最佳分</th><th>创建时间</th><th>操作</th></tr>
+      </thead>
+      <tbody id="goalRows"><tr><td colspan="7" class="muted">暂无目标</td></tr></tbody>
+    </table>
   </div>
 </section>
 

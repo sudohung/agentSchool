@@ -10,6 +10,7 @@ import type { SessionManager } from '../../src/session/sessionManager';
 import { AccessServer } from '../../src/access/server';
 import { PeerConfigStore } from '../../src/config/peerConfigStore';
 import { ProfileConfigStore } from '../../src/config/profileConfigStore';
+import { GoalConfigStore } from '../../src/goal/goalConfig';
 import { createXNode } from '../../src/core/node';
 import { openDatabase, closeDatabase } from '../../src/store/db';
 import { Store } from '../../src/store/dao';
@@ -94,12 +95,15 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
   peerConfigs.save(config.peers);
   const profileConfigs = new ProfileConfigStore(join(config.configDir, 'profiles.json'));
   profileConfigs.ensure(config.profiles);
+  const goalConfigs = new GoalConfigStore(join(config.configDir, 'goal.json'), silentLogger);
   const access = new AccessServer({
     config,
     store,
     pool: node.pool,
     registry: node.registry,
     sessions: node.sessions,
+    goals: node.goals,
+    goalConfigs,
     peers: node.peers,
     peerConfigs,
     profileConfigs,

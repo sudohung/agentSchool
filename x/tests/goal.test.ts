@@ -1,0 +1,229 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { startFakeOpencode } from './helpers/fakeOpencode';
+import { waitFor } from './helpers/testNode';
+import { generateIdentity } from '../src/connection/crypto';
+import { createXNode } from '../src/core/node';
+import { openDatabase, closeDatabase } from '../src/store/db';
+import { Store } from '../src/store/dao';
+import { silentLogger } from '../src/logger';
+import type { XConfig } from '../src/config/config';
+import { DEFAULT_GOAL_CONFIG, GoalConfigStore, normalizeStrictness, parseGoalConfig, resolveThreshold } from '../src/goal/goalConfig';
+import { GoalManager } from '../src/goal/goalManager';
+import type { GoalJudgeLike } from '../src/goal/goalJudge';
+import { aggregateScore, parseJudgeOutput, toVerdict } from '../src/goal/goalJudge';
+import type { GoalVerdict } from '../src/goal/goalTypes';
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterAll(async () => {
+  for (const cleanup of cleanups.reverse()) await cleanup();
+});
+
+function buildConfig(dir: string, workerUrl: string, judgeUrl: string): XConfig {
+  return {
+    nodeId: 'x-goal-test',
+    host: '127.0.0.1',
+    port: 0,
+    adminPort: 0,
+    dataDir: dir,
+    configDir: dir,
+    maxGlobalConcurrency: 4,
+    contextBudgetTokens: 32000,
+    heartbeatMs: 15000,
+    handshakeNonceTtlMs: 30000,
+    maxHop: 1,
+    maxDepth: 3,
+    agents: [],
+    profiles: [
+      {
+        id: 'worker', instanceId: 'worker', baseUrl: workerUrl, tags: ['work'],
+        maxConcurrency: 2, enabled: true, internal: false, readOnly: false,
+      },
+      {
+        id: 'judge', instanceId: 'judge', baseUrl: judgeUrl, tags: ['judge'],
+        maxConcurrency: 1, enabled: true, internal: true, readOnly: true,
+      },
+    ],
+    peers: [],
+    identity: generateIdentity(1024),
+  };
+}
+
+function setupGoalStore(dir: string, overrides: Partial<typeof DEFAULT_GOAL_CONFIG> = {}): GoalConfigStore {
+  const store = new GoalConfigStore(join(dir, 'goal.json'), silentLogger);
+  store.save({
+    ...DEFAULT_GOAL_CONFIG,
+    judge: { profileId: 'judge', model: '', timeoutMs: 5000 },
+    maxRounds: 2,
+    roundTimeoutMs: 5000,
+    maxDurationMs: 15000,
+    ...overrides,
+  });
+  return store;
+}
+
+describe('goal config and judge parsing', () => {
+  it('maps strictness to the server-side threshold', () => {
+    expect(resolveThreshold({ strictness: 1, passScore: null })).toBe(60);
+    expect(resolveThreshold({ strictness: 5, passScore: null })).toBe(95);
+    expect(resolveThreshold({ strictness: 5, passScore: 88 })).toBe(88);
+    expect(normalizeStrictness(99)).toBe(5);
+    expect(normalizeStrictness('x')).toBe(3);
+  });
+
+  it('rejects invalid duration combinations', () => {
+    expect(() => parseGoalConfig({ roundTimeoutMs: 10000, maxDurationMs: 1000 })).toThrow();
+  });
+
+  it('parses fenced judge JSON and aggregates dimensions', () => {
+    const raw = '```json\n{"dimensions":{"coverage":90,"correctness":80,"completeness":70,"quality":60,"evidence":50},"summary":"ok"}\n```';
+    const parsed = parseJudgeOutput(raw);
+    expect(parsed).not.toBeNull();
+    const dimensions = { coverage: 90, correctness: 80, completeness: 70, quality: 60, evidence: 50 };
+    // 90*.3 + 80*.3 + 70*.2 + 60*.1 + 50*.1 = 76
+    expect(aggregateScore(dimensions)).toBe(76);
+    const verdict = toVerdict(parsed!, 76);
+    expect(verdict.score).toBe(76);
+    expect(verdict.passed).toBe(true);
+  });
+
+  it('treats malformed judge output as invalid', () => {
+    expect(parseJudgeOutput('not json')).toBeNull();
+    expect(parseJudgeOutput('{"summary":"missing dimensions"}')).toBeNull();
+  });
+});
+
+describe('goal loop', () => {
+  it('runs worker -> judge and finishes when the score reaches the threshold', async () => {
+    const worker = await startFakeOpencode({ chunks: ['已完成目标'] });
+    const judge = await startFakeOpencode({
+      chunks: ['{"dimensions":{"coverage":90,"correctness":90,"completeness":90,"quality":90,"evidence":90},"summary":"满足要求"}'],
+    });
+    cleanups.push(() => worker.close());
+    cleanups.push(() => judge.close());
+
+    const dir = mkdtempSync(join(tmpdir(), 'x-goal-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const db = openDatabase(':memory:');
+    cleanups.push(() => closeDatabase(db));
+    const store = new Store(db);
+    const goalConfigs = setupGoalStore(dir);
+    const node = createXNode(buildConfig(dir, worker.url, judge.url), {
+      store,
+      logger: silentLogger,
+      goalConfigStore: goalConfigs,
+    });
+    cleanups.push(() => node.stop());
+    node.start();
+    await waitFor(() => worker.eventClientCount() > 0 && judge.eventClientCount() > 0, 5000, 'event streams');
+
+    const session = node.sessions.createSession({ title: 'goal session', channel: 'web', tags: ['work'] });
+    const view = await node.goals.start({ sessionId: session.id, goal: '实现订单导出' });
+    expect(view.threshold).toBe(80);
+
+    await waitFor(() => node.goals.get(view.id)?.status === 'passed', 15000, 'goal passed');
+    const detail = node.goals.getDetail(view.id)!;
+    expect(detail.round).toBe(1);
+    expect(detail.bestScore).toBe(90);
+    expect(detail.rounds).toHaveLength(1);
+    expect(detail.rounds[0].verdict?.summary).toBe('满足要求');
+    expect(detail.workerTarget).toBe('local:worker');
+
+    expect(worker.prompts[0].text).toContain('实现订单导出');
+    expect(judge.prompts[0].text).toContain('实现订单导出');
+    expect(judge.prompts[0].text).toContain('严格程度口径');
+
+    const messages = node.sessions.getMessages(session.id);
+    expect(messages.some((message) => message.role === 'system' && message.content.includes('目标已创建'))).toBe(true);
+    expect(messages.some((message) => message.role === 'system' && message.content.includes('目标达成'))).toBe(true);
+  }, 30000);
+
+  it('feeds the previous verdict back to the worker and stops after passing', async () => {
+    const worker = await startFakeOpencode({ chunks: ['第一版结果', '第二版结果'] });
+    cleanups.push(() => worker.close());
+
+    const dir = mkdtempSync(join(tmpdir(), 'x-goal-loop-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const db = openDatabase(':memory:');
+    cleanups.push(() => closeDatabase(db));
+    const store = new Store(db);
+    const goalConfigs = setupGoalStore(dir, { maxRounds: 3 });
+    const node = createXNode(buildConfig(dir, worker.url, 'http://127.0.0.1:1'), {
+      store,
+      logger: silentLogger,
+      goalConfigStore: goalConfigs,
+    });
+    cleanups.push(() => node.stop());
+
+    const scores = [60, 90];
+    const judge: GoalJudgeLike = {
+      async evaluate() {
+        const score = scores.shift() ?? 90;
+        const verdict: GoalVerdict = {
+          score,
+          passed: score >= 80,
+          dimensions: { coverage: score, correctness: score, completeness: score, quality: score, evidence: score },
+          summary: score >= 80 ? '通过' : '未通过',
+          reasons: score >= 80 ? [] : ['缺少边界处理'],
+          missing: score >= 80 ? [] : ['边界校验'],
+          nextActions: score >= 80 ? [] : ['补充边界校验'],
+        };
+        return { verdict, raw: '', attempts: 1 };
+      },
+    };
+    const manager = new GoalManager({
+      nodeId: 'x-goal-loop',
+      sessions: node.sessions,
+      pool: node.pool,
+      store,
+      configStore: goalConfigs,
+      judge,
+      logger: silentLogger,
+    });
+    cleanups.push(() => manager.stop());
+    node.start();
+    await waitFor(() => worker.eventClientCount() > 0, 5000, 'worker stream');
+
+    const session = node.sessions.createSession({ title: 'loop', channel: 'web', tags: ['work'] });
+    const view = await manager.start({ sessionId: session.id, goal: '补齐订单导出' });
+    await waitFor(() => manager.get(view.id)?.status === 'passed', 15000, 'loop passed');
+
+    const detail = manager.getDetail(view.id)!;
+    expect(detail.rounds).toHaveLength(2);
+    expect(detail.bestScore).toBe(90);
+    expect(worker.prompts).toHaveLength(2);
+    expect(worker.prompts[0].text).not.toContain('上一轮评审');
+    expect(worker.prompts[1].text).toContain('上一轮评审');
+    expect(worker.prompts[1].text).toContain('缺少边界处理');
+    expect(worker.prompts[1].text).toContain('补齐订单导出');
+  }, 30000);
+
+  it('cancels a running goal and aborts the current turn', async () => {
+    const worker = await startFakeOpencode({ chunks: ['慢任务'], delayMs: 200 });
+    cleanups.push(() => worker.close());
+
+    const dir = mkdtempSync(join(tmpdir(), 'x-goal-cancel-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const db = openDatabase(':memory:');
+    cleanups.push(() => closeDatabase(db));
+    const store = new Store(db);
+    const goalConfigs = setupGoalStore(dir, { maxRounds: 3 });
+    const node = createXNode(buildConfig(dir, worker.url, 'http://127.0.0.1:1'), {
+      store,
+      logger: silentLogger,
+      goalConfigStore: goalConfigs,
+    });
+    cleanups.push(() => node.stop());
+    node.start();
+    await waitFor(() => worker.eventClientCount() > 0, 5000, 'worker stream');
+
+    const session = node.sessions.createSession({ title: 'cancel', channel: 'web', tags: ['work'] });
+    const view = await node.goals.start({ sessionId: session.id, goal: '取消我' });
+    await waitFor(() => (node.goals.get(view.id)?.round ?? 0) >= 1, 5000, 'round started');
+    await node.goals.cancel(view.id, 'user stop');
+    await waitFor(() => node.goals.get(view.id)?.status === 'cancelled', 5000, 'goal cancelled');
+    expect(node.goals.get(view.id)?.status).toBe('cancelled');
+  }, 30000);
+});

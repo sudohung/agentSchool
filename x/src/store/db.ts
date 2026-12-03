@@ -231,6 +231,52 @@ CREATE TABLE IF NOT EXISTS pending_events (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pending_session ON pending_events (session_id, delivered, seq);
+
+CREATE TABLE IF NOT EXISTS goal_tasks (
+  id                 TEXT PRIMARY KEY,
+  session_id         TEXT NOT NULL,
+  goal               TEXT NOT NULL,
+  supplement         TEXT NOT NULL DEFAULT '',
+  status             TEXT NOT NULL,
+  round              INTEGER NOT NULL DEFAULT 0,
+  max_rounds         INTEGER NOT NULL,
+  strictness         INTEGER NOT NULL,
+  threshold          INTEGER NOT NULL,
+  worker_target      TEXT,
+  best_score         INTEGER NOT NULL DEFAULT -1,
+  best_round         INTEGER NOT NULL DEFAULT 0,
+  best_text          TEXT,
+  last_verdict       TEXT,
+  config_snapshot    TEXT NOT NULL,
+  consecutive_errors INTEGER NOT NULL DEFAULT 0,
+  error              TEXT,
+  created_at         INTEGER NOT NULL,
+  updated_at         INTEGER NOT NULL,
+  finished_at        INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_goal_session ON goal_tasks (session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_goal_status ON goal_tasks (status, updated_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_goal_active_session
+  ON goal_tasks (session_id) WHERE status IN ('pending', 'running', 'waiting_input', 'judging');
+
+CREATE TABLE IF NOT EXISTS goal_rounds (
+  id           TEXT PRIMARY KEY,
+  goal_id      TEXT NOT NULL,
+  round        INTEGER NOT NULL,
+  turn_id      TEXT,
+  prompt       TEXT,
+  result       TEXT,
+  evidence     TEXT,
+  score        INTEGER,
+  passed       INTEGER,
+  dimensions   TEXT,
+  verdict      TEXT,
+  error        TEXT,
+  started_at   INTEGER,
+  finished_at  INTEGER,
+  UNIQUE (goal_id, round)
+);
+CREATE INDEX IF NOT EXISTS idx_goal_round ON goal_rounds (goal_id, round);
 `;
 
 export function openDatabase(path: string): Database {

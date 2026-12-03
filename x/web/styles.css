@@ -2059,3 +2059,59 @@ body.chat-page .binding-state { margin-left: auto; font-size: 10px; color: #93a0
 body.chat-page .binding-meta { font-size: 10.5px; color: #78839a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.chat-page .binding-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 body.chat-page .binding-actions button { padding: 3px 7px; font-size: 10.5px; }
+
+/* ---- 目标功能（Goal Loop） ---- */
+.goal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 20px 0;
+  padding: 10px 14px;
+  border: 1px solid rgba(107, 124, 255, .45);
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(107, 124, 255, .16), rgba(107, 124, 255, .05));
+}
+.goal-bar.hidden { display: none; }
+.goal-bar-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.goal-bar-icon { font-size: 18px; }
+.goal-bar-text { min-width: 0; }
+.goal-bar-title {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: min(680px, 58vw);
+}
+.goal-bar-meta { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+.goal-bar-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.goal-bar-actions button { font-size: 11.5px; padding: 4px 10px; }
+.goal-details {
+  margin: 8px 20px 0;
+  padding: 10px 14px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: rgba(20, 23, 32, .55);
+  max-height: 42vh;
+  overflow: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+.goal-details.hidden { display: none; }
+.goal-round { padding: 8px 0; border-top: 1px solid var(--line); }
+.goal-round:first-child { border-top: none; padding-top: 0; }
+.goal-round-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 5px; }
+.goal-round-title { color: var(--ink); font-size: 12.5px; font-weight: 600; }
+.goal-score { border-radius: 999px; padding: 1px 9px; font-size: 11px; border: 1px solid var(--line); }
+.goal-score.pass { color: #8fe1c6; border-color: rgba(143, 225, 198, .45); }
+.goal-score.fail { color: #fda4a4; border-color: rgba(253, 164, 164, .4); }
+.goal-round-body { white-space: pre-wrap; line-height: 1.6; }
+.goal-toggle.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+.goal-toggle { white-space: nowrap; }
+@media (max-width: 860px) {
+  .goal-bar { margin: 8px 12px 0; flex-wrap: wrap; }
+  .goal-bar-title { max-width: 70vw; }
+  .goal-details { margin: 8px 12px 0; }
+}

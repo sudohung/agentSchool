@@ -1,4 +1,5 @@
 import type { SessionManager } from '../session/sessionManager';
+import type { GoalManager } from '../goal/goalManager';
 
 /**
  * Transport-neutral commands accepted by the Web adapter. The browser still
@@ -15,6 +16,10 @@ export type SessionCommand =
   | { type: 'interaction.approve'; sessionId: string; permissionId: string; response: 'once' | 'always' | 'reject' }
   | { type: 'interaction.answer'; sessionId: string; questionId: string; text: string; answers?: Record<string, unknown> }
   | { type: 'interaction.respond'; sessionId: string; interactionId: string; input: Record<string, unknown> }
+  | { type: 'goal.start'; sessionId: string; goal: string; strictness?: number; maxRounds?: number }
+  | { type: 'goal.cancel'; goalId: string }
+  | { type: 'goal.supplement'; goalId: string; text: string }
+  | { type: 'goal.resume'; goalId: string }
   | { type: 'ping' };
 
 export interface WebAdapterResult {
@@ -86,6 +91,34 @@ export function commandFromWebMessage(message: Record<string, unknown>): Session
           : undefined,
       };
     }
+    case 'goal_start': {
+      const sessionId = String(message.sessionId ?? '');
+      const goal = String(message.goal ?? message.text ?? '');
+      if (!sessionId || !goal.trim()) throw new Error('sessionId and goal are required');
+      return {
+        type: 'goal.start',
+        sessionId,
+        goal,
+        strictness: typeof message.strictness === 'number' ? message.strictness : undefined,
+        maxRounds: typeof message.maxRounds === 'number' ? message.maxRounds : undefined,
+      };
+    }
+    case 'goal_cancel': {
+      const goalId = String(message.goalId ?? '');
+      if (!goalId) throw new Error('goalId is required');
+      return { type: 'goal.cancel', goalId };
+    }
+    case 'goal_supplement': {
+      const goalId = String(message.goalId ?? '');
+      const text = String(message.text ?? '');
+      if (!goalId || !text.trim()) throw new Error('goalId and text are required');
+      return { type: 'goal.supplement', goalId, text };
+    }
+    case 'goal_resume': {
+      const goalId = String(message.goalId ?? '');
+      if (!goalId) throw new Error('goalId is required');
+      return { type: 'goal.resume', goalId };
+    }
     case 'interaction.respond': {
       const sessionId = String(message.sessionId ?? '');
       const interactionId = String(message.interactionId ?? '');
@@ -105,10 +138,18 @@ export function commandFromWebMessage(message: Record<string, unknown>): Session
 }
 
 export class WebSessionAdapter {
-  constructor(private readonly sessions: SessionManager) {}
+  constructor(
+    private readonly sessions: SessionManager,
+    private readonly goals?: GoalManager,
+  ) {}
 
   async handle(message: Record<string, unknown>): Promise<WebAdapterResult> {
     return this.execute(commandFromWebMessage(message));
+  }
+
+  private requireGoals(): GoalManager {
+    if (!this.goals) throw new Error('GOAL_UNAVAILABLE');
+    return this.goals;
   }
 
   async execute(command: SessionCommand): Promise<WebAdapterResult> {
@@ -131,6 +172,12 @@ export class WebSessionAdapter {
         if (!sessionId) {
           sessionId = this.sessions.createSession({ title: command.createTitle }).id;
           replies.push({ type: 'session_created', session: this.sessions.getSession(sessionId) });
+        }
+        // 目标运行期间，普通输入统一转为「补充内容」，避免和自动轮次抢执行。
+        const activeGoal = this.goals?.getActiveBySession(sessionId);
+        if (activeGoal) {
+          const goal = this.goals!.supplement(activeGoal.id, command.text);
+          return { replies: [], data: { goal, supplemented: true } };
         }
         // The browser's status can lag behind the server. If the session is
         // actually running, a normal follow-up is an append, not a queued turn;
@@ -166,6 +213,27 @@ export class WebSessionAdapter {
       case 'interaction.answer':
         await this.sessions.answerQuestion(command.sessionId, command.questionId, command.text, command.answers);
         return { replies: [] };
+      case 'goal.start': {
+        const goal = await this.requireGoals().start({
+          sessionId: command.sessionId,
+          goal: command.goal,
+          strictness: command.strictness,
+          maxRounds: command.maxRounds,
+        });
+        return { replies: [], data: goal };
+      }
+      case 'goal.cancel': {
+        const goal = await this.requireGoals().cancel(command.goalId);
+        return { replies: [], data: goal };
+      }
+      case 'goal.supplement': {
+        const goal = this.requireGoals().supplement(command.goalId, command.text);
+        return { replies: [], data: goal };
+      }
+      case 'goal.resume': {
+        const goal = await this.requireGoals().resume(command.goalId);
+        return { replies: [], data: goal };
+      }
       case 'interaction.respond': {
         const kind = command.input.kind === 'question' ? 'question' : 'permission';
         const interaction = await this.sessions.respondInteraction(

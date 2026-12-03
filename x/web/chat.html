@@ -96,6 +96,21 @@
         <button id="sessionMoreBtn" class="session-more hidden" type="button" title="查看全部会话">…</button>
       </div>
     </div>
+    <div id="goalBar" class="goal-bar hidden">
+      <div class="goal-bar-main">
+        <span class="goal-bar-icon" aria-hidden="true">🎯</span>
+        <div class="goal-bar-text">
+          <div id="goalBarTitle" class="goal-bar-title">目标</div>
+          <div id="goalBarMeta" class="goal-bar-meta"></div>
+        </div>
+      </div>
+      <div class="goal-bar-actions">
+        <button id="goalDetailsBtn" class="ghost" type="button">详情</button>
+        <button id="goalResumeBtn" class="ghost hidden" type="button">继续目标</button>
+        <button id="goalCancelBtn" class="ghost" type="button">取消目标</button>
+      </div>
+    </div>
+    <div id="goalDetails" class="goal-details hidden"></div>
     <div id="interactionPanel" class="interaction-panel hidden"></div>
     <div id="messages" class="messages">
       <div class="empty">连接后新建会话开始</div>
@@ -111,6 +126,7 @@
     <form id="composer" class="composer">
       <textarea id="input" rows="2" placeholder="输入任务，Enter 发送，Shift+Enter 换行；输入 @ 引用历史 Agent"></textarea>
       <div id="mentionPanel" class="mention-panel hidden"></div>
+      <button id="goalBtn" class="ghost goal-toggle" type="button" title="以目标模式发送（自动评审直到达线）">🎯 目标</button>
       <button id="sendBtn" class="primary" type="submit" title="发送消息">发送</button>
     </form>
   </main>

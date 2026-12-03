@@ -8,3 +8,4 @@ coverage/
 config/profiles.json
 config/x.json
 config/agents.json
+config/goal.json

@@ -19,6 +19,10 @@ import { fingerprintOfPublicKey } from '../connection/crypto';
 import QRCode from 'qrcode';
 import { generateTotpSecret, totpUri, verifyTotp } from './totp';
 import type { Store } from '../store/dao';
+import type { GoalManager } from '../goal/goalManager';
+import type { GoalConfigStore } from '../goal/goalConfig';
+import { parseGoalConfig, resolveThreshold, STRICTNESS_LEVELS } from '../goal/goalConfig';
+import type { GoalEvent, GoalStatus } from '../goal/goalTypes';
 import { WebSessionAdapter } from './webSessionAdapter';
 import { TopologyFlowMonitor } from './topologyFlowMonitor';
 import type { Binding } from '../executor/types';
@@ -29,6 +33,8 @@ export interface AccessServerOptions {
   pool: AgentPool;
   registry: CapabilityRegistry;
   sessions: SessionManager;
+  goals?: GoalManager;
+  goalConfigs?: GoalConfigStore;
   peers: PeerManager;
   peerConfigs: PeerConfigStore;
   profileConfigs: ProfileConfigStore;
@@ -82,6 +88,33 @@ const MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
+
+/** 目标接口的错误文案：内部错误码转成用户可读提示。 */
+function goalErrorMessage(error: unknown): string {
+  const message = (error as Error)?.message ?? 'goal request failed';
+  if (message === 'GOAL_SESSION_BUSY') return '当前会话有进行中的轮次，请等待结束再发起目标';
+  if (message.startsWith('GOAL_ACTIVE')) return '当前会话已有进行中的目标，请先取消或等待完成';
+  if (message === 'GOAL_DISABLED') return '目标功能未启用，请先在管理端开启';
+  if (message === 'GOAL_FINISHED') return '目标已结束，无法继续补充';
+  if (message === 'GOAL_EMPTY') return '目标内容不能为空';
+  if (message === 'GOAL_SESSION_REQUIRED') return '缺少会话 ID';
+  if (message === 'GOAL_SESSION_NOT_FOUND') return '会话不存在';
+  if (message === 'GOAL_CHANNEL_UNSUPPORTED') return '该会话类型不支持目标功能';
+  if (message.startsWith('GOAL_JUDGE_UNAVAILABLE')) return `评审 Agent 不可用：${message.split(':')[1] ?? ''}`;
+  if (message.startsWith('GOAL_CONCURRENCY_LIMIT')) return '已达到目标并发上限，请稍后再试';
+  if (message.startsWith('GOAL_NOT_RESUMABLE')) return '当前目标状态不支持继续';
+  if (message === 'GOAL_NOT_FOUND') return '目标不存在';
+  return message;
+}
+
+function goalErrorStatus(error: unknown): number {
+  const message = (error as Error)?.message ?? '';
+  if (message === 'GOAL_NOT_FOUND' || message === 'GOAL_SESSION_NOT_FOUND') return 404;
+  if (message.startsWith('GOAL_ACTIVE') || message === 'GOAL_FINISHED' || message === 'GOAL_SESSION_BUSY' || message.startsWith('GOAL_NOT_RESUMABLE')) return 409;
+  if (message === 'GOAL_DISABLED' || message === 'GOAL_STOPPED') return 403;
+  return 400;
+}
+
 export class AccessServer {
   private readonly log: Logger;
   private server?: Server;
@@ -104,10 +137,11 @@ export class AccessServer {
   private readonly totpSetups = new Map<string, { secret: string; expiresAt: number }>();
   private wsKeepaliveTimer?: NodeJS.Timeout;
   private unsubscribe?: () => void;
+  private unsubscribeGoals?: () => void;
 
   constructor(private readonly options: AccessServerOptions) {
     this.log = (options.logger ?? createLogger()).child({ component: 'access' });
-    this.webSessionAdapter = new WebSessionAdapter(options.sessions);
+    this.webSessionAdapter = new WebSessionAdapter(options.sessions, options.goals);
     this.topologyFlow = new TopologyFlowMonitor({ sessions: options.sessions, store: options.store });
     this.eventLoopDelay.enable();
   }
@@ -174,6 +208,7 @@ export class AccessServer {
     });
 
     this.unsubscribe = this.options.sessions.subscribe((event) => this.broadcast(event));
+    this.unsubscribeGoals = this.options.goals?.subscribe((event) => this.broadcastGoal(event));
     this.wsKeepaliveTimer = setInterval(() => {
       for (const [ws, metrics] of [...this.clients.entries()]) {
         if (metrics.awaitingPong) {
@@ -197,6 +232,7 @@ export class AccessServer {
 
   async stop(): Promise<void> {
     this.unsubscribe?.();
+    this.unsubscribeGoals?.();
     this.topologyFlow.dispose();
     if (this.wsKeepaliveTimer) {
       clearInterval(this.wsKeepaliveTimer);
@@ -308,6 +344,12 @@ export class AccessServer {
     }
     const result = await this.webSessionAdapter.handle(message);
     for (const reply of result.replies) this.send(ws, reply);
+  }
+
+  private broadcastGoal(event: GoalEvent): void {
+    for (const client of this.clients.keys()) {
+      this.send(client, event);
+    }
   }
 
   private broadcast(event: SessionEvent): void {
@@ -508,6 +550,63 @@ export class AccessServer {
         }
         return this.json(res, 200, { sessions: this.options.sessions.listSessions() });
       }
+
+      // ==================== 目标功能（Goal Loop） ====================
+      if (url.pathname === '/api/goals' && method === 'POST') {
+        if (!this.options.goals) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
+        const body = await this.readJson(req);
+        try {
+          const goal = await this.options.goals.start({
+            sessionId: String(body.sessionId ?? ''),
+            goal: String(body.goal ?? ''),
+            strictness: typeof body.strictness === 'number' ? body.strictness : undefined,
+            maxRounds: typeof body.maxRounds === 'number' ? body.maxRounds : undefined,
+          });
+          return this.json(res, 202, { goal });
+        } catch (error) {
+          return this.json(res, goalErrorStatus(error), { error: goalErrorMessage(error) });
+        }
+      }
+      if (url.pathname === '/api/goals' && method === 'GET') {
+        if (!this.options.goals) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
+        const statusRaw = url.searchParams.get('status');
+        const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') ?? 50) || 50));
+        const goals = this.options.goals.list({
+          sessionId: url.searchParams.get('sessionId') ?? undefined,
+          status: statusRaw ? (statusRaw as GoalStatus) : undefined,
+          activeOnly: url.searchParams.get('active') === '1',
+          limit,
+        });
+        return this.json(res, 200, { goals });
+      }
+      if (parts[0] === 'api' && parts[1] === 'goals' && parts.length >= 3) {
+        if (!this.options.goals) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
+        const goalId = decodeURIComponent(parts[2]);
+        if (method === 'GET' && parts.length === 3) {
+          const goal = this.options.goals.getDetail(goalId);
+          if (!goal) return this.json(res, 404, { error: 'GOAL_NOT_FOUND' });
+          return this.json(res, 200, { goal });
+        }
+        if (method === 'POST' && parts.length === 4) {
+          const action = parts[3];
+          try {
+            if (action === 'cancel') {
+              return this.json(res, 202, { goal: await this.options.goals.cancel(goalId) });
+            }
+            if (action === 'supplement') {
+              const body = await this.readJson(req);
+              return this.json(res, 202, { goal: this.options.goals.supplement(goalId, String(body.text ?? '')) });
+            }
+            if (action === 'resume') {
+              return this.json(res, 202, { goal: await this.options.goals.resume(goalId) });
+            }
+          } catch (error) {
+            return this.json(res, goalErrorStatus(error), { error: goalErrorMessage(error) });
+          }
+        }
+        return this.json(res, 404, { error: 'not found' });
+      }
+
       if (parts[0] === 'api' && parts[1] === 'sessions' && parts[3] === 'bindings') {
         const sessionId = decodeURIComponent(parts[2]);
         if (!this.options.store.sessions.get(sessionId)) {
@@ -725,6 +824,77 @@ export class AccessServer {
           return this.json(res, 502, { error: (error as Error).message });
         }
       }
+
+      // ==================== 管理端：目标验收配置 ====================
+      if (url.pathname === '/api/admin/goal/config' && method === 'GET') {
+        const configs = this.options.goalConfigs;
+        if (!configs) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
+        const config = configs.load();
+        return this.json(res, 200, {
+          config,
+          effectiveThreshold: resolveThreshold(config),
+          strictnessLevels: STRICTNESS_LEVELS.map(({ value, label, threshold }) => ({ value, label, threshold })),
+          profiles: this.options.pool.listProfiles().map((profile) => ({
+            id: profile.id,
+            model: profile.model ?? '',
+            internal: profile.internal === true,
+            enabled: profile.enabled !== false,
+          })),
+        });
+      }
+      if (url.pathname === '/api/admin/goal/config' && method === 'POST') {
+        const configs = this.options.goalConfigs;
+        if (!configs) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
+        const body = await this.readJson(req);
+        const payload: Record<string, unknown> = body?.config && typeof body.config === 'object'
+          ? (body.config as Record<string, unknown>)
+          : (body as Record<string, unknown>);
+        const current = configs.load();
+        const merged = {
+          ...current,
+          ...payload,
+          judge: {
+            ...current.judge,
+            ...(payload.judge && typeof payload.judge === 'object' ? payload.judge as Record<string, unknown> : {}),
+          },
+        };
+        try {
+          const candidate = parseGoalConfig(merged);
+          if (candidate.judge.profileId && !this.options.pool.hasProfile(candidate.judge.profileId)) {
+            return this.json(res, 400, { error: `评审 profile 不存在: ${candidate.judge.profileId}` });
+          }
+          const saved = configs.save(candidate);
+          return this.json(res, 200, {
+            saved: true,
+            config: saved,
+            effectiveThreshold: resolveThreshold(saved),
+          });
+        } catch (error) {
+          return this.json(res, 400, { error: (error as Error).message });
+        }
+      }
+      if (url.pathname === '/api/admin/goals' && method === 'GET') {
+        if (!this.options.goals) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
+        const statusRaw = url.searchParams.get('status');
+        const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') ?? 50) || 50));
+        return this.json(res, 200, {
+          goals: this.options.goals.list({
+            sessionId: url.searchParams.get('sessionId') ?? undefined,
+            status: statusRaw ? (statusRaw as GoalStatus) : undefined,
+            activeOnly: url.searchParams.get('active') === '1',
+            limit,
+          }),
+        });
+      }
+      if (parts.length === 5 && parts[1] === 'admin' && parts[2] === 'goals' && parts[4] === 'cancel' && method === 'POST') {
+        if (!this.options.goals) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
+        try {
+          return this.json(res, 202, { goal: await this.options.goals.cancel(decodeURIComponent(parts[3])) });
+        } catch (error) {
+          return this.json(res, goalErrorStatus(error), { error: goalErrorMessage(error) });
+        }
+      }
+
       if (url.pathname === '/api/admin/agents' && method === 'GET') {
         return this.json(res, 200, { profiles: this.options.pool.listProfiles() });
       }
@@ -996,6 +1166,7 @@ export class AccessServer {
           session,
           ...(includeMessages ? { messages: this.options.sessions.getMessages(session.id) } : {}),
           interactions: this.options.sessions.getPendingInteractions(session.id),
+          goal: this.options.goals?.getLatestBySession(session.id) ?? null,
         });
       }
       return this.json(res, 404, { error: 'not found' });

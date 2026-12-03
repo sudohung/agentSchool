@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CapabilityEntry } from '../protocol/types';
 import type { Database } from './db';
 import { TurnOutputStore } from './turnOutputStore';
+import { GoalDao } from './goalDao';
 import type { AgentIdentity } from '../agent/identity';
 import type { Binding, BindingState, ExecutorProviderType } from '../executor/types';
 
@@ -1511,6 +1512,7 @@ export class Store {
   readonly descriptors: PeerDescriptorStore;
   readonly interactions: PendingInteractionStore;
   readonly bindings: BindingStore;
+  readonly goals: GoalDao;
 
   deleteSession(id: string, peerId?: string, remoteSessionId?: string): boolean {
     this.db.exec('BEGIN IMMEDIATE');
@@ -1532,6 +1534,8 @@ export class Store {
       this.db.prepare('DELETE FROM pending_events WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM pending_interactions WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM session_bindings WHERE session_id=?').run(id);
+      this.db.prepare('DELETE FROM goal_rounds WHERE goal_id IN (SELECT id FROM goal_tasks WHERE session_id=?)').run(id);
+      this.db.prepare('DELETE FROM goal_tasks WHERE session_id=?').run(id);
       const result = this.db.prepare('DELETE FROM sessions WHERE id=?').run(id);
       this.db.exec('COMMIT');
       void outbox;
@@ -1560,5 +1564,6 @@ export class Store {
     this.descriptors = new PeerDescriptorStore(db);
     this.interactions = new PendingInteractionStore(db);
     this.bindings = new BindingStore(db);
+    this.goals = new GoalDao(db);
   }
 }
