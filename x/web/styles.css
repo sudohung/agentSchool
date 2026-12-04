@@ -2260,3 +2260,15 @@ body.chat-page .binding-actions button { padding: 3px 7px; font-size: 10.5px; }
   .goal-split { display: none; }
   .goal-split:not(.hidden) { display: inline-flex; }
 }
+
+
+/* 移动端允许长按选择消息文本（不让聊天布局/浮层干扰系统复制菜单）。 */
+@media (max-width: 860px), (pointer: coarse) {
+  body.chat-page .msg,
+  body.chat-page .msg .msg-body,
+  body.chat-page .msg .msg-content {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+}

@@ -2246,6 +2246,9 @@ function openQuoteMenu(x, y, messageEl) {
 }
 
 messagesEl.addEventListener('contextmenu', (event) => {
+  // 移动端保留系统长按菜单（选择/复制）；桌面端右键才弹出“引用此消息”。
+  const mobileLayout = window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 860;
+  if (mobileLayout) return;
   const message = event.target.closest('.msg');
   if (!message || message.classList.contains('system') || message.classList.contains('error')) return;
   event.preventDefault();

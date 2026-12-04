@@ -418,6 +418,20 @@ async def main():
             # 小屏可通过顶部“会话”按钮打开侧栏并切换范围
             await page.set_viewport_size({'width': 390, 'height': 800})
             assert await page.locator('#sessionList').is_visible()
+            prevented = await page.evaluate("""() => {
+              let el = document.querySelector('#messages .msg:not(.system):not(.error)');
+              if (!el) {
+                el = document.createElement('div');
+                el.className = 'msg assistant';
+                el.textContent = 'selectable text';
+                document.querySelector('#messages').appendChild(el);
+              }
+              const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+              el.dispatchEvent(event);
+              return event.defaultPrevented;
+            }""")
+            assert prevented is False, 'mobile contextmenu should not be intercepted'
+            assert await page.locator('.msg-context-menu').count() == 0
             assert await page.locator('#sessionList .session-item').count() >= 1
             await page.locator('#sidebarToggle').click()
             await page.wait_for_function("document.body.classList.contains('sidebar-open')")
