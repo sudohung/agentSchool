@@ -417,6 +417,8 @@ async def main():
 
             # 小屏可通过顶部“会话”按钮打开侧栏并切换范围
             await page.set_viewport_size({'width': 390, 'height': 800})
+            assert await page.locator('#sessionList').is_visible()
+            assert await page.locator('#sessionList .session-item').count() >= 1
             await page.locator('#sidebarToggle').click()
             await page.wait_for_function("document.body.classList.contains('sidebar-open')")
             assert await page.locator('.sidebar-scope .session-scope-tabs').is_visible()

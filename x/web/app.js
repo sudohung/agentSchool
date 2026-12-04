@@ -865,6 +865,7 @@ function renderSessions() {
   if (state.sessions.length === 0) {
     sessionItemEls.clear();
     sessionListEl.innerHTML = '';
+    sessionListEl.scrollLeft = 0;
     sessionListEl.appendChild(createEl || buildSessionEmptyItem('暂无远端会话'));
     updateSessionMoreButton();
     if (!$('sessionSheet').classList.contains('hidden')) renderSessionSheet();
@@ -895,6 +896,9 @@ function renderSessions() {
     el.remove();
     sessionItemEls.delete(id);
   }
+  // 会话数量/范围变化后把横向滚动位置收回到有效范围，避免停留在空白区域。
+  const maxScroll = Math.max(0, sessionListEl.scrollWidth - sessionListEl.clientWidth);
+  if (sessionListEl.scrollLeft > maxScroll) sessionListEl.scrollLeft = maxScroll;
   requestAnimationFrame(updateSessionMoreButton);
   if (!$('sessionSheet').classList.contains('hidden')) renderSessionSheet();
 }
@@ -4156,8 +4160,10 @@ async function boot() {
     return;
   }
   scheduleWebExpiry();
-  await loadGoalOptions();
+  // 先建立 WebSocket/加载会话，再后台读取目标配置；避免配置请求慢时
+  // 阻塞 connect，导致移动端会话列表迟迟不出现。
   connect();
+  void loadGoalOptions();
   setInterval(() => { void checkWebSession(); }, 60_000);
 }
 
