@@ -36,6 +36,19 @@ MOCK = {
         ],
     },
     'delays': {'s1': 0, 's2': 0},
+    'goals': {
+        's1': [
+            {'id': 'g-old', 'sessionId': 's1', 'goal': '旧目标：读取飞书并输出 PRD', 'status': 'exhausted',
+             'round': 3, 'maxRounds': 10, 'strictness': 3, 'strictnessLabel': '标准', 'threshold': 80,
+             'bestScore': 74, 'bestRound': 3, 'updatedAt': 1200,
+             'lastVerdict': {'score': 53, 'passed': False, 'summary': '未通过'}},
+            {'id': 'g-new', 'sessionId': 's1', 'goal': '新目标：优化编辑器', 'status': 'passed',
+             'round': 2, 'maxRounds': 10, 'strictness': 3, 'strictnessLabel': '标准', 'threshold': 80,
+             'bestScore': 86, 'bestRound': 2, 'updatedAt': 1300,
+             'lastVerdict': {'score': 86, 'passed': True, 'summary': '通过'}},
+        ],
+        's2': [],
+    },
 }
 
 INIT_SCRIPT = r"""
@@ -97,7 +110,18 @@ INIT_SCRIPT = r"""
     if (match) {
       const id = decodeURIComponent(match[1]);
       await makeDelay(id, options.signal);
-      return respond({ session: mock.sessions[id], interactions: [] });
+      const goals = [...(mock.goals[id] || [])].sort((a, b) => Number(b.updatedAt) - Number(a.updatedAt));
+      return respond({ session: mock.sessions[id], interactions: [], goal: goals[0] || null });
+    }
+    if (raw.includes('/api/goals?')) {
+      const sessionId = new URL(raw, location.origin).searchParams.get('sessionId') || '';
+      return respond({ goals: mock.goals[sessionId] || [] });
+    }
+    match = raw.match(/\/api\/goals\/([^/?]+)/);
+    if (match) {
+      const goalId = decodeURIComponent(match[1]);
+      const goal = Object.values(mock.goals).flat().find((item) => item.id === goalId);
+      return respond(goal ? { goal: { ...goal, rounds: [] } } : { error: 'GOAL_NOT_FOUND' });
     }
     return respond({});
   };
@@ -214,6 +238,14 @@ async def main():
             assert 'S1-ASSISTANT' in text, text
             assert 'S2-ASSISTANT' not in text, text
             results.append('basic load isolates session')
+            # 历史目标：上拉列表展示本会话目标，点击可继续旧的 exhausted 目标
+            await page.wait_for_function("document.querySelector('#goalHistoryBtn') && !document.querySelector('#goalHistoryBtn').classList.contains('hidden')")
+            await page.click('#goalHistoryBtn')
+            await page.wait_for_function("document.querySelectorAll('#goalHistoryMenu .goal-history-item').length === 2")
+            await page.click('#goalHistoryMenu .goal-history-item[data-resumable="1"]')
+            await page.wait_for_function("window.__sent.some((m) => m.type === 'goal_resume' && m.goalId === 'g-old')")
+            assert await page.locator('#goalHistoryMenu').evaluate("(el) => el.classList.contains('hidden')")
+            results.append('goal history lists session goals and resumes old goal')
 
             # 单按钮（图标）：无文本运行中 -> 中断；有文本运行中 -> 追加；空闲有文本 -> 发送
             await page.evaluate("window.__emit({type:'status',sessionId:'s1',data:{status:'running'}})")

@@ -998,6 +998,7 @@ function renderGoalBar(runtimeArg) {
   if (!goal) {
     bar.classList.add('hidden');
     $('goalDetails').classList.add('hidden');
+    hideGoalHistory();
     return;
   }
   bar.classList.remove('hidden');
@@ -1014,10 +1015,11 @@ function renderGoalBar(runtimeArg) {
   if (Number(goal.bestScore) >= 0) parts.push(`最佳 ${goal.bestScore}`);
   $('goalBarMeta').textContent = parts.join(' · ');
   const active = isGoalActive(goal);
-  const resumable = ['interrupted', 'failed', 'exhausted'].includes(goal.status);
+  const resumable = GOAL_RESUMABLE_STATUSES.has(goal.status);
   $('goalCancelBtn').classList.toggle('hidden', !active);
   $('goalResumeBtn').classList.toggle('hidden', !resumable);
   $('goalDetailsBtn').classList.toggle('hidden', !goal.id);
+  $('goalHistoryBtn').classList.toggle('hidden', !goal.id);
   if (!active) $('goalDetails').classList.add('hidden');
 }
 
@@ -1049,6 +1051,19 @@ function renderGoalDetails(detail) {
   }).join('');
 }
 
+async function showGoalDetail(goalId) {
+  const panel = $('goalDetails');
+  if (!panel || !goalId) return;
+  panel.classList.remove('hidden');
+  panel.textContent = '加载中…';
+  try {
+    const data = await api(`/api/goals/${encodeURIComponent(goalId)}`);
+    if (!panel.classList.contains('hidden')) renderGoalDetails(data.goal);
+  } catch (error) {
+    panel.textContent = `加载失败：${error.message}`;
+  }
+}
+
 async function toggleGoalDetails() {
   const panel = $('goalDetails');
   if (!panel) return;
@@ -1058,14 +1073,109 @@ async function toggleGoalDetails() {
   }
   const goal = currentGoalForSession(state.displayedSessionId || state.desiredSessionId);
   if (!goal?.id) return;
-  panel.classList.remove('hidden');
-  panel.textContent = '加载中…';
-  try {
-    const data = await api(`/api/goals/${encodeURIComponent(goal.id)}`);
-    if (!panel.classList.contains('hidden')) renderGoalDetails(data.goal);
-  } catch (error) {
-    panel.textContent = `加载失败：${error.message}`;
+  await showGoalDetail(goal.id);
+}
+
+const GOAL_RESUMABLE_STATUSES = new Set(['interrupted', 'failed', 'exhausted', 'cancelled']);
+const GOAL_HISTORY_TAG = {
+  pending: { text: '准备中', cls: 'active' },
+  running: { text: '进行中', cls: 'active' },
+  waiting_input: { text: '等待输入', cls: 'active' },
+  judging: { text: '评审中', cls: 'active' },
+  passed: { text: '已完成', cls: 'pass' },
+  exhausted: { text: '未达线 · 可继续', cls: 'resume' },
+  failed: { text: '失败 · 可继续', cls: 'resume' },
+  interrupted: { text: '中断 · 可继续', cls: 'resume' },
+  cancelled: { text: '已取消 · 可继续', cls: 'resume' },
+};
+
+function hideGoalHistory() {
+  const menu = $('goalHistoryMenu');
+  const button = $('goalHistoryBtn');
+  if (menu) menu.classList.add('hidden');
+  if (button) button.setAttribute('aria-expanded', 'false');
+}
+
+function historyGoalTime(value) {
+  const stamp = Number(value);
+  if (!Number.isFinite(stamp) || stamp <= 0) return '-';
+  return new Date(stamp).toLocaleString('zh-CN', { hour12: false });
+}
+
+function renderGoalHistory(goals) {
+  const menu = $('goalHistoryMenu');
+  if (!menu) return;
+  if (!goals || goals.length === 0) {
+    menu.innerHTML = '<div class="goal-history-empty">本会话暂无历史目标</div>';
+    return;
   }
+  const ordered = [...goals].sort((a, b) => {
+    const aActive = isGoalActive(a) ? 1 : 0;
+    const bActive = isGoalActive(b) ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+    return Number(b.updatedAt || 0) - Number(a.updatedAt || 0);
+  });
+  menu.innerHTML = ordered.map((goal) => {
+    const resumable = GOAL_RESUMABLE_STATUSES.has(goal.status);
+    const tag = GOAL_HISTORY_TAG[goal.status] || { text: goal.status, cls: '' };
+    const best = Number(goal.bestScore) >= 0 ? `最佳 ${goal.bestScore}` : '暂无评分';
+    return `<button type="button" class="goal-history-item" data-goal-id="${escapeHtml(goal.id)}" data-resumable="${resumable ? '1' : '0'}">
+      <div class="goal-history-head">
+        <span class="goal-history-title">${escapeHtml((goal.goal || '').replace(/\s+/g, ' ').slice(0, 90))}</span>
+        <span class="goal-history-tag ${tag.cls}">${escapeHtml(tag.text)}</span>
+      </div>
+      <div class="goal-history-meta">#${escapeHtml(goal.id)} · 第 ${Number(goal.round) || 0}/${Number(goal.maxRounds) || 0} 轮 · ${escapeHtml(best)} · ${escapeHtml(historyGoalTime(goal.updatedAt))}</div>
+      <div class="goal-history-hint">${resumable ? '点击继续推进' : (isGoalActive(goal) ? '进行中' : '点击查看详情')}</div>
+    </button>`;
+  }).join('');
+  for (const item of menu.querySelectorAll('.goal-history-item')) {
+    item.onclick = () => {
+      const goal = ordered.find((entry) => entry.id === item.dataset.goalId);
+      if (!goal) return;
+      if (item.dataset.resumable === '1') {
+        resumeGoalFromHistory(goal);
+      } else {
+        hideGoalHistory();
+        void showGoalDetail(goal.id);
+      }
+    };
+  }
+}
+
+async function toggleGoalHistory() {
+  const menu = $('goalHistoryMenu');
+  const button = $('goalHistoryBtn');
+  if (!menu) return;
+  if (!menu.classList.contains('hidden')) {
+    hideGoalHistory();
+    return;
+  }
+  const sessionId = state.displayedSessionId || state.desiredSessionId;
+  if (!sessionId) return;
+  menu.classList.remove('hidden');
+  button?.setAttribute('aria-expanded', 'true');
+  menu.innerHTML = '<div class="goal-history-empty">加载中…</div>';
+  try {
+    const data = await api(`/api/goals?sessionId=${encodeURIComponent(sessionId)}&limit=50`);
+    if (!menu.classList.contains('hidden')) renderGoalHistory(data.goals || []);
+  } catch (error) {
+    menu.innerHTML = `<div class="goal-history-empty">加载失败：${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function resumeGoalFromHistory(goal) {
+  if (!goal?.id) return;
+  const current = currentGoalForSession(goal.sessionId);
+  if (current && isGoalActive(current) && current.id !== goal.id) {
+    toast('当前已有进行中的目标，请先取消或等待完成');
+    return;
+  }
+  if (['running', 'queued', 'waiting', 'cancelling'].includes(state.currentSession?.status)) {
+    toast('当前会话有进行中的轮次，请结束后再继续目标');
+    return;
+  }
+  hideGoalHistory();
+  send({ type: 'goal_resume', goalId: goal.id });
 }
 
 function setGoalMode(enabled) {
@@ -1300,13 +1410,13 @@ function buildStreamingRuns(runtime, previousRuns) {
   }
 }
 
-function applySessionSnapshot(runtime, { detail, page, agentData, interactions, bindings, activeBindingId }) {
+function applySessionSnapshot(runtime, { detail, page, agentData, interactions, bindings, activeBindingId, goal }) {
   const previousRuns = new Map(runtime.assistantRuns);
   const pageMessages = page.messages || [];
-  if (detail) {
-    runtime.detail = detail;
-    runtime.goal = detail.goal || null;
-  }
+  if (detail) runtime.detail = detail;
+  // 服务端 session detail 把当前目标放在顶层（session 之外），兼容旧格式 detail.goal。
+  if (goal !== undefined) runtime.goal = goal || null;
+  else if (detail && detail.goal !== undefined) runtime.goal = detail.goal || null;
   if (Array.isArray(bindings)) runtime.bindings = bindings;
   if (typeof activeBindingId === 'string' || activeBindingId === undefined) {
     runtime.activeBindingId = activeBindingId || '';
@@ -1629,6 +1739,7 @@ async function selectSession(sessionId, options = {}) {
   const epoch = ++runtime.epoch;
   runtime.phase = 'loading';
   $('goalDetails').classList.add('hidden');
+  hideGoalHistory();
   runtime.pendingEvents = [];
   runtime.needsResync = false;
   runtime.loadingOlder = false;
@@ -1690,6 +1801,7 @@ async function selectSession(sessionId, options = {}) {
       interactions: data.interactions,
       bindings: bindingData?.bindings,
       activeBindingId: bindingData?.activeBindingId,
+      goal: data.goal,
     });
     syncViewFromRuntime(runtime);
     markSessionSeen(data.session);
@@ -1756,6 +1868,7 @@ async function revalidateSession(sessionId) {
       interactions: data.interactions,
       bindings: bindingData?.bindings,
       activeBindingId: bindingData?.activeBindingId,
+      goal: data.goal,
     });
     syncViewFromRuntime(runtime);
     markSessionSeen(data.session);
@@ -1827,6 +1940,7 @@ function clearChat() {
   messagesEl.innerHTML = '<div class="empty">连接后新建会话开始</div>';
   $('goalBar').classList.add('hidden');
   $('goalDetails').classList.add('hidden');
+  hideGoalHistory();
   setGoalMode(false);
   $('interactionPanel').classList.add('hidden');
   $('routeInfo').classList.add('hidden');
@@ -3002,6 +3116,7 @@ function renderSessionEvent(runtime, change) {
       break;
     }
     case 'goal': {
+      if (message.event === 'started') hideGoalHistory();
       renderGoalBar(runtime);
       applySessionMode();
       if (change.messageEntry) {
@@ -3513,6 +3628,13 @@ $('composer').onsubmit = async (event) => {
 $('goalBtn').onclick = () => setGoalMode(!state.goalMode);
 
 $('goalDetailsBtn').onclick = () => void toggleGoalDetails();
+
+$('goalHistoryBtn').onclick = () => void toggleGoalHistory();
+
+document.addEventListener('click', (event) => {
+  if (event.target.closest?.('.goal-history-wrap')) return;
+  hideGoalHistory();
+});
 
 $('goalResumeBtn').onclick = () => {
   const goal = currentGoalForSession(state.currentSessionId);

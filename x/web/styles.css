@@ -2150,3 +2150,54 @@ body.chat-page .binding-actions button { padding: 3px 7px; font-size: 10.5px; }
   .goal-bar-title { max-width: 70vw; }
   .goal-details { margin: 8px 12px 0; }
 }
+
+
+/* ---- 历史目标选择（向上弹出） ---- */
+.goal-history-wrap { position: relative; }
+.goal-history {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: min(420px, 82vw);
+  max-height: 46vh;
+  overflow: auto;
+  padding: 6px;
+  background: rgba(22, 27, 39, .98);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, .4);
+  z-index: 30;
+}
+.goal-history.hidden { display: none; }
+.goal-history-empty { padding: 12px 10px; color: var(--muted); font-size: 12px; }
+.goal-history-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+.goal-history-item + .goal-history-item { margin-top: 2px; }
+.goal-history-item:hover { background: rgba(124, 140, 255, .1); border-color: rgba(124, 140, 255, .22); }
+.goal-history-head { display: flex; align-items: center; gap: 8px; }
+.goal-history-title { flex: 1; min-width: 0; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.goal-history-tag {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.goal-history-tag.active { color: #b8c4ff; border-color: rgba(124, 140, 255, .5); }
+.goal-history-tag.resume { color: #8fe1c6; border-color: rgba(143, 225, 198, .45); }
+.goal-history-tag.pass { color: #8fe1c6; border-color: rgba(143, 225, 198, .45); }
+.goal-history-meta { margin-top: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.goal-history-hint { margin-top: 3px; color: #9aa7ff; font-size: 10.5px; }
+@media (max-width: 860px) {
+  .goal-history { width: min(360px, calc(100vw - 32px)); max-height: 40vh; }
+}

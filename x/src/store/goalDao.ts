@@ -156,6 +156,14 @@ export class GoalDao {
     return row ? mapGoal(row) : undefined;
   }
 
+  /** 会话最近更新的目标（用于刷新后展示刚继续/刚结束的目标）。 */
+  getLatestUpdatedBySession(sessionId: string): GoalRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM goal_tasks WHERE session_id=? ORDER BY updated_at DESC, created_at DESC LIMIT 1')
+      .get(sessionId) as Record<string, unknown> | undefined;
+    return row ? mapGoal(row) : undefined;
+  }
+
   /** 同一会话内短时间重复提交相同目标时复用已有记录。 */
   findRecentDuplicate(sessionId: string, goal: string, since: number): GoalRecord | undefined {
     const row = this.db

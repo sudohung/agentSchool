@@ -200,6 +200,71 @@ describe('goal loop', () => {
     expect(worker.prompts[1].text).toContain('补齐订单导出');
   }, 30000);
 
+
+  it('resumes an older exhausted goal and makes it the session latest goal', async () => {
+    const worker = await startFakeOpencode({ chunks: ['结果'] });
+    cleanups.push(() => worker.close());
+
+    const dir = mkdtempSync(join(tmpdir(), 'x-goal-resume-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const db = openDatabase(':memory:');
+    cleanups.push(() => closeDatabase(db));
+    const store = new Store(db);
+    const goalConfigs = setupGoalStore(dir, { maxRounds: 2 });
+    const node = createXNode(buildConfig(dir, worker.url, 'http://127.0.0.1:1'), {
+      store,
+      logger: silentLogger,
+      goalConfigStore: goalConfigs,
+    });
+    cleanups.push(() => node.stop());
+
+    const scores = [60, 90, 95];
+    const judge: GoalJudgeLike = {
+      async evaluate() {
+        const score = scores.shift() ?? 95;
+        const verdict: GoalVerdict = {
+          score,
+          passed: score >= 80,
+          dimensions: { coverage: score, correctness: score, completeness: score, quality: score, evidence: score },
+          summary: score >= 80 ? '通过' : '未通过',
+          reasons: score >= 80 ? [] : ['未完成'],
+          missing: [],
+          nextActions: [],
+        };
+        return { verdict, raw: '', attempts: 1 };
+      },
+    };
+    const manager = new GoalManager({
+      nodeId: 'x-goal-resume',
+      sessions: node.sessions,
+      pool: node.pool,
+      store,
+      configStore: goalConfigs,
+      judge,
+      logger: silentLogger,
+    });
+    cleanups.push(() => manager.stop());
+    node.start();
+    await waitFor(() => worker.eventClientCount() > 0, 5000, 'worker stream');
+
+    const session = node.sessions.createSession({ title: 'resume old goal', channel: 'web', tags: ['work'] });
+    const first = await manager.start({ sessionId: session.id, goal: '旧目标', maxRounds: 1 });
+    await waitFor(() => manager.get(first.id)?.status === 'exhausted', 10000, 'first goal exhausted');
+
+    const second = await manager.start({ sessionId: session.id, goal: '新目标', maxRounds: 1 });
+    await waitFor(() => manager.get(second.id)?.status === 'passed', 10000, 'second goal passed');
+    expect(manager.getLatestBySession(session.id)?.id).toBe(second.id);
+
+    const resumed = await manager.resume(first.id);
+    expect(resumed.status).toBe('pending');
+    await waitFor(() => manager.get(first.id)?.status === 'passed', 10000, 'old goal resumed and passed');
+
+    const detail = manager.getDetail(first.id)!;
+    expect(detail.rounds).toHaveLength(2);
+    expect(detail.bestScore).toBe(95);
+    expect(manager.getLatestBySession(session.id)?.id).toBe(first.id);
+  }, 30000);
+
   it('cancels a running goal and aborts the current turn', async () => {
     const worker = await startFakeOpencode({ chunks: ['慢任务'], delayMs: 200 });
     cleanups.push(() => worker.close());

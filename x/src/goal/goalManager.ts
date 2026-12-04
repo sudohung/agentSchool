@@ -237,7 +237,7 @@ export class GoalManager {
     if (this.stopped) throw new Error('GOAL_STOPPED');
     const record = this.dao.get(goalId);
     if (!record) throw new Error('GOAL_NOT_FOUND');
-    if (!['interrupted', 'failed', 'exhausted'].includes(record.status)) {
+    if (!['interrupted', 'failed', 'exhausted', 'cancelled'].includes(record.status)) {
       throw new Error(`GOAL_NOT_RESUMABLE:${record.status}`);
     }
     if (this.dao.getActiveBySession(record.sessionId)) throw new Error('GOAL_ACTIVE');
@@ -287,9 +287,10 @@ export class GoalManager {
     return record ? this.toView(record) : null;
   }
 
-  /** 会话最近一个目标（含已结束），用于刷新后继续展示目标结果。 */
+  /** 会话当前展示的目标：优先活跃目标，否则最近更新的历史目标。 */
   getLatestBySession(sessionId: string): GoalView | null {
-    const [record] = this.dao.list({ sessionId, limit: 1 });
+    const active = this.dao.getActiveBySession(sessionId);
+    const record = active ?? this.dao.getLatestUpdatedBySession(sessionId);
     return record ? this.toView(record) : null;
   }
 
