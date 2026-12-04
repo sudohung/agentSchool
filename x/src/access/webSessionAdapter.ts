@@ -47,6 +47,9 @@ export function commandFromWebMessage(message: Record<string, unknown>): Session
         target: typeof message.target === 'string' ? message.target : undefined,
         tags: Array.isArray(message.tags) ? (message.tags as string[]) : undefined,
         createTitle: text.slice(0, 40),
+        // 必须透传客户端 turnId：前端乐观消息用它关联，若服务端重新生成会破坏去重与流式落位。
+        turnId: typeof message.turnId === 'string' ? message.turnId : undefined,
+        promptId: typeof message.promptId === 'string' ? message.promptId : undefined,
         mode: message.mode === 'append' ? 'append' : 'queue',
       };
     }

@@ -359,6 +359,35 @@ async def main():
             results.append('session deletion clears runtime and DOM')
 
 
+
+            # 9. 乐观用户消息与 server turnId 不一致时，快照合并不能重复用户消息
+            dup = await page.evaluate("""async () => (await api('/api/sessions', { method: 'POST', body: JSON.stringify({ title: 'dup probe' }) })).session""")
+            dup_id = dup['id']
+            await page.evaluate("void selectSession(%s)" % json.dumps(dup_id))
+            await page.wait_for_timeout(150)
+            await page.fill('#input', 'dup-message')
+            await page.evaluate("$('composer').requestSubmit()")
+            await page.wait_for_timeout(120)
+            client_turn = await page.evaluate("(id) => state.sessionRuntime.get(id).messages.find((m) => m.content === 'dup-message')?.turnId", dup_id)
+            assert client_turn, 'optimistic user message not found'
+            server_turn = client_turn + '-server'
+            await page.evaluate("(args) => window.__emit({ type: 'message', sessionId: args[0], turnId: args[1], data: { role: 'user', content: 'dup-message' } })", [dup_id, server_turn])
+            await page.evaluate("(args) => window.__emit({ type: 'done', sessionId: args[0], turnId: args[1], data: { text: 'dup-answer' } })", [dup_id, server_turn])
+            await page.evaluate("""(args) => {
+              const now = Date.now();
+              window.__setMessages(args[0], [
+                { id: 'du-u', sessionId: args[0], seq: 1, role: 'user', content: 'dup-message', status: 'done', turnId: args[1], createdAt: now },
+                { id: 'du-a', sessionId: args[0], seq: 2, role: 'assistant', content: 'dup-answer', status: 'done', turnId: args[1], createdAt: now + 10 }
+              ]);
+            }""", [dup_id, server_turn])
+            await page.evaluate("void selectSession(%s, { force: true })" % json.dumps(dup_id))
+            await page.wait_for_timeout(800)
+            runtime_user_count = await page.evaluate("(id) => state.sessionRuntime.get(id).messages.filter((m) => m.role === 'user' && m.content === 'dup-message').length", dup_id)
+            dom_user_count = await page.evaluate("() => [...document.querySelectorAll('#messages .msg.user')].filter((el) => el.innerText.includes('dup-message')).length")
+            assert runtime_user_count == 1, 'runtime duplicated optimistic user message: %s' % runtime_user_count
+            assert dom_user_count == 1, 'DOM duplicated optimistic user message: %s' % dom_user_count
+            results.append('optimistic user message dedupes when server turnId differs')
+
             # 小屏可通过顶部“会话”按钮打开侧栏并切换范围
             await page.set_viewport_size({'width': 390, 'height': 800})
             await page.locator('#sidebarToggle').click()

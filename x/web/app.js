@@ -2853,6 +2853,32 @@ function applySessionEvent(runtime, message) {
       break;
     }
     case 'message': {
+      if (message.data?.role === 'user') {
+        // 服务端可能因为 append 到已有轮次而使用不同的 turnId；把本地乐观消息
+        // 对齐到服务端 turnId，后续快照合并才能按 turnId 正确去重。
+        const content = String(message.data.content ?? '');
+        const serverTurnId = message.turnId || message.data.turnId;
+        const pending = runtime.messages.find(
+          (item) => item.role === 'user' && item.optimistic && item.content === content,
+        );
+        if (pending) {
+          pending.optimistic = false;
+          if (serverTurnId && pending.turnId !== serverTurnId) {
+            const previousTurn = pending.turnId;
+            pending.turnId = serverTurnId;
+            if (previousTurn) {
+              const oldKey = `${runtime.id}:${previousTurn}`;
+              const el = state.userMessageEls.get(oldKey);
+              if (el) {
+                state.userMessageEls.delete(oldKey);
+                state.userMessageEls.set(`${runtime.id}:${serverTurnId}`, el);
+                el.dataset.turnId = serverTurnId;
+              }
+            }
+          }
+        }
+        break;
+      }
       if (message.data?.role !== 'peer') break;
       const id = message.data.id || message.data.replyId || message.id;
       const content = message.data.content || '';
@@ -3599,7 +3625,7 @@ async function submitMessage(mode = 'queue') {
   });
   if (runtime) {
     // 乐观消息也进入 runtime，后续快照合并时按 turnId + 内容去重。
-    const entry = { role: 'user', content: outgoingText, turnId, createdAt, status: statusText };
+    const entry = { role: 'user', content: outgoingText, turnId, createdAt, status: statusText, optimistic: true };
     const assistantIndex = runtime.messages.findIndex(
       (message) => message.role === 'assistant' && message.turnId === turnId,
     );
