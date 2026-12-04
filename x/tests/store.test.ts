@@ -197,6 +197,31 @@ describe('store', () => {
     expect(store.capabilities.list().filter((entry) => entry.peerId === 'x-a')).toHaveLength(1);
   });
 
+  it('returns complete turns when message pages are cut by seq', () => {
+    const session = store.sessions.create({ ownerNode: 'x-test', title: 'turn pages' });
+    store.turns.create({ id: 'turn-a', sessionId: session.id, status: 'done' });
+    store.db.prepare('UPDATE turns SET started_at=? WHERE id=?').run(1000, 'turn-a');
+    // assistant 的 seq 在流式开始时分配，早于同 turn 内后续追加的 user 消息；
+    // 但展示顺序要求 assistant 在本 turn 的用户消息之后。
+    store.messages.append({ sessionId: session.id, role: 'assistant', content: 'assistant A', traceId: 't1', turnId: 'turn-a', status: 'done' });
+    store.messages.append({ sessionId: session.id, role: 'user', content: 'append A2', traceId: 't2', turnId: 'turn-a' });
+    store.messages.append({ sessionId: session.id, role: 'user', content: 'append A3', traceId: 't3', turnId: 'turn-a' });
+    store.turns.create({ id: 'turn-b', sessionId: session.id, status: 'done' });
+    store.db.prepare('UPDATE turns SET started_at=? WHERE id=?').run(2000, 'turn-b');
+    store.messages.append({ sessionId: session.id, role: 'user', content: 'user B', traceId: 't4', turnId: 'turn-b' });
+    store.messages.append({ sessionId: session.id, role: 'assistant', content: 'assistant B', traceId: 't5', turnId: 'turn-b' });
+
+    const page = store.messages.listPage(session.id, 3);
+    expect(page.messages.map((message) => message.content)).toEqual([
+      'append A2',
+      'append A3',
+      'assistant A',
+      'user B',
+      'assistant B',
+    ]);
+    expect(page.hasMore).toBe(false);
+  });
+
   it('tracks pending events until delivered', () => {
     const id = store.pending.add({ sessionId: 's', seq: 1, payload: { a: 1 } });
     expect(store.pending.listPending('s')).toHaveLength(1);

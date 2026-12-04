@@ -634,32 +634,62 @@ export class MessageStore {
   } {
     const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
     const where = beforeSeq === undefined ? '' : 'AND m.seq < ?';
-    const params: unknown[] = beforeSeq === undefined
+    const params: (string | number)[] = beforeSeq === undefined
       ? [sessionId, safeLimit]
       : [sessionId, beforeSeq, safeLimit];
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM (
-           SELECT m.*, t.agent_id AS turn_agent_id, t.agent_key AS turn_agent_key,
+    const columns = `m.*, t.agent_id AS turn_agent_id, t.agent_key AS turn_agent_key,
                   t.agent_scope AS turn_agent_scope, t.agent_instance_id AS turn_agent_instance_id,
                   t.agent_peer_id AS turn_agent_peer_id, t.agent_peer_name AS turn_agent_peer_name,
-                  t.started_at AS turn_started_at, COALESCE(t.id, m.turn_id, '') AS turn_order_key
+                  t.started_at AS turn_started_at, COALESCE(t.id, m.turn_id, '') AS turn_order_key`;
+    const displayOrder = `ORDER BY
+           COALESCE(turn_started_at, created_at) ASC,
+           turn_order_key ASC,
+           CASE WHEN role = 'assistant' THEN 1 ELSE 0 END ASC,
+           COALESCE(updated_at, created_at) ASC,
+           seq ASC`;
+
+    // 先按 seq 取最新一页，再把这些消息所属的整个 turn 一起取出。
+    // 原因：同一 turn 内 assistant 消息的 seq 可能小于后续被追加的 user 消息，
+    // 但展示顺序要求 assistant 在本 turn 的用户消息之后。按 seq 截断会把
+    // assistant 与同 turn 的用户消息拆到两页，导致上拉历史后顺序错乱。
+    const selected = this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT ${columns}
            FROM messages m
            LEFT JOIN turns t ON t.id = m.turn_id
            WHERE m.session_id = ? ${where}
            ORDER BY m.seq DESC
            LIMIT ?
          )
-         ORDER BY
-           COALESCE(turn_started_at, created_at) ASC,
-           turn_order_key ASC,
-           CASE WHEN role = 'assistant' THEN 1 ELSE 0 END ASC,
-           COALESCE(updated_at, created_at) ASC,
-           seq ASC`,
+         ${displayOrder}`,
       )
-      .all(...(params as (string | number)[])) as Record<string, unknown>[];
-    const messages = rows.map(mapMessage);
-    const oldestSeq = rows.reduce<number | undefined>((min, row) => {
+      .all(...params) as Record<string, unknown>[];
+
+    const selectedIds = selected.map((row) => String(row.id));
+    const turnIds = [...new Set(selected
+      .map((row) => (row.turn_id ? String(row.turn_id) : ''))
+      .filter(Boolean))];
+
+    let rows = selected;
+    if (turnIds.length > 0 && selectedIds.length > 0) {
+      const idPlaceholders = selectedIds.map(() => '?').join(',');
+      const turnPlaceholders = turnIds.map(() => '?').join(',');
+      rows = this.db
+        .prepare(
+          `SELECT ${columns}
+           FROM messages m
+           LEFT JOIN turns t ON t.id = m.turn_id
+           WHERE m.session_id = ?
+             AND (m.id IN (${idPlaceholders}) OR m.turn_id IN (${turnPlaceholders}))
+           ${displayOrder}`,
+        )
+        .all(sessionId, ...selectedIds, ...turnIds) as Record<string, unknown>[];
+    }
+
+    // 分页游标仍使用「原始最新一页」的最小 seq，避免 expanded turn 的较小 seq
+    // 造成页与页之间漏消息；重复消息由前端按 id 去重。
+    const oldestSeq = selected.reduce<number | undefined>((min, row) => {
       const seq = Number(row.seq);
       return min === undefined || seq < min ? seq : min;
     }, undefined);
@@ -667,12 +697,29 @@ export class MessageStore {
       const seq = Number(row.seq);
       return max === undefined || seq > max ? seq : max;
     }, undefined);
-    const hasMore = beforeSeq !== undefined
-      ? rows.length >= safeLimit
-      : oldestSeq !== undefined && Boolean(
+
+    let hasMore = false;
+    if (oldestSeq !== undefined) {
+      if (turnIds.length === 0) {
+        hasMore = Boolean(
           this.db.prepare('SELECT 1 FROM messages WHERE session_id=? AND seq<? LIMIT 1').get(sessionId, oldestSeq),
         );
-    return { messages, hasMore, oldestSeq, newestSeq };
+      } else {
+        const turnPlaceholders = turnIds.map(() => '?').join(',');
+        hasMore = Boolean(
+          this.db
+            .prepare(
+              `SELECT 1 FROM messages
+               WHERE session_id=? AND seq<?
+                 AND (turn_id IS NULL OR turn_id NOT IN (${turnPlaceholders}))
+               LIMIT 1`,
+            )
+            .get(sessionId, oldestSeq, ...turnIds),
+        );
+      }
+    }
+
+    return { messages: rows.map(mapMessage), hasMore, oldestSeq, newestSeq };
   }
 
   listAgentSummaries(sessionId: string): { agent: AgentIdentity; count: number }[] {

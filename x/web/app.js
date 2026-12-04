@@ -1145,13 +1145,19 @@ async function loadOlderMessages() {
     ));
     if (!isCurrentSelection(sessionId, epoch) || state.displayedSessionId !== sessionId) return;
     const older = page.messages || [];
-    if (older.length === 0) {
-      runtime.hasMore = false;
-      state.messageHasMore = false;
+    // 服务端按「完整 turn」返回一页，边界 turn 中可能包含已经加载过的消息，
+    // 这里按 id 去重，避免上拉历史后同一消息出现两次或被打乱顺序。
+    const existingIds = new Set(runtime.messages.map((message) => message.id).filter(Boolean));
+    const fresh = older.filter((message) => !message.id || !existingIds.has(message.id));
+    runtime.hasMore = Boolean(page.hasMore);
+    runtime.oldestSeq = page.oldestSeq;
+    state.messageHasMore = runtime.hasMore;
+    state.oldestMessageSeq = runtime.oldestSeq;
+    if (fresh.length === 0) {
       return;
     }
     const fragment = document.createDocumentFragment();
-    for (const message of older) {
+    for (const message of fresh) {
       appendMessage(message.role || 'user', message.content, {
         agent: message.agent,
         createdAt: message.createdAt,
@@ -1171,7 +1177,7 @@ async function loadOlderMessages() {
       messagesEl.scrollTop = previousTop + (messagesEl.scrollHeight - previousHeight);
     }
     lastScrollTop = messagesEl.scrollTop;
-    runtime.messages = [...older, ...runtime.messages];
+    runtime.messages = [...fresh, ...runtime.messages];
     runtime.oldestSeq = page.oldestSeq;
     runtime.hasMore = Boolean(page.hasMore);
     runtime.messageIndex = new Map(runtime.messages.filter((message) => message.id).map((message) => [message.id, message]));
@@ -1226,7 +1232,8 @@ function mergeSnapshotMessages(base, incoming, oldestSeq) {
     if (oldestSeq !== undefined && Number.isFinite(seq) && seq < oldestSeq) before.push(message);
     else extra.push(message);
   }
-  before.sort((a, b) => Number(a.seq) - Number(b.seq));
+  // before 来自已按服务端展示顺序排好的 base，保持原顺序；
+  // 再按 seq 排序会破坏「同一 turn 内 user 在前、assistant 在后」的展示顺序。
   return [...before, ...incoming, ...extra];
 }
 
@@ -1299,7 +1306,7 @@ function renderRuntimeMessages(runtime, emptyText = '发第一条消息开始') 
   }
   const fragment = document.createDocumentFragment();
   for (const message of messages) {
-    appendMessage(message.role || 'user', message.content, {
+    const el = appendMessage(message.role || 'user', message.content, {
       agent: message.agent,
       createdAt: message.createdAt,
       status: message.status,
@@ -1309,6 +1316,12 @@ function renderRuntimeMessages(runtime, emptyText = '发第一条消息开始') 
       fragment,
       history: true,
     });
+    if (el && message.role === 'assistant' && message.turnId) {
+      // 重新渲染后把流式气泡重新绑定到 run，避免下一个 chunk 再创建一个重复气泡。
+      runtime.assistantEls.set(message.turnId, el);
+      const run = runtime.assistantRuns.get(assistantKey(runtime.id, message.turnId));
+      if (run) run.el = el;
+    }
   }
   messagesEl.appendChild(fragment);
   // 重新渲染后恢复流式卡片的思考过程 / 工具列表。
@@ -2198,6 +2211,27 @@ function ensureAssistant(runtime, turnId) {
   return el;
 }
 
+function placeAssistantInTurn(el, turnId) {
+  if (!el || !turnId) return;
+  if (!el.parentElement) {
+    messagesEl.appendChild(el);
+    return;
+  }
+  // 找到本 turn 在 DOM 中的最后一条消息，把最终 assistant 气泡放到它后面。
+  // 如果本 turn 之后已经有下一 turn 的用户消息，则不会被越过。
+  let anchor = null;
+  for (let node = messagesEl.lastElementChild; node; node = node.previousElementSibling) {
+    if (node === el) continue;
+    if (node.classList?.contains('msg') && node.dataset?.turnId === turnId) {
+      anchor = node;
+      break;
+    }
+  }
+  if (anchor && anchor.nextElementSibling !== el) {
+    messagesEl.insertBefore(el, anchor.nextElementSibling);
+  }
+}
+
 function renderRunProcess(el, run) {
   if (!el || !run) return;
   const blocks = processBlocks(el);
@@ -2596,6 +2630,21 @@ function bufferSessionEvent(runtime, message) {
   }
 }
 
+function placeAssistantMessage(runtime, message, turnId) {
+  // 插到本 turn 最后一条消息之后，而不是无条件 push：
+  // 若 done 事件晚于下一 turn 的用户消息到达，直接 push 会把 assistant 排到用户消息后面。
+  const currentIndex = runtime.messages.indexOf(message);
+  if (currentIndex >= 0) runtime.messages.splice(currentIndex, 1);
+  let insertAt = runtime.messages.length;
+  for (let index = runtime.messages.length - 1; index >= 0; index -= 1) {
+    if (runtime.messages[index].turnId === turnId) {
+      insertAt = index + 1;
+      break;
+    }
+  }
+  runtime.messages.splice(insertAt, 0, message);
+}
+
 function upsertAssistantMessage(runtime, turnId, text, status, agent) {
   let target = runtime.messages.find((message) => message.role === 'assistant' && message.turnId === turnId);
   if (target) {
@@ -2603,6 +2652,7 @@ function upsertAssistantMessage(runtime, turnId, text, status, agent) {
     target.status = status;
     if (agent) target.agent = agent;
     if (target.id) runtime.messageIndex.set(target.id, target);
+    placeAssistantMessage(runtime, target, turnId);
     return { message: target, added: false };
   }
   target = {
@@ -2613,7 +2663,7 @@ function upsertAssistantMessage(runtime, turnId, text, status, agent) {
     agent: agent || undefined,
     createdAt: Date.now(),
   };
-  runtime.messages.push(target);
+  placeAssistantMessage(runtime, target, turnId);
   return { message: target, added: true };
 }
 
@@ -2881,11 +2931,10 @@ function renderSessionEvent(runtime, change) {
           updateProcessSummary(el, true);
           el.classList.remove('streaming');
           runtime.assistantEls.set(turnId, el);
-          // agent 回复完成后，按最后更新时间把最终气泡落到底部；
-          // 追加的 user 消息已插到它前面，这里保证顺序与服务端展示一致。
-          if (el.parentElement !== messagesEl || messagesEl.lastElementChild !== el) {
-            messagesEl.appendChild(el);
-          }
+          // 只在「本 turn 的最后一条消息」之后落位：
+          // 同 turn 的追加提问要排在 assistant 之前；
+          // 但后续 turn 的用户消息不能被 assistant 越过（否则会出现 user/assistant 乱序）。
+          placeAssistantInTurn(el, turnId);
         }
         runtime.assistantRuns.delete(assistantKey(runtime.id, turnId));
       }
