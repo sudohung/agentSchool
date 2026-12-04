@@ -388,6 +388,33 @@ async def main():
             assert dom_user_count == 1, 'DOM duplicated optimistic user message: %s' % dom_user_count
             results.append('optimistic user message dedupes when server turnId differs')
 
+
+            # 10. 子目标拆分：确认面板展示问题并提交确认
+            sub = await page.evaluate("""async () => (await api('/api/sessions', { method: 'POST', body: JSON.stringify({ title: 'subgoal probe' }) })).session""")
+            sub_id = sub['id']
+            await page.evaluate("""(sid) => {
+              window.__mock.goals[sid] = [{
+                id: 'g-sub-' + sid, sessionId: sid, goal: '拆分目标测试', mode: 'subgoals',
+                status: 'clarifying', round: 0, maxRounds: 10, strictness: 3, strictnessLabel: '标准',
+                threshold: 80, bestScore: -1, bestRound: 0, subgoalTotal: 1, subgoalPassed: 0,
+                currentSubgoalSeq: 1, updatedAt: Date.now(),
+                subgoals: [{
+                  id: 'sg-1', goalId: 'g-sub-' + sid, seq: 1, title: '子目标一',
+                  description: '实现模块 A', acceptance: ['A 可运行'],
+                  questions: [{ id: 'q1', text: 'A 采用哪种方式？', options: ['x', 'y'] }],
+                  answers: {}, notes: '', status: 'draft', rounds: 0, maxRounds: 3, bestScore: -1,
+                  roundBudgetLeft: 3
+                }]
+              }];
+            }""", sub_id)
+            await page.evaluate("void selectSession(%s)" % json.dumps(sub_id))
+            await page.wait_for_function("document.querySelector('#goalClarifyPanel') && !document.querySelector('#goalClarifyPanel').classList.contains('hidden')")
+            await page.select_option('[data-goal-answer="q1"]', 'x')
+            await page.fill('#goalClarifyNotes', 'A 用 x 方案')
+            await page.click('#goalClarifyConfirm')
+            await page.wait_for_function("window.__sent.some((m) => m.type === 'goal_subgoal_confirm' && m.answers?.q1 === 'x')")
+            results.append('subgoal clarify panel submits confirmation answers')
+
             # 小屏可通过顶部“会话”按钮打开侧栏并切换范围
             await page.set_viewport_size({'width': 390, 'height': 800})
             await page.locator('#sidebarToggle').click()

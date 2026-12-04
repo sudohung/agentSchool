@@ -153,6 +153,7 @@ interface RemoteOutbound {
   state: 'running' | 'done' | 'error' | 'cancelled';
   terminalAt?: number;
   timer?: NodeJS.Timeout;
+  executionTimeoutMs?: number;
 }
 
 interface Completion {
@@ -180,6 +181,7 @@ interface QueueItem {
   tags?: string[];
   traceId: string;
   peerId?: string;
+  executionTimeoutMs?: number;
   envelope?: Envelope;
 }
 
@@ -776,6 +778,7 @@ export class SessionManager {
       traceId?: string;
       turnId?: string;
       promptId?: string;
+      executionTimeoutMs?: number;
       mode?: 'queue' | 'append';
     } = {},
   ): Promise<RouteDecision> {
@@ -875,6 +878,7 @@ export class SessionManager {
       tags: options.tags ?? session.tags,
       traceId,
       peerId: decision.peerId,
+      executionTimeoutMs: options.executionTimeoutMs,
     };
     if (!this.enqueue(sessionId, item)) {
       throw new Error('QUEUE_FULL: session queue is full');
@@ -2658,6 +2662,7 @@ export class SessionManager {
       turnId: item.turnId,
       promptId: item.promptId,
       traceId: item.traceId,
+      executionTimeoutMs: item.executionTimeoutMs,
     };
     this.options.store.turns.update(item.turnId, {
       bindingId: binding.id,
@@ -2759,6 +2764,7 @@ export class SessionManager {
         traceId: turn.traceId,
         turnId: turn.turnId,
         promptId: turn.promptId,
+        executionTimeoutMs: turn.executionTimeoutMs,
       });
       this.executionsByBinding.set(binding.id, execution);
       this.executionsByXSession.set(sessionId, execution);
@@ -2886,6 +2892,7 @@ export class SessionManager {
         startedAt: Date.now(),
         lastActivityAt: Date.now(),
         state: 'running',
+        executionTimeoutMs: turn.executionTimeoutMs,
       };
       this.remoteByBinding.set(binding.id, remote);
     } else {
@@ -2895,6 +2902,7 @@ export class SessionManager {
       remote.startedAt = Date.now();
       remote.terminalAt = undefined;
       remote.state = 'running';
+      remote.executionTimeoutMs = turn.executionTimeoutMs;
     }
     this.remoteOutbound.set(binding.sessionId, remote);
     this.armRemoteTimeout(binding.sessionId, remote);
@@ -3088,6 +3096,7 @@ export class SessionManager {
       traceId: item.traceId,
       turnId: item.turnId,
       promptId: item.promptId,
+      executionTimeoutMs: item.executionTimeoutMs,
     });
 
     if (execution.cancelRequested || execution.finished) {
@@ -3244,6 +3253,7 @@ export class SessionManager {
         lastActivityAt: Date.now(),
         state: 'running',
         terminalAt: undefined,
+        executionTimeoutMs: item.executionTimeoutMs,
       };
       this.remoteOutbound.set(sessionId, remote);
     } else {
@@ -3254,6 +3264,7 @@ export class SessionManager {
       remote.lastActivityAt = Date.now();
       remote.state = 'running';
       remote.terminalAt = undefined;
+      remote.executionTimeoutMs = item.executionTimeoutMs;
     }
     if (!remote) return;
     this.armRemoteTimeout(sessionId, remote);
@@ -3290,7 +3301,7 @@ export class SessionManager {
     remote.lastActivityAt = Date.now();
     remote.timer = setTimeout(
       () => this.onRemoteTimeout(sessionId, remote.turnId, remote.bindingId),
-      this.executionTimeoutMs,
+      remote.executionTimeoutMs ?? this.executionTimeoutMs,
     );
     remote.timer.unref?.();
   }
@@ -4316,6 +4327,7 @@ export class SessionManager {
     turnId?: string;
     promptId?: string;
     idleTtlMs?: number;
+    executionTimeoutMs?: number;
   }): Execution {
     const executionId = randomUUID();
     const execution: Execution = {
@@ -4354,10 +4366,10 @@ export class SessionManager {
           turnId: execution.turn?.turnId,
           agentSessionId: execution.agentSessionId,
           profileId: execution.profileId,
-          timeoutMs: this.executionTimeoutMs,
+          timeoutMs: input.executionTimeoutMs ?? this.executionTimeoutMs,
         });
         this.finishExecution(execution, new Error('execution timeout'));
-      }, this.executionTimeoutMs);
+      }, input.executionTimeoutMs ?? this.executionTimeoutMs);
       execution.timer.unref?.();
     }
     this.executions.set(input.agentSessionId, execution);

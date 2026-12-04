@@ -50,6 +50,24 @@ export const DEFAULT_GOAL_CONFIG: GoalConfig = {
     model: '',
     timeoutMs: 120000,
   },
+  subgoals: {
+    enabled: true,
+    defaultEnabled: false,
+    planner: {
+      profileId: 'x-router',
+      model: '',
+      timeoutMs: 3600000,
+    },
+    maxSubgoals: 8,
+    questionsPerSubgoal: 2,
+    requireConfirm: true,
+    allowEdit: true,
+    allowSkip: false,
+    maxRoundsPerSubgoal: 3,
+    finalOverallCheck: false,
+    onPlannerError: 'fallback_direct',
+    newWorkerSessionPerSubgoal: false,
+  },
   strictness: 3,
   passScore: null,
   maxRounds: 5,
@@ -71,10 +89,36 @@ const judgeSchema = z
   })
   .default({});
 
+const plannerSchema = z
+  .object({
+    profileId: z.string().min(1).default('x-router'),
+    model: z.string().default(''),
+    timeoutMs: z.number().int().positive().default(3600000),
+  })
+  .default({});
+
+const subgoalsSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    defaultEnabled: z.boolean().default(false),
+    planner: plannerSchema,
+    maxSubgoals: z.number().int().min(1).max(20).default(8),
+    questionsPerSubgoal: z.number().int().min(0).max(10).default(2),
+    requireConfirm: z.boolean().default(true),
+    allowEdit: z.boolean().default(true),
+    allowSkip: z.boolean().default(false),
+    maxRoundsPerSubgoal: z.number().int().min(1).max(20).default(3),
+    finalOverallCheck: z.boolean().default(false),
+    onPlannerError: z.enum(['fallback_direct', 'fail']).default('fallback_direct'),
+    newWorkerSessionPerSubgoal: z.boolean().default(false),
+  })
+  .default({});
+
 export const goalConfigSchema = z
   .object({
     enabled: z.boolean().default(true),
     judge: judgeSchema,
+    subgoals: subgoalsSchema,
     strictness: z.number().int().min(1).max(5).default(3),
     passScore: z.number().min(0).max(100).nullable().default(null),
     maxRounds: z.number().int().min(1).max(10).default(5),

@@ -2201,3 +2201,62 @@ body.chat-page .binding-actions button { padding: 3px 7px; font-size: 10.5px; }
 @media (max-width: 860px) {
   .goal-history { width: min(360px, calc(100vw - 32px)); max-height: 40vh; }
 }
+
+/* ---- 子目标拆分 / 确认 ---- */
+.goal-split {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+}
+.goal-split.hidden { display: none; }
+.goal-split input { width: auto; margin: 0; }
+.goal-clarify {
+  margin: 8px 20px 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(124, 140, 255, .32);
+  border-radius: 12px;
+  background: rgba(22, 27, 39, .82);
+  max-height: 52vh;
+  overflow: auto;
+}
+.goal-clarify.hidden { display: none; }
+.goal-clarify-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.goal-clarify-title { color: var(--ink); font-size: 13px; font-weight: 600; }
+.goal-clarify-meta { color: var(--muted); font-size: 11px; margin-top: 2px; }
+.goal-clarify-section { margin-top: 10px; }
+.goal-clarify-label { color: #aeb8d8; font-size: 11.5px; margin-bottom: 4px; }
+.goal-clarify-acceptance { color: var(--muted); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; }
+.goal-clarify-question { margin-top: 9px; }
+.goal-clarify-question .goal-clarify-label { color: var(--ink); }
+.goal-clarify textarea,
+.goal-clarify input[type="text"],
+.goal-clarify select {
+  width: 100%;
+  box-sizing: border-box;
+  background: rgba(15, 17, 23, .6);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  padding: 7px 9px;
+  font-size: 12px;
+  font-family: inherit;
+}
+.goal-clarify textarea { min-height: 54px; resize: vertical; line-height: 1.5; }
+.goal-clarify-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.goal-clarify-actions .primary { min-width: 96px; }
+.goal-clarify-status { margin-top: 8px; color: var(--muted); font-size: 11.5px; }
+.goal-subgoal-list { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.goal-subgoal-row { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11.5px; }
+.goal-subgoal-row .goal-subgoal-seq { flex: 0 0 28px; color: #9aa7ff; }
+.goal-subgoal-row .goal-subgoal-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+.goal-subgoal-row .goal-history-tag { flex-shrink: 0; }
+@media (max-width: 860px) {
+  .goal-clarify { margin: 8px 12px 0; max-height: 46vh; }
+  .goal-split { display: none; }
+  .goal-split:not(.hidden) { display: inline-flex; }
+}

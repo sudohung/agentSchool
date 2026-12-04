@@ -72,6 +72,8 @@ export interface TurnRef {
   turnId: string;
   promptId: string;
   traceId: string;
+  /** 目标轮次可覆盖单轮执行超时；不传则用 SessionManager 全局值。 */
+  executionTimeoutMs?: number;
 }
 
 export interface InteractionRef {

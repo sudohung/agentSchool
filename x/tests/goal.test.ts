@@ -13,6 +13,7 @@ import type { XConfig } from '../src/config/config';
 import { DEFAULT_GOAL_CONFIG, GoalConfigStore, normalizeStrictness, parseGoalConfig, resolveThreshold } from '../src/goal/goalConfig';
 import { GoalManager } from '../src/goal/goalManager';
 import type { GoalJudgeLike } from '../src/goal/goalJudge';
+import { parsePlannerOutput, type GoalPlannerLike } from '../src/goal/goalPlanner';
 import { aggregateScore, parseJudgeOutput, toVerdict } from '../src/goal/goalJudge';
 import type { GoalVerdict } from '../src/goal/goalTypes';
 
@@ -56,6 +57,10 @@ function setupGoalStore(dir: string, overrides: Partial<typeof DEFAULT_GOAL_CONF
   store.save({
     ...DEFAULT_GOAL_CONFIG,
     judge: { profileId: 'judge', model: '', timeoutMs: 5000 },
+    subgoals: {
+      ...DEFAULT_GOAL_CONFIG.subgoals,
+      planner: { profileId: 'judge', model: '', timeoutMs: 5000 },
+    },
     maxRounds: 2,
     roundTimeoutMs: 5000,
     maxDurationMs: 15000,
@@ -71,6 +76,7 @@ describe('goal config and judge parsing', () => {
     expect(resolveThreshold({ strictness: 5, passScore: 88 })).toBe(88);
     expect(normalizeStrictness(99)).toBe(5);
     expect(normalizeStrictness('x')).toBe(3);
+    expect(DEFAULT_GOAL_CONFIG.subgoals.planner.timeoutMs).toBe(3600000);
   });
 
   it('rejects invalid duration combinations', () => {
@@ -200,6 +206,194 @@ describe('goal loop', () => {
     expect(worker.prompts[1].text).toContain('补齐订单导出');
   }, 30000);
 
+
+
+
+  it('parses and normalizes planner subgoals', () => {
+    const plan = parsePlannerOutput(`\`\`\`json
+    {
+      "summary": "拆分",
+      "subgoals": [
+        {"title":"A","description":"实现 A","acceptance":["A 可运行"],"questions":[{"text":"A 方式?","options":["x","y"]}]},
+        {"title":"B","description":"实现 B","acceptance":["B 可运行"],"questions":[]}
+      ],
+      "risks": ["依赖 CRM"]
+    }
+    \`\`\``, 8, 2);
+    expect(plan).not.toBeNull();
+    expect(plan!.summary).toBe('拆分');
+    expect(plan!.subgoals.map((item) => item.title)).toEqual(['A', 'B']);
+    expect(plan!.subgoals[0].seq).toBe(1);
+    expect(plan!.subgoals[0].questions[0]).toMatchObject({ id: 'q1', text: 'A 方式?', options: ['x', 'y'] });
+    expect(plan!.risks).toEqual(['依赖 CRM']);
+  });
+
+
+  it('passes a per-turn execution timeout override to the session manager', async () => {
+    const worker = await startFakeOpencode({ chunks: ['结果'] });
+    cleanups.push(() => worker.close());
+    const dir = mkdtempSync(join(tmpdir(), 'x-goal-turn-timeout-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const db = openDatabase(':memory:');
+    cleanups.push(() => closeDatabase(db));
+    const store = new Store(db);
+    const goalConfigs = setupGoalStore(dir, { maxRounds: 1, roundTimeoutMs: 5000 });
+    const node = createXNode(buildConfig(dir, worker.url, 'http://127.0.0.1:1'), {
+      store,
+      logger: silentLogger,
+      goalConfigStore: goalConfigs,
+    });
+    cleanups.push(() => node.stop());
+    const judge: GoalJudgeLike = {
+      async evaluate() {
+        return {
+          verdict: {
+            score: 90,
+            passed: true,
+            dimensions: { coverage: 90, correctness: 90, completeness: 90, quality: 90, evidence: 90 },
+            summary: '通过', reasons: [], missing: [], nextActions: [],
+          },
+          raw: '',
+          attempts: 1,
+        };
+      },
+    };
+    const manager = new GoalManager({
+      nodeId: 'x-goal-turn-timeout',
+      sessions: node.sessions,
+      pool: node.pool,
+      store,
+      configStore: goalConfigs,
+      judge,
+      logger: silentLogger,
+    });
+    cleanups.push(() => manager.stop());
+    node.start();
+    await waitFor(() => worker.eventClientCount() > 0, 5000, 'worker stream');
+
+    let captured: { executionTimeoutMs?: number } | undefined;
+    const sessions = node.sessions as unknown as { sendMessage: (...args: unknown[]) => Promise<unknown> };
+    const original = sessions.sendMessage.bind(node.sessions);
+    sessions.sendMessage = async (...args: unknown[]) => {
+      captured = args[2] as { executionTimeoutMs?: number };
+      return original(...args);
+    };
+
+    const session = node.sessions.createSession({ title: 'turn timeout', channel: 'web', tags: ['work'] });
+    const view = await manager.start({ sessionId: session.id, goal: '超时覆盖' });
+    await waitFor(() => manager.get(view.id)?.status === 'passed', 10000, 'goal passed');
+    expect(captured?.executionTimeoutMs).toBe(65_000);
+  }, 30000);
+
+  it('splits a goal, confirms each subgoal, and executes them sequentially', async () => {
+    const worker = await startFakeOpencode({ chunks: ['结果'] });
+    cleanups.push(() => worker.close());
+    const dir = mkdtempSync(join(tmpdir(), 'x-goal-subgoals-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const db = openDatabase(':memory:');
+    cleanups.push(() => closeDatabase(db));
+    const store = new Store(db);
+    const goalConfigs = setupGoalStore(dir, { maxRounds: 10 });
+    const node = createXNode(buildConfig(dir, worker.url, 'http://127.0.0.1:1'), {
+      store,
+      logger: silentLogger,
+      goalConfigStore: goalConfigs,
+    });
+    cleanups.push(() => node.stop());
+
+    const planner: GoalPlannerLike = {
+      async plan() {
+        return {
+          summary: '拆成两个子目标',
+          subgoals: [
+            {
+              seq: 1,
+              title: '子目标一',
+              description: '实现模块 A',
+              acceptance: ['A 可运行'],
+              questions: [{ id: 'q1', text: 'A 采用哪种方式？', options: ['x', 'y'] }],
+              dependsOn: [],
+            },
+            {
+              seq: 2,
+              title: '子目标二',
+              description: '实现模块 B',
+              acceptance: ['B 可运行'],
+              questions: [],
+              dependsOn: [1],
+            },
+          ],
+          risks: [],
+        };
+      },
+    };
+    const scores = [70, 90, 90];
+    const judgeInputs: string[] = [];
+    const judge: GoalJudgeLike = {
+      async evaluate(input) {
+        judgeInputs.push(input.subgoal?.title ?? '');
+        const score = scores.shift() ?? 90;
+        return {
+          verdict: {
+            score,
+            passed: score >= 80,
+            dimensions: { coverage: score, correctness: score, completeness: score, quality: score, evidence: score },
+            summary: score >= 80 ? '通过' : '未通过',
+            reasons: score >= 80 ? [] : ['未完成'],
+            missing: [],
+            nextActions: [],
+          },
+          raw: '',
+          attempts: 1,
+        };
+      },
+    };
+    const manager = new GoalManager({
+      nodeId: 'x-goal-subgoals',
+      sessions: node.sessions,
+      pool: node.pool,
+      store,
+      configStore: goalConfigs,
+      judge,
+      planner,
+      logger: silentLogger,
+    });
+    cleanups.push(() => manager.stop());
+    node.start();
+    await waitFor(() => worker.eventClientCount() > 0, 5000, 'worker stream');
+
+    const session = node.sessions.createSession({ title: 'subgoals', channel: 'web', tags: ['work'] });
+    const view = await manager.start({ sessionId: session.id, goal: '实现 A 和 B', decompose: true });
+    await waitFor(() => manager.get(view.id)?.status === 'clarifying', 5000, 'clarifying');
+    const draft = manager.getDetail(view.id)!;
+    expect(draft.subgoals).toHaveLength(2);
+    expect(draft.subgoals.every((item) => item.status === 'draft')).toBe(true);
+
+    await manager.confirmSubgoal({
+      goalId: view.id,
+      subgoalId: draft.subgoals[0].id,
+      answers: { q1: 'x' },
+      notes: 'A 用 x 方案',
+    });
+    expect(manager.get(view.id)?.status).toBe('clarifying');
+    await manager.confirmSubgoal({
+      goalId: view.id,
+      subgoalId: draft.subgoals[1].id,
+      answers: {},
+    });
+
+    await waitFor(() => manager.get(view.id)?.status === 'passed', 15000, 'subgoals passed');
+    const detail = manager.getDetail(view.id)!;
+    expect(detail.subgoals.map((item) => item.status)).toEqual(['passed', 'passed']);
+    expect(detail.rounds).toHaveLength(3);
+    expect(detail.rounds.map((round) => round.subgoalSeq)).toEqual([1, 1, 2]);
+    expect(worker.prompts).toHaveLength(3);
+    expect(worker.prompts[0].text).toContain('当前子目标');
+    expect(worker.prompts[0].text).toContain('实现模块 A');
+    expect(worker.prompts[0].text).toContain('q1: x');
+    expect(worker.prompts[2].text).toContain('实现模块 B');
+    expect(judgeInputs).toEqual(['子目标一', '子目标一', '子目标二']);
+  }, 30000);
 
   it('resumes an older exhausted goal and makes it the session latest goal', async () => {
     const worker = await startFakeOpencode({ chunks: ['结果'] });

@@ -104,14 +104,34 @@ function goalErrorMessage(error: unknown): string {
   if (message.startsWith('GOAL_CONCURRENCY_LIMIT')) return '已达到目标并发上限，请稍后再试';
   if (message.startsWith('GOAL_NOT_RESUMABLE')) return '当前目标状态不支持继续';
   if (message === 'GOAL_NOT_FOUND') return '目标不存在';
+  if (message === 'GOAL_NOT_SUBGOALS') return '该目标未启用子目标模式';
+  if (message.startsWith('GOAL_NOT_CLARIFYING')) return '当前目标不在子目标确认阶段';
+  if (message === 'SUBGOAL_NOT_FOUND') return '子目标不存在';
+  if (message.startsWith('SUBGOAL_NOT_DRAFT')) return '该子目标已确认或已执行，不能重复确认';
+  if (message === 'GOAL_RUN_ACTIVE') return '目标正在执行，请等待当前轮结束';
+  if (message === 'GOAL_SKIP_DISABLED') return '当前配置不允许跳过子目标';
+  if (message.startsWith('SUBGOAL_NOT_SKIPPABLE')) return '当前子目标不可跳过';
+  if (message.startsWith('SUBGOAL_NOT_EXHAUSTED')) return '当前子目标未耗尽，无需延长';
+  if (message.startsWith('GOAL_PLANNER_UNAVAILABLE')) return `拆解 Agent 不可用：${message.split(':')[1] ?? ''}`;
   return message;
 }
 
 function goalErrorStatus(error: unknown): number {
   const message = (error as Error)?.message ?? '';
-  if (message === 'GOAL_NOT_FOUND' || message === 'GOAL_SESSION_NOT_FOUND') return 404;
-  if (message.startsWith('GOAL_ACTIVE') || message === 'GOAL_FINISHED' || message === 'GOAL_SESSION_BUSY' || message.startsWith('GOAL_NOT_RESUMABLE')) return 409;
-  if (message === 'GOAL_DISABLED' || message === 'GOAL_STOPPED') return 403;
+  if (message === 'GOAL_NOT_FOUND' || message === 'GOAL_SESSION_NOT_FOUND' || message === 'SUBGOAL_NOT_FOUND') return 404;
+  if (
+    message.startsWith('GOAL_ACTIVE')
+    || message === 'GOAL_FINISHED'
+    || message === 'GOAL_SESSION_BUSY'
+    || message === 'GOAL_RUN_ACTIVE'
+    || message.startsWith('GOAL_NOT_RESUMABLE')
+    || message.startsWith('GOAL_NOT_CLARIFYING')
+    || message.startsWith('GOAL_NOT_REPLANNABLE')
+    || message.startsWith('SUBGOAL_NOT_DRAFT')
+    || message.startsWith('SUBGOAL_NOT_SKIPPABLE')
+    || message.startsWith('SUBGOAL_NOT_EXHAUSTED')
+  ) return 409;
+  if (message === 'GOAL_DISABLED' || message === 'GOAL_STOPPED' || message === 'GOAL_SKIP_DISABLED') return 403;
   return 400;
 }
 
@@ -552,6 +572,19 @@ export class AccessServer {
       }
 
       // ==================== 目标功能（Goal Loop） ====================
+      if (url.pathname === '/api/goal-config' && method === 'GET') {
+        const configs = this.options.goalConfigs;
+        if (!configs) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
+        const config = configs.load();
+        return this.json(res, 200, {
+          enabled: config.enabled,
+          subgoals: {
+            enabled: config.subgoals.enabled,
+            defaultEnabled: config.subgoals.defaultEnabled,
+            maxSubgoals: config.subgoals.maxSubgoals,
+          },
+        });
+      }
       if (url.pathname === '/api/goals' && method === 'POST') {
         if (!this.options.goals) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
         const body = await this.readJson(req);
@@ -561,6 +594,7 @@ export class AccessServer {
             goal: String(body.goal ?? ''),
             strictness: typeof body.strictness === 'number' ? body.strictness : undefined,
             maxRounds: typeof body.maxRounds === 'number' ? body.maxRounds : undefined,
+            decompose: body.decompose === true,
           });
           return this.json(res, 202, { goal });
         } catch (error) {
@@ -599,6 +633,39 @@ export class AccessServer {
             }
             if (action === 'resume') {
               return this.json(res, 202, { goal: await this.options.goals.resume(goalId) });
+            }
+            if (action === 'replan') {
+              return this.json(res, 202, { goal: await this.options.goals.replan(goalId) });
+            }
+          } catch (error) {
+            return this.json(res, goalErrorStatus(error), { error: goalErrorMessage(error) });
+          }
+        }
+        if (parts.length === 6 && parts[3] === 'subgoals' && method === 'POST') {
+          const subgoalId = decodeURIComponent(parts[4]);
+          const action = parts[5];
+          const body = await this.readJson(req);
+          try {
+            if (action === 'confirm') {
+              return this.json(res, 202, {
+                goal: await this.options.goals.confirmSubgoal({
+                  goalId,
+                  subgoalId,
+                  answers: body.answers && typeof body.answers === 'object' ? body.answers as Record<string, string> : undefined,
+                  notes: typeof body.notes === 'string' ? body.notes : undefined,
+                  title: typeof body.title === 'string' ? body.title : undefined,
+                  description: typeof body.description === 'string' ? body.description : undefined,
+                  acceptance: Array.isArray(body.acceptance) ? body.acceptance.map(String) : undefined,
+                }),
+              });
+            }
+            if (action === 'skip') {
+              return this.json(res, 202, { goal: this.options.goals.skipSubgoal(goalId, subgoalId) });
+            }
+            if (action === 'extend') {
+              return this.json(res, 202, {
+                goal: this.options.goals.extendSubgoal(goalId, subgoalId, Number(body.extraRounds ?? 1)),
+              });
             }
           } catch (error) {
             return this.json(res, goalErrorStatus(error), { error: goalErrorMessage(error) });

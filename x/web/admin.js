@@ -623,6 +623,34 @@ async function loadGoalConfig() {
   profileSelect.value = judge.profileId || 'x-router';
   $('goalJudgeModel').value = judge.model || '';
   $('goalJudgeTimeout').value = judge.timeoutMs || 120000;
+  const subgoals = config.subgoals || {};
+  const planner = subgoals.planner || {};
+  const plannerSelect = $('goalPlannerProfile');
+  plannerSelect.innerHTML = '';
+  for (const profile of data.profiles || []) {
+    const option = document.createElement('option');
+    option.value = profile.id;
+    option.textContent = `${profile.id}${profile.internal ? '（内置）' : ''}${profile.model ? ` · ${profile.model}` : ''}`;
+    plannerSelect.appendChild(option);
+  }
+  if (planner.profileId && ![...plannerSelect.options].some((option) => option.value === planner.profileId)) {
+    const option = document.createElement('option');
+    option.value = planner.profileId;
+    option.textContent = `${planner.profileId}（未在 Agent 池中）`;
+    plannerSelect.appendChild(option);
+  }
+  plannerSelect.value = planner.profileId || 'x-router';
+  $('goalPlannerModel').value = planner.model || '';
+  $('goalPlannerTimeout').value = planner.timeoutMs || 3600000;
+  $('goalSubgoalsEnabled').checked = subgoals.enabled !== false;
+  $('goalSubgoalsDefault').checked = subgoals.defaultEnabled === true;
+  $('goalMaxSubgoals').value = subgoals.maxSubgoals || 8;
+  $('goalQuestionsPerSubgoal').value = subgoals.questionsPerSubgoal ?? 2;
+  $('goalMaxRoundsPerSubgoal').value = subgoals.maxRoundsPerSubgoal || 3;
+  $('goalOnPlannerError').value = subgoals.onPlannerError || 'fallback_direct';
+  $('goalAllowSkip').checked = subgoals.allowSkip === true;
+  $('goalAllowEdit').checked = subgoals.allowEdit !== false;
+  $('goalFinalOverallCheck').checked = subgoals.finalOverallCheck === true;
   $('goalStrictness').value = String(config.strictness || 3);
   $('goalPassScore').value = config.passScore === null || config.passScore === undefined ? '' : config.passScore;
   $('goalMaxRounds').value = config.maxRounds || 5;
@@ -659,6 +687,24 @@ async function saveGoalConfig(event) {
             profileId: $('goalJudgeProfile').value,
             model: $('goalJudgeModel').value.trim(),
             timeoutMs: Number($('goalJudgeTimeout').value) || 120000,
+          },
+          subgoals: {
+            enabled: $('goalSubgoalsEnabled').checked,
+            defaultEnabled: $('goalSubgoalsDefault').checked,
+            planner: {
+              profileId: $('goalPlannerProfile').value,
+              model: $('goalPlannerModel').value.trim(),
+              timeoutMs: Number($('goalPlannerTimeout').value) || 3600000,
+            },
+            maxSubgoals: Number($('goalMaxSubgoals').value) || 8,
+            questionsPerSubgoal: Number($('goalQuestionsPerSubgoal').value) || 0,
+            maxRoundsPerSubgoal: Number($('goalMaxRoundsPerSubgoal').value) || 3,
+            requireConfirm: true,
+            allowEdit: $('goalAllowEdit').checked,
+            allowSkip: $('goalAllowSkip').checked,
+            finalOverallCheck: $('goalFinalOverallCheck').checked,
+            onPlannerError: $('goalOnPlannerError').value,
+            newWorkerSessionPerSubgoal: false,
           },
           strictness: Number($('goalStrictness').value) || 3,
           passScore: $('goalPassScore').value.trim() === '' ? null : Number($('goalPassScore').value),

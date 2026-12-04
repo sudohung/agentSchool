@@ -83,6 +83,8 @@ const state = {
   quote: null,
   reconnectTimer: null,
   manualClose: false,
+  goalOptions: null,
+  clarifySignature: '',
   // 目标模式：下一次发送用于创建目标，而不是普通对话。
   goalMode: false,
 };
@@ -946,6 +948,9 @@ function applySessionMode() {
   $('remoteSessionBadge').textContent = frozen ? '远端已删除 · 已冻结' : '远端会话';
   $('cancelBtn').disabled = frozen;
   updateComposerAction();
+  const subgoalsEnabled = state.goalOptions?.subgoals?.enabled !== false;
+  $('splitGoalToggle').classList.toggle('hidden', !state.goalMode || !subgoalsEnabled);
+  if (!state.goalMode && $('splitGoal')) $('splitGoal').checked = false;
   $('input').disabled = frozen;
   $('input').placeholder = frozen
     ? '远端已删除，本会话已冻结；仅可删除本地副本'
@@ -967,6 +972,8 @@ const GOAL_STRICTNESS_LABELS = { 1: '宽松', 2: '较宽松', 3: '标准', 4: '�
 const GOAL_STATUS_LABELS = {
   pending: '准备中',
   running: '执行中',
+  planning: '拆解中',
+  clarifying: '待确认',
   waiting_input: '等待你的操作',
   judging: '评审中',
   passed: '已达成',
@@ -998,6 +1005,8 @@ function renderGoalBar(runtimeArg) {
   if (!goal) {
     bar.classList.add('hidden');
     $('goalDetails').classList.add('hidden');
+    $('goalClarifyPanel').classList.add('hidden');
+    state.clarifySignature = '';
     hideGoalHistory();
     return;
   }
@@ -1007,8 +1016,14 @@ function renderGoalBar(runtimeArg) {
     `#${goal.id}`,
     GOAL_STATUS_LABELS[goal.status] || goal.status,
     `严格度 ${goalStrictnessText(goal)}（通过线 ${goal.threshold}）`,
-    `第 ${goal.round || 0}/${goal.maxRounds || 0} 轮`,
   ];
+  if (goal.mode === 'subgoals') {
+    const total = Number(goal.subgoalTotal) || 0;
+    const passed = Number(goal.subgoalPassed) || 0;
+    parts.push(`子目标 ${passed}/${total}`);
+    if (goal.currentSubgoalSeq) parts.push(`当前 #${goal.currentSubgoalSeq}`);
+  }
+  parts.push(`第 ${goal.round || 0}/${goal.maxRounds || 0} 轮`);
   if (goal.lastVerdict && Number.isFinite(Number(goal.lastVerdict.score))) {
     parts.push(`最近评分 ${goal.lastVerdict.score}`);
   }
@@ -1021,17 +1036,142 @@ function renderGoalBar(runtimeArg) {
   $('goalDetailsBtn').classList.toggle('hidden', !goal.id);
   $('goalHistoryBtn').classList.toggle('hidden', !goal.id);
   if (!active) $('goalDetails').classList.add('hidden');
+  renderGoalClarify(runtimeArg || runtimeFor(sessionId));
+}
+
+/** 子目标拆解/确认面板：planning 显示进度，clarifying 逐个确认。 */
+function renderGoalClarify(runtimeArg) {
+  const panel = $('goalClarifyPanel');
+  if (!panel) return;
+  const runtime = runtimeArg || runtimeFor(state.displayedSessionId || state.desiredSessionId);
+  const goal = runtime?.goal || null;
+  if (!goal || goal.mode !== 'subgoals' || !['planning', 'clarifying'].includes(goal.status)) {
+    panel.classList.add('hidden');
+    state.clarifySignature = '';
+    return;
+  }
+  panel.classList.remove('hidden');
+  if (goal.status === 'planning') {
+    state.clarifySignature = `${goal.id}:planning`;
+    panel.innerHTML = '<div class="goal-clarify-title">🧩 决策 Agent 正在拆解目标…</div>'
+      + '<div class="goal-clarify-status">拆解完成后需要你逐个确认子目标并回答澄清问题。</div>'
+      + '<div class="goal-clarify-actions"><button type="button" class="ghost" id="goalClarifyCancel">取消目标</button></div>';
+    $('goalClarifyCancel').onclick = () => cancelCurrentGoal();
+    return;
+  }
+  const subgoals = Array.isArray(goal.subgoals) ? goal.subgoals : [];
+  const subgoal = subgoals.find((item) => item.status === 'draft');
+  if (!subgoal) {
+    panel.classList.add('hidden');
+    state.clarifySignature = '';
+    return;
+  }
+  const signature = `${goal.id}:${subgoal.id}:${subgoal.seq}`;
+  if (state.clarifySignature === signature) return;
+  state.clarifySignature = signature;
+  const total = subgoals.length || Number(goal.subgoalTotal) || 0;
+  const questions = Array.isArray(subgoal.questions) ? subgoal.questions : [];
+  const acceptance = Array.isArray(subgoal.acceptance) ? subgoal.acceptance.join('\n') : '';
+  panel.innerHTML = `
+    <div class="goal-clarify-head">
+      <div>
+        <div class="goal-clarify-title">子目标 ${subgoal.seq}/${total} · 待确认</div>
+        <div class="goal-clarify-meta">确认后自动进入下一个；全部确认后开始执行。</div>
+      </div>
+      <span class="goal-history-tag active">待确认</span>
+    </div>
+    <div class="goal-clarify-section">
+      <div class="goal-clarify-label">标题</div>
+      <input type="text" id="goalClarifyTitle" maxlength="80" value="${escapeHtml(subgoal.title || '')}">
+    </div>
+    <div class="goal-clarify-section">
+      <div class="goal-clarify-label">描述</div>
+      <textarea id="goalClarifyDescription">${escapeHtml(subgoal.description || '')}</textarea>
+    </div>
+    <div class="goal-clarify-section">
+      <div class="goal-clarify-label">验收标准（每行一条）</div>
+      <textarea id="goalClarifyAcceptance">${escapeHtml(acceptance)}</textarea>
+    </div>
+    ${questions.map((question, index) => {
+      const value = subgoal.answers?.[question.id] || '';
+      const control = Array.isArray(question.options) && question.options.length
+        ? `<select data-goal-answer="${escapeHtml(question.id)}">
+             <option value="">请选择…</option>
+             ${question.options.map((option) => `<option value="${escapeHtml(option)}"${option === value ? ' selected' : ''}>${escapeHtml(option)}</option>`).join('')}
+           </select>`
+        : `<input type="text" data-goal-answer="${escapeHtml(question.id)}" value="${escapeHtml(value)}" placeholder="请输入回答">`;
+      return `<div class="goal-clarify-question">
+        <div class="goal-clarify-label">问题 ${index + 1}：${escapeHtml(question.text || '')}</div>
+        ${control}
+      </div>`;
+    }).join('')}
+    <div class="goal-clarify-section">
+      <div class="goal-clarify-label">补充说明（可选）</div>
+      <textarea id="goalClarifyNotes">${escapeHtml(subgoal.notes || '')}</textarea>
+    </div>
+    <div class="goal-clarify-actions">
+      <button type="button" class="primary" id="goalClarifyConfirm">确认并继续</button>
+      <button type="button" class="ghost" id="goalClarifyReplan">重新拆解</button>
+      <button type="button" class="ghost" id="goalClarifyCancel">取消目标</button>
+    </div>
+    <div id="goalClarifyStatus" class="goal-clarify-status"></div>`;
+  $('goalClarifyCancel').onclick = () => cancelCurrentGoal();
+  $('goalClarifyReplan').onclick = () => {
+    send({ type: 'goal_replan', goalId: goal.id });
+    $('goalClarifyStatus').textContent = '已提交重新拆解，等待决策 Agent…';
+  };
+  $('goalClarifyConfirm').onclick = () => {
+    const answers = {};
+    for (const input of panel.querySelectorAll('[data-goal-answer]')) {
+      answers[input.dataset.goalAnswer] = input.value;
+    }
+    const title = $('goalClarifyTitle')?.value.trim();
+    const description = $('goalClarifyDescription')?.value.trim();
+    const acceptanceLines = ($('goalClarifyAcceptance')?.value || '')
+      .split('\n').map((item) => item.trim()).filter(Boolean);
+    const notes = $('goalClarifyNotes')?.value.trim() || '';
+    $('goalClarifyStatus').textContent = '已提交，等待服务端保存…';
+    send({
+      type: 'goal_subgoal_confirm',
+      goalId: goal.id,
+      subgoalId: subgoal.id,
+      answers,
+      notes,
+      title,
+      description,
+      acceptance: acceptanceLines,
+    });
+  };
+}
+
+function cancelCurrentGoal() {
+  const goal = currentGoalForSession(state.currentSessionId);
+  if (!goal?.id) return;
+  if (!confirm('取消当前目标？已产生的最佳结果会保留。')) return;
+  send({ type: 'goal_cancel', goalId: goal.id });
 }
 
 function renderGoalDetails(detail) {
   const panel = $('goalDetails');
   if (!panel || !detail) return;
   const rounds = Array.isArray(detail.rounds) ? detail.rounds : [];
+  const subgoals = Array.isArray(detail.subgoals) ? detail.subgoals : [];
+  const subgoalBlock = subgoals.length ? `<div class="goal-subgoal-list">${subgoals.map((subgoal) => {
+    const tag = GOAL_HISTORY_TAG[subgoal.status] || { text: subgoal.status, cls: '' };
+    return `<div class="goal-subgoal-row">
+      <span class="goal-subgoal-seq">${subgoal.seq}.</span>
+      <span class="goal-subgoal-name">${escapeHtml(subgoal.title || '')}</span>
+      <span class="goal-history-tag ${tag.cls}">${escapeHtml(tag.text)}</span>
+      <span class="muted">${Number(subgoal.rounds) || 0}/${Number(subgoal.maxRounds) || 0} 轮</span>
+    </div>`;
+  }).join('')}</div>` : '';
   if (rounds.length === 0) {
-    panel.textContent = '暂无轮次记录（目标刚开始，等待第一轮执行）。';
+    panel.innerHTML = subgoalBlock
+      ? `${subgoalBlock}<div class="muted" style="margin-top:8px">暂无轮次记录（等待开始执行）。</div>`
+      : '暂无轮次记录（目标刚开始，等待第一轮执行）。';
     return;
   }
-  panel.innerHTML = rounds.map((round) => {
+  panel.innerHTML = subgoalBlock + rounds.map((round) => {
     const verdict = round.verdict || null;
     const scoreText = verdict ? `${verdict.score}/${detail.threshold}` : (round.error ? '执行失败' : '进行中');
     const scoreClass = verdict ? (verdict.passed ? 'pass' : 'fail') : 'fail';
@@ -1043,7 +1183,7 @@ function renderGoalDetails(detail) {
     if (round.error) lines.push(`错误：${round.error}`);
     return `<div class="goal-round">
       <div class="goal-round-head">
-        <span class="goal-round-title">第 ${round.round} 轮</span>
+        <span class="goal-round-title">${round.subgoalSeq ? `子目标 ${round.subgoalSeq} · ` : ''}第 ${round.round} 轮</span>
         <span class="goal-score ${scoreClass}">${escapeHtml(scoreText)}</span>
       </div>
       <div class="goal-round-body">${escapeHtml(lines.join('\n') || '（暂无评审详情）')}</div>
@@ -1079,6 +1219,8 @@ async function toggleGoalDetails() {
 const GOAL_RESUMABLE_STATUSES = new Set(['interrupted', 'failed', 'exhausted', 'cancelled']);
 const GOAL_HISTORY_TAG = {
   pending: { text: '准备中', cls: 'active' },
+  planning: { text: '拆解中', cls: 'active' },
+  clarifying: { text: '待确认', cls: 'active' },
   running: { text: '进行中', cls: 'active' },
   waiting_input: { text: '等待输入', cls: 'active' },
   judging: { text: '评审中', cls: 'active' },
@@ -1119,12 +1261,15 @@ function renderGoalHistory(goals) {
     const resumable = GOAL_RESUMABLE_STATUSES.has(goal.status);
     const tag = GOAL_HISTORY_TAG[goal.status] || { text: goal.status, cls: '' };
     const best = Number(goal.bestScore) >= 0 ? `最佳 ${goal.bestScore}` : '暂无评分';
+    const subText = goal.mode === 'subgoals'
+      ? `子目标 ${Number(goal.subgoalPassed) || 0}/${Number(goal.subgoalTotal) || 0} · `
+      : '';
     return `<button type="button" class="goal-history-item" data-goal-id="${escapeHtml(goal.id)}" data-resumable="${resumable ? '1' : '0'}">
       <div class="goal-history-head">
         <span class="goal-history-title">${escapeHtml((goal.goal || '').replace(/\s+/g, ' ').slice(0, 90))}</span>
         <span class="goal-history-tag ${tag.cls}">${escapeHtml(tag.text)}</span>
       </div>
-      <div class="goal-history-meta">#${escapeHtml(goal.id)} · 第 ${Number(goal.round) || 0}/${Number(goal.maxRounds) || 0} 轮 · ${escapeHtml(best)} · ${escapeHtml(historyGoalTime(goal.updatedAt))}</div>
+      <div class="goal-history-meta">#${escapeHtml(goal.id)} · ${escapeHtml(subText)}第 ${Number(goal.round) || 0}/${Number(goal.maxRounds) || 0} 轮 · ${escapeHtml(best)} · ${escapeHtml(historyGoalTime(goal.updatedAt))}</div>
       <div class="goal-history-hint">${resumable ? '点击继续推进' : (isGoalActive(goal) ? '进行中' : '点击查看详情')}</div>
     </button>`;
   }).join('');
@@ -1178,8 +1323,24 @@ function resumeGoalFromHistory(goal) {
   send({ type: 'goal_resume', goalId: goal.id });
 }
 
+async function loadGoalOptions() {
+  try {
+    const data = await api('/api/goal-config');
+    state.goalOptions = data;
+    const split = $('splitGoal');
+    if (split) split.checked = Boolean(data?.subgoals?.defaultEnabled);
+    applySessionMode();
+  } catch {
+    state.goalOptions = { enabled: true, subgoals: { enabled: false, defaultEnabled: false } };
+  }
+}
+
 function setGoalMode(enabled) {
+  const wasEnabled = state.goalMode;
   state.goalMode = Boolean(enabled);
+  if (state.goalMode && !wasEnabled && $('splitGoal')) {
+    $('splitGoal').checked = state.goalOptions?.subgoals?.defaultEnabled === true;
+  }
   const button = $('goalBtn');
   if (button) {
     button.classList.toggle('active', state.goalMode);
@@ -1739,6 +1900,8 @@ async function selectSession(sessionId, options = {}) {
   const epoch = ++runtime.epoch;
   runtime.phase = 'loading';
   $('goalDetails').classList.add('hidden');
+  $('goalClarifyPanel').classList.add('hidden');
+  state.clarifySignature = '';
   hideGoalHistory();
   runtime.pendingEvents = [];
   runtime.needsResync = false;
@@ -1940,6 +2103,8 @@ function clearChat() {
   messagesEl.innerHTML = '<div class="empty">连接后新建会话开始</div>';
   $('goalBar').classList.add('hidden');
   $('goalDetails').classList.add('hidden');
+  $('goalClarifyPanel').classList.add('hidden');
+  state.clarifySignature = '';
   hideGoalHistory();
   setGoalMode(false);
   $('interactionPanel').classList.add('hidden');
@@ -3572,7 +3737,9 @@ async function submitMessage(mode = 'queue') {
   const activeGoal = currentGoalForSession(sessionId);
   if (state.goalMode) {
     const goalText = state.quote ? quotePrompt(state.quote, text) : text;
-    const sent = send({ type: 'goal_start', sessionId, goal: goalText });
+    const subgoalsEnabled = state.goalOptions?.subgoals?.enabled !== false;
+    const decompose = subgoalsEnabled && Boolean($('splitGoal')?.checked);
+    const sent = send({ type: 'goal_start', sessionId, goal: goalText, decompose });
     if (!sent) return;
     setGoalMode(false);
     clearQuote();
@@ -3989,6 +4156,7 @@ async function boot() {
     return;
   }
   scheduleWebExpiry();
+  await loadGoalOptions();
   connect();
   setInterval(() => { void checkWebSession(); }, 60_000);
 }

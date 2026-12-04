@@ -8,6 +8,7 @@ import type { Store } from '../store/dao';
 import type { GoalDao } from '../store/goalDao';
 import { GoalConfigStore, normalizeStrictness, resolveThreshold, strictnessLabel } from './goalConfig';
 import { GoalJudge, judgeFailureVerdict, type GoalJudgeLike } from './goalJudge';
+import { GoalPlanner, type GoalPlannerLike } from './goalPlanner';
 import {
   buildWorkerPrompt,
   goalFinalMessage,
@@ -24,6 +25,10 @@ import {
   type GoalRecord,
   type GoalStartInput,
   type GoalStatus,
+  type GoalSubgoalQuestion,
+  type GoalSubgoalRecord,
+  type GoalSubgoalView,
+  type SubgoalStatus,
   type GoalStrictness,
   type GoalSystemMessage,
   type GoalToolEvidence,
@@ -50,6 +55,7 @@ export interface GoalManagerOptions {
   configStore: GoalConfigStore;
   logger?: Logger;
   judge?: GoalJudgeLike;
+  planner?: GoalPlannerLike;
   now?: () => number;
   duplicateWindowMs?: number;
 }
@@ -69,6 +75,7 @@ export class GoalManager {
   private readonly dao: GoalDao;
   private readonly configStore: GoalConfigStore;
   private readonly judge: GoalJudgeLike;
+  private readonly planner: GoalPlannerLike;
   private readonly now: () => number;
   private readonly duplicateWindowMs: number;
   private readonly listeners = new Set<(event: GoalEvent) => void>();
@@ -87,6 +94,7 @@ export class GoalManager {
     this.duplicateWindowMs = options.duplicateWindowMs ?? DUPLICATE_WINDOW_MS;
     this.log = (options.logger ?? silentLogger).child({ component: 'goal', nodeId: options.nodeId });
     this.judge = options.judge ?? new GoalJudge({ pool: options.pool, logger: this.log, now: this.now });
+    this.planner = options.planner ?? new GoalPlanner({ pool: options.pool, logger: this.log });
     // 会话被删除时，终止其活跃目标（DB 行由 Store.deleteSession 级联删除）。
     this.unsubscribeSessions = this.sessions.subscribe((event) => {
       if (event.type === 'session' && (event.data as { deleted?: boolean } | undefined)?.deleted && event.sessionId) {
@@ -142,11 +150,17 @@ export class GoalManager {
       throw new Error(`GOAL_CONCURRENCY_LIMIT:${config.maxConcurrentGoals}`);
     }
 
+    const decompose = Boolean(input.decompose) && config.subgoals.enabled;
+    if (decompose && !this.pool.hasProfile(config.subgoals.planner.profileId)) {
+      throw new Error(`GOAL_PLANNER_UNAVAILABLE:${config.subgoals.planner.profileId}`);
+    }
+
     const strictness = normalizeStrictness(input.strictness ?? config.strictness);
     const maxRounds = clampInt(input.maxRounds ?? config.maxRounds, 1, 10, config.maxRounds);
     const snapshot: GoalConfig = {
       ...config,
       judge: { ...config.judge },
+      subgoals: { ...config.subgoals, planner: { ...config.subgoals.planner } },
       strictness,
       maxRounds,
     };
@@ -155,7 +169,8 @@ export class GoalManager {
     const record = this.dao.create({
       sessionId,
       goal: goalText,
-      status: 'pending',
+      mode: decompose ? 'subgoals' : 'direct',
+      status: decompose ? 'planning' : 'pending',
       maxRounds,
       strictness,
       threshold,
@@ -176,14 +191,103 @@ export class GoalManager {
     this.log.info('goal started', {
       goalId: record.id,
       sessionId,
+      mode: record.mode,
       strictness,
       threshold,
       maxRounds,
     });
 
-    this.trackRun(record.id, this.run(record, run));
+    if (decompose) {
+      this.appendSystemMessage(record, '🧩 已启用子目标拆分，内部决策 Agent 正在拆解目标…');
+      this.emit('planning', record);
+      this.trackRun(record.id, this.plan(record, run));
+    } else {
+      this.trackRun(record.id, this.run(record, run));
+    }
 
     return this.toView(record);
+  }
+
+  /** 拆解目标并进入 clarifying；失败按 onPlannerError 处理。 */
+  private async plan(record: GoalRecord, run: GoalRun): Promise<void> {
+    let current = record;
+    try {
+      const config = current.configSnapshot;
+      const plan = await this.planner.plan({
+        goalId: current.id,
+        goal: current.goal,
+        supplement: current.supplement,
+        maxSubgoals: config.subgoals.maxSubgoals,
+        questionsPerSubgoal: config.subgoals.questionsPerSubgoal,
+        config: config.subgoals.planner,
+      });
+      if (run.cancelled || this.stopped) return;
+
+      const subgoals = this.dao.replaceSubgoals(current.id, plan.subgoals.map((subgoal) => ({
+        seq: subgoal.seq,
+        title: subgoal.title,
+        description: subgoal.description,
+        acceptance: subgoal.acceptance,
+        questions: subgoal.questions,
+        maxRounds: config.subgoals.maxRoundsPerSubgoal,
+        status: 'draft' as SubgoalStatus,
+      })));
+      if (!config.subgoals.requireConfirm) {
+        for (const subgoal of subgoals) {
+          this.dao.updateSubgoal(subgoal.id, { status: 'confirmed', confirmedAt: this.now() });
+        }
+        current = this.dao.update(current.id, {
+          status: 'pending',
+          planMeta: JSON.stringify({ summary: plan.summary, risks: plan.risks }),
+          currentSubgoalId: subgoals[0]?.id,
+          currentSubgoalSeq: subgoals[0]?.seq ?? 0,
+        }) ?? current;
+        this.appendSystemMessage(current, `🧩 目标已拆分为 ${subgoals.length} 个子目标，已自动确认并开始执行。`);
+        this.emit('plan', current, { subgoals: this.subgoalViews(current.id) });
+        this.emit('plan_confirmed', current, { subgoals: this.subgoalViews(current.id) });
+        this.runs.delete(current.id);
+        this.startRun(current);
+        return;
+      }
+      current = this.dao.update(current.id, {
+        status: 'clarifying',
+        planMeta: JSON.stringify({ summary: plan.summary, risks: plan.risks }),
+        currentSubgoalId: subgoals[0]?.id,
+        currentSubgoalSeq: subgoals[0]?.seq ?? 0,
+      }) ?? current;
+      this.appendSystemMessage(current, [
+        `🧩 目标已拆分为 ${subgoals.length} 个子目标：`,
+        ...subgoals.map((subgoal) => `${subgoal.seq}. ${subgoal.title}`),
+        '',
+        '请逐个确认子目标并回答澄清问题；全部确认后自动开始执行。',
+      ].join('\n'));
+      this.emit('plan', current, { subgoals: this.subgoalViews(current.id) });
+      this.emit('clarify', current, { subgoals: this.subgoalViews(current.id) });
+      this.log.info('goal planned', { goalId: current.id, subgoals: subgoals.length });
+      this.runs.delete(current.id);
+    } catch (error) {
+      if (run.cancelled || this.stopped) return;
+      const message = (error as Error).message || 'planner failed';
+      this.log.warn('goal planning failed', { ...errorFields(error), goalId: current.id });
+      if (current.configSnapshot.subgoals.onPlannerError === 'fallback_direct') {
+        current = this.dao.update(current.id, { mode: 'direct', status: 'pending', error: undefined }) ?? current;
+        this.appendSystemMessage(current, `⚠️ 子目标拆解失败（${message}），已转为直接执行。`);
+        this.emit('plan_failed', current, { reason: message });
+        this.runs.delete(current.id);
+        this.startRun(current);
+        return;
+      }
+      const failed = this.dao.update(current.id, {
+        status: 'failed',
+        error: `PLANNER_FAILED:${message}`,
+        finishedAt: this.now(),
+      });
+      if (failed) {
+        this.appendSystemMessage(failed, `❌ 目标拆解失败：${message}`);
+        this.emit('done', failed, { reason: message });
+      }
+      this.runs.delete(current.id);
+    }
   }
 
   /** 用户中途补充内容：不打断当前轮，下一轮注入。 */
@@ -192,14 +296,158 @@ export class GoalManager {
     if (isTerminalGoalStatus(record.status)) throw new Error('GOAL_FINISHED');
     const addition = String(text ?? '').trim();
     if (!addition) throw new Error('GOAL_SUPPLEMENT_EMPTY');
-    const merged = record.supplement
-      ? `${record.supplement}\n${addition}`.slice(0, MAX_SUPPLEMENT_CHARS)
-      : addition.slice(0, MAX_SUPPLEMENT_CHARS);
-    const updated = this.dao.update(record.id, { supplement: merged });
+    let updated: GoalRecord | undefined;
+    if (record.mode === 'subgoals') {
+      const subgoal = (record.currentSubgoalId ? this.dao.getSubgoal(record.currentSubgoalId) : undefined)
+        ?? this.dao.getFirstSubgoalByStatus(record.id, ['running', 'confirmed']);
+      if (subgoal) {
+        const merged = subgoal.notes ? `${subgoal.notes}\n${addition}`.slice(0, MAX_SUPPLEMENT_CHARS) : addition.slice(0, MAX_SUPPLEMENT_CHARS);
+        this.dao.updateSubgoal(subgoal.id, { notes: merged });
+        this.appendSystemMessage(record, `📝 已记录到当前子目标 ${subgoal.seq}（将在下一轮纳入）：${addition.slice(0, 600)}`);
+      } else {
+        const merged = record.supplement ? `${record.supplement}\n${addition}`.slice(0, MAX_SUPPLEMENT_CHARS) : addition.slice(0, MAX_SUPPLEMENT_CHARS);
+        updated = this.dao.update(record.id, { supplement: merged });
+      }
+    } else {
+      const merged = record.supplement ? `${record.supplement}\n${addition}`.slice(0, MAX_SUPPLEMENT_CHARS) : addition.slice(0, MAX_SUPPLEMENT_CHARS);
+      updated = this.dao.update(record.id, { supplement: merged });
+    }
+    if (!updated) updated = this.dao.get(record.id);
     if (!updated) throw new Error('GOAL_NOT_FOUND');
-    this.appendSystemMessage(updated, `📝 已记录补充（将在下一轮纳入）：${addition.slice(0, 600)}`);
+    this.appendSystemMessage(updated, `📝 已记录补充：${addition.slice(0, 600)}`);
     this.emit('supplement', updated, { reason: addition.slice(0, 600) });
     return this.toView(updated);
+  }
+
+
+  async confirmSubgoal(input: {
+    goalId: string;
+    subgoalId: string;
+    answers?: Record<string, string>;
+    notes?: string;
+    title?: string;
+    description?: string;
+    acceptance?: string[];
+  }): Promise<GoalView> {
+    const record = this.requireGoal(input.goalId);
+    if (record.mode !== 'subgoals') throw new Error('GOAL_NOT_SUBGOALS');
+    if (!['clarifying', 'interrupted'].includes(record.status)) {
+      throw new Error(`GOAL_NOT_CLARIFYING:${record.status}`);
+    }
+    const subgoal = this.dao.getSubgoal(input.subgoalId);
+    if (!subgoal || subgoal.goalId !== record.id) throw new Error('SUBGOAL_NOT_FOUND');
+    if (subgoal.status === 'confirmed' || subgoal.status === 'passed' || subgoal.status === 'skipped') {
+      return this.toView(record);
+    }
+    if (subgoal.status !== 'draft') throw new Error(`SUBGOAL_NOT_DRAFT:${subgoal.status}`);
+    const config = record.configSnapshot.subgoals;
+    const patch: Parameters<GoalDao['updateSubgoal']>[1] = {
+      answers: { ...subgoal.answers, ...(input.answers ?? {}) },
+      notes: String(input.notes ?? subgoal.notes ?? '').slice(0, 4000),
+      status: 'confirmed',
+      confirmedAt: this.now(),
+    };
+    if (config.allowEdit) {
+      if (typeof input.title === 'string' && input.title.trim()) patch.title = input.title.trim().slice(0, 80);
+      if (typeof input.description === 'string' && input.description.trim()) patch.description = input.description.trim().slice(0, 2000);
+      if (Array.isArray(input.acceptance)) {
+        patch.acceptance = input.acceptance.map((item) => String(item).trim()).filter(Boolean).slice(0, 8);
+      }
+    }
+    const updatedSubgoal = this.dao.updateSubgoal(subgoal.id, patch);
+    let current = this.dao.update(record.id, { error: undefined }) ?? record;
+    this.appendSystemMessage(current, `✅ 子目标 ${subgoal.seq} 已确认：${updatedSubgoal?.title ?? subgoal.title}`);
+    const remainingDraft = this.dao.getFirstSubgoalByStatus(record.id, ['draft']);
+    if (remainingDraft) {
+      current = this.dao.update(record.id, {
+        currentSubgoalId: remainingDraft.id,
+        currentSubgoalSeq: remainingDraft.seq,
+      }) ?? current;
+      this.emit('subgoal_confirmed', current, { subgoals: this.subgoalViews(record.id) });
+      this.emit('clarify', current, { subgoals: this.subgoalViews(record.id) });
+      return this.toView(current);
+    }
+
+    const firstConfirmed = this.dao.getFirstSubgoalByStatus(record.id, ['confirmed', 'running']);
+    current = this.dao.update(record.id, {
+      status: 'pending',
+      currentSubgoalId: firstConfirmed?.id,
+      currentSubgoalSeq: firstConfirmed?.seq ?? 0,
+    }) ?? current;
+    this.appendSystemMessage(current, '✅ 全部子目标已确认，开始执行。');
+    this.emit('plan_confirmed', current, { subgoals: this.subgoalViews(record.id) });
+    this.startRun(current);
+    return this.toView(current);
+  }
+
+  async replan(goalId: string): Promise<GoalView> {
+    const record = this.requireGoal(goalId);
+    if (record.mode !== 'subgoals') throw new Error('GOAL_NOT_SUBGOALS');
+    if (!['planning', 'clarifying', 'pending'].includes(record.status)) {
+      throw new Error(`GOAL_NOT_REPLANNABLE:${record.status}`);
+    }
+    if (this.runs.has(goalId)) throw new Error('GOAL_RUN_ACTIVE');
+    const current = this.dao.update(goalId, {
+      status: 'planning',
+      error: undefined,
+      finishedAt: undefined,
+      currentSubgoalId: undefined,
+      currentSubgoalSeq: 0,
+      planMeta: undefined,
+    }) ?? record;
+    this.dao.deleteSubgoalsByGoal(goalId);
+    this.appendSystemMessage(current, '🔁 正在重新拆解子目标…');
+    this.emit('planning', current);
+    const run: GoalRun = { goalId, cancelled: false };
+    this.runs.set(goalId, run);
+    this.trackRun(goalId, this.plan(current, run));
+    return this.toView(current);
+  }
+
+  skipSubgoal(goalId: string, subgoalId: string): GoalView {
+    const record = this.requireGoal(goalId);
+    if (record.mode !== 'subgoals') throw new Error('GOAL_NOT_SUBGOALS');
+    if (this.runs.has(goalId)) throw new Error('GOAL_RUN_ACTIVE');
+    if (!record.configSnapshot.subgoals.allowSkip) throw new Error('GOAL_SKIP_DISABLED');
+    const subgoal = this.dao.getSubgoal(subgoalId);
+    if (!subgoal || subgoal.goalId !== goalId) throw new Error('SUBGOAL_NOT_FOUND');
+    if (!['confirmed', 'exhausted'].includes(subgoal.status)) throw new Error(`SUBGOAL_NOT_SKIPPABLE:${subgoal.status}`);
+    this.dao.updateSubgoal(subgoalId, { status: 'skipped', finishedAt: this.now() });
+    let current = this.dao.update(goalId, { status: 'pending', error: undefined, finishedAt: undefined }) ?? record;
+    const next = this.dao.getFirstSubgoalByStatus(goalId, ['confirmed', 'running']);
+    if (next) current = this.dao.update(goalId, { currentSubgoalId: next.id, currentSubgoalSeq: next.seq }) ?? current;
+    this.appendSystemMessage(current, `⏭ 已跳过子目标 ${subgoal.seq}：${subgoal.title}`);
+    this.emit('subgoal_confirmed', current, { subgoals: this.subgoalViews(goalId) });
+    this.startRun(current);
+    return this.toView(current);
+  }
+
+  extendSubgoal(goalId: string, subgoalId: string, extraRounds = 1): GoalView {
+    const record = this.requireGoal(goalId);
+    if (record.mode !== 'subgoals') throw new Error('GOAL_NOT_SUBGOALS');
+    if (this.runs.has(goalId)) throw new Error('GOAL_RUN_ACTIVE');
+    const subgoal = this.dao.getSubgoal(subgoalId);
+    if (!subgoal || subgoal.goalId !== goalId) throw new Error('SUBGOAL_NOT_FOUND');
+    if (subgoal.status !== 'exhausted') throw new Error(`SUBGOAL_NOT_EXHAUSTED:${subgoal.status}`);
+    const extra = clampInt(extraRounds, 1, 20, 1);
+    this.dao.updateSubgoal(subgoalId, {
+      status: 'confirmed',
+      maxRounds: subgoal.maxRounds + extra,
+      finishedAt: undefined,
+    });
+    let current = this.dao.update(goalId, { status: 'pending', error: undefined, finishedAt: undefined }) ?? record;
+    current = this.dao.update(goalId, { currentSubgoalId: subgoal.id, currentSubgoalSeq: subgoal.seq }) ?? current;
+    this.appendSystemMessage(current, `➕ 子目标 ${subgoal.seq} 已延长 ${extra} 轮预算，继续执行。`);
+    this.emit('subgoal_confirmed', current, { subgoals: this.subgoalViews(goalId) });
+    this.startRun(current);
+    return this.toView(current);
+  }
+
+  private startRun(goal: GoalRecord): void {
+    if (this.runs.has(goal.id)) return;
+    const run: GoalRun = { goalId: goal.id, cancelled: false };
+    this.runs.set(goal.id, run);
+    this.trackRun(goal.id, this.run(goal, run));
   }
 
   async cancel(goalId: string, reason = 'cancelled by user'): Promise<GoalView> {
@@ -250,6 +498,50 @@ export class GoalManager {
     if (!config.enabled) throw new Error('GOAL_DISABLED');
 
     const nextMax = record.round + Math.max(1, config.maxRounds);
+    if (record.mode === 'subgoals') {
+      const subgoals = this.dao.listSubgoals(goalId);
+      if (subgoals.length === 0) {
+        const planning = this.dao.update(goalId, {
+          status: 'planning',
+          error: undefined,
+          finishedAt: undefined,
+          consecutiveErrors: 0,
+        });
+        if (!planning) throw new Error('GOAL_NOT_FOUND');
+        this.appendSystemMessage(planning, '▶️ 重新开始子目标拆解。');
+        this.emit('planning', planning);
+        const run: GoalRun = { goalId, cancelled: false };
+        this.runs.set(goalId, run);
+        this.trackRun(goalId, this.plan(planning, run));
+        return this.toView(planning);
+      }
+      for (const subgoal of subgoals) {
+        if (subgoal.status === 'running') {
+          this.dao.updateSubgoal(subgoal.id, { status: 'confirmed' });
+        } else if (subgoal.status === 'exhausted' || subgoal.status === 'failed') {
+          this.dao.updateSubgoal(subgoal.id, {
+            status: 'confirmed',
+            maxRounds: subgoal.maxRounds + record.configSnapshot.subgoals.maxRoundsPerSubgoal,
+            finishedAt: undefined,
+          });
+        }
+      }
+      const draft = this.dao.getFirstSubgoalByStatus(goalId, ['draft']);
+      if (draft) {
+        const clarifying = this.dao.update(goalId, {
+          status: 'clarifying',
+          error: undefined,
+          finishedAt: undefined,
+          consecutiveErrors: 0,
+          currentSubgoalId: draft.id,
+          currentSubgoalSeq: draft.seq,
+        });
+        if (!clarifying) throw new Error('GOAL_NOT_FOUND');
+        this.appendSystemMessage(clarifying, '▶️ 继续确认子目标。');
+        this.emit('clarify', clarifying, { subgoals: this.subgoalViews(goalId) });
+        return this.toView(clarifying);
+      }
+    }
     const updated = this.dao.update(goalId, {
       status: 'pending',
       error: undefined,
@@ -259,11 +551,9 @@ export class GoalManager {
       configSnapshot: { ...record.configSnapshot, maxRounds: nextMax },
     });
     if (!updated) throw new Error('GOAL_NOT_FOUND');
-    const run: GoalRun = { goalId, cancelled: false };
-    this.runs.set(goalId, run);
     this.appendSystemMessage(updated, `▶️ 目标继续执行（从第 ${updated.round + 1} 轮开始）。`);
     this.emit('started', updated);
-    this.trackRun(goalId, this.run(updated, run));
+    this.startRun(updated);
     return this.toView(updated);
   }
 
@@ -279,6 +569,7 @@ export class GoalManager {
       ...this.toView(record),
       rounds: this.dao.listRounds(goalId),
       config: record.configSnapshot,
+      subgoals: this.dao.subgoalViews(goalId),
     };
   }
 
@@ -351,22 +642,91 @@ export class GoalManager {
           break;
         }
 
+        // 子目标模式：每轮开始前确定当前子目标；没有可执行子目标时结束或回到确认。
+        let subgoal: GoalSubgoalRecord | undefined;
+        if (current.mode === 'subgoals') {
+          subgoal = this.dao.getFirstSubgoalByStatus(current.id, ['running'])
+            ?? this.dao.getFirstSubgoalByStatus(current.id, ['confirmed']);
+          if (!subgoal) {
+            const draft = this.dao.getFirstSubgoalByStatus(current.id, ['draft']);
+            if (draft) {
+              current = this.dao.update(current.id, {
+                status: 'clarifying',
+                currentSubgoalId: draft.id,
+                currentSubgoalSeq: draft.seq,
+              }) ?? current;
+              this.emit('clarify', current, { subgoals: this.subgoalViews(current.id) });
+              return;
+            }
+            const blocked = this.dao.getFirstSubgoalByStatus(current.id, ['exhausted', 'failed']);
+            if (blocked) {
+              stopReason = `subgoal_${blocked.status}`;
+              break;
+            }
+            await this.finish(current, 'passed', best, lastVerdict, current.round);
+            return;
+          }
+          if (subgoal.status === 'confirmed') {
+            subgoal = this.dao.updateSubgoal(subgoal.id, {
+              status: 'running',
+              startedAt: subgoal.startedAt ?? this.now(),
+            }) ?? subgoal;
+            current = this.dao.update(current.id, {
+              status: 'running',
+              currentSubgoalId: subgoal.id,
+              currentSubgoalSeq: subgoal.seq,
+              error: undefined,
+            }) ?? current;
+            this.emit('subgoal_started', current, { subgoals: this.subgoalViews(current.id) });
+            lowProgress = 0;
+            lastVerdict = subgoal.lastVerdict;
+          }
+        }
+
         const round = current.round + 1;
         current = this.dao.update(current.id, { status: 'running', round, error: undefined }) ?? current;
         this.emit('round', current, { round });
-        this.log.info('goal round started', { goalId: current.id, round, maxRounds: current.maxRounds });
+        this.log.info('goal round started', {
+          goalId: current.id,
+          round,
+          maxRounds: current.maxRounds,
+          subgoalSeq: subgoal?.seq,
+        });
 
+        const subgoals = current.mode === 'subgoals' ? this.dao.listSubgoals(current.id) : [];
+        const completed = subgoals
+          .filter((item) => item.status === 'passed' || item.status === 'skipped')
+          .map((item) => ({
+            seq: item.seq,
+            title: item.title,
+            summary: String(item.bestText ?? '').slice(0, 200),
+            score: item.bestScore,
+          }));
         const prompt = buildWorkerPrompt({
           goal: current.goal,
           supplement: current.supplement,
           round,
           threshold: current.threshold,
-          lastVerdict,
+          lastVerdict: subgoal ? subgoal.lastVerdict : lastVerdict,
+          subgoal: subgoal ? {
+            seq: subgoal.seq,
+            total: subgoals.length,
+            title: subgoal.title,
+            description: subgoal.description,
+            acceptance: subgoal.acceptance,
+            answers: subgoal.answers,
+            notes: subgoal.notes,
+            round: subgoal.rounds + 1,
+            maxRounds: subgoal.maxRounds,
+            completed,
+          } : undefined,
         });
 
         const roundRecord = this.dao.addRound({
           goalId: current.id,
           round,
+          subgoalId: subgoal?.id,
+          subgoalSeq: subgoal?.seq,
           prompt,
           startedAt: this.now(),
         });
@@ -393,9 +753,7 @@ export class GoalManager {
           evidence = result.evidence;
           if (!current.workerTarget && current.configSnapshot.pinWorker) {
             const target = targetOfDecision(result.decision);
-            if (target) {
-              current = this.dao.update(current.id, { workerTarget: target }) ?? current;
-            }
+            if (target) current = this.dao.update(current.id, { workerTarget: target }) ?? current;
           }
           current = this.dao.update(current.id, { consecutiveErrors: 0 }) ?? current;
           this.dao.updateRound(roundRecord.id, {
@@ -404,20 +762,24 @@ export class GoalManager {
             evidence,
             finishedAt: this.now(),
           });
+          if (subgoal) {
+            subgoal = this.dao.updateSubgoal(subgoal.id, { rounds: subgoal.rounds + 1 }) ?? subgoal;
+          }
         } catch (error) {
           const message = (error as Error).message || 'round failed';
-          this.dao.updateRound(roundRecord.id, {
-            error: message,
-            finishedAt: this.now(),
-          });
+          this.dao.updateRound(roundRecord.id, { error: message, finishedAt: this.now() });
           current = this.dao.update(current.id, {
             consecutiveErrors: current.consecutiveErrors + 1,
             error: message,
           }) ?? current;
+          if (subgoal) {
+            subgoal = this.dao.updateSubgoal(subgoal.id, { rounds: subgoal.rounds + 1 }) ?? subgoal;
+          }
           this.log.warn('goal round failed', {
             ...errorFields(error),
             goalId: current.id,
             round,
+            subgoalSeq: subgoal?.seq,
             consecutiveErrors: current.consecutiveErrors,
           });
           if (run.cancelled || this.stopped) return;
@@ -428,6 +790,10 @@ export class GoalManager {
             break;
           }
           this.appendSystemMessage(current, `⚠️ 第 ${round} 轮执行失败（将重试）：${message}`);
+          if (subgoal && subgoal.rounds >= subgoal.maxRounds) {
+            this.exhaustSubgoal(current, subgoal, 'round_error');
+            return;
+          }
           continue;
         }
 
@@ -448,15 +814,26 @@ export class GoalManager {
             result: text,
             evidence,
             executor: current.workerTarget,
-            lastVerdict,
+            lastVerdict: subgoal ? subgoal.lastVerdict : lastVerdict,
             strictness: current.strictness,
             threshold: current.threshold,
             config: current.configSnapshot.judge,
+            subgoal: subgoal ? {
+              seq: subgoal.seq,
+              total: subgoals.length,
+              title: subgoal.title,
+              description: subgoal.description,
+              acceptance: subgoal.acceptance,
+              answers: subgoal.answers,
+              notes: subgoal.notes,
+              completed,
+            } : undefined,
           });
           verdict = { ...judged.verdict, passed: judged.verdict.score >= current.threshold };
           this.log.info('goal round judged', {
             goalId: current.id,
             round,
+            subgoalSeq: subgoal?.seq,
             score: verdict.score,
             threshold: current.threshold,
             passed: verdict.passed,
@@ -464,7 +841,7 @@ export class GoalManager {
           });
         } catch (error) {
           verdict = judgeFailureVerdict((error as Error).message || 'judge failed');
-          this.log.warn('goal judge failed', { ...errorFields(error), goalId: current.id, round });
+          this.log.warn('goal judge failed', { ...errorFields(error), goalId: current.id, round, subgoalSeq: subgoal?.seq });
         }
 
         if (run.cancelled || this.stopped) return;
@@ -481,6 +858,64 @@ export class GoalManager {
           best = { score: verdict.score, round, text: text || best.text };
         } else if (!best.text) {
           best = { score: best.score, round: best.round || round, text: text };
+        }
+
+        if (subgoal) {
+          const previousSubBest = subgoal.bestScore;
+          const subBest = verdict.score > subgoal.bestScore
+            ? { score: verdict.score, text: text || subgoal.bestText || '' }
+            : { score: subgoal.bestScore, text: subgoal.bestText || text };
+          const passedSubgoal = verdict.passed;
+          const updatedSubgoal = this.dao.updateSubgoal(subgoal.id, {
+            bestScore: subBest.score,
+            bestText: subBest.text || undefined,
+            lastVerdict: verdict,
+            status: passedSubgoal ? 'passed' : 'running',
+            finishedAt: passedSubgoal ? this.now() : undefined,
+          });
+          current = this.dao.update(current.id, {
+            bestScore: best.score,
+            bestRound: best.round,
+            bestText: best.text,
+            lastVerdict: verdict,
+            status: 'running',
+          }) ?? current;
+          this.appendSystemMessage(current, [
+            `子目标 ${subgoal.seq}/${subgoals.length}：${subgoal.title}`,
+            roundVerdictMessage({ round, verdict, threshold: current.threshold }),
+          ].join('\n'));
+          this.emit('subgoal_verdict', current, { round, verdict, subgoals: this.subgoalViews(current.id) });
+          this.emit('verdict', current, { round, verdict });
+
+          if (verdict.judgeError) {
+            stopReason = 'judge_error';
+            if (current.configSnapshot.onJudgeError === 'fail') break;
+            break;
+          }
+          if (passedSubgoal) {
+            this.appendSystemMessage(current, `✅ 子目标 ${subgoal.seq}/${subgoals.length} 已通过：${subgoal.title}`);
+            this.emit('subgoal_passed', current, {
+              round,
+              verdict,
+              subgoals: this.subgoalViews(current.id),
+            });
+            current = this.dao.update(current.id, {
+              currentSubgoalId: undefined,
+              currentSubgoalSeq: 0,
+            }) ?? current;
+            lowProgress = 0;
+            lastVerdict = undefined;
+            continue;
+          }
+
+          const improvement = verdict.score - previousSubBest;
+          lowProgress = improvement < current.configSnapshot.minScoreDelta ? lowProgress + 1 : 0;
+          const subRounds = updatedSubgoal?.rounds ?? subgoal.rounds;
+          if (subRounds >= subgoal.maxRounds || lowProgress >= current.configSnapshot.noProgressRounds) {
+            this.exhaustSubgoal(current, updatedSubgoal ?? subgoal, subRounds >= subgoal.maxRounds ? 'round_budget' : 'no_progress');
+            return;
+          }
+          continue;
         }
 
         lastVerdict = verdict;
@@ -500,10 +935,6 @@ export class GoalManager {
         this.emit('verdict', current, { round, verdict });
 
         if (verdict.judgeError) {
-          if (current.configSnapshot.onJudgeError === 'fail') {
-            stopReason = 'judge_error';
-            break;
-          }
           stopReason = 'judge_error';
           break;
         }
@@ -525,6 +956,19 @@ export class GoalManager {
 
       if (run.cancelled || this.stopped) return;
       if (current.status === 'passed' || current.status === 'cancelled') return;
+      if (current.mode === 'subgoals') {
+        const remaining = this.dao.getFirstSubgoalByStatus(current.id, [
+          'confirmed', 'running', 'draft', 'exhausted', 'failed',
+        ]);
+        if (!remaining) {
+          await this.finish(current, 'passed', best, lastVerdict, current.round);
+          return;
+        }
+      }
+      if (current.mode === 'subgoals' && stopReason.startsWith('subgoal_')) {
+        await this.finish(current, 'exhausted', best, lastVerdict, current.round, stopReason);
+        return;
+      }
 
       const judgeFailed = stopReason === 'judge_error' && current.configSnapshot.onJudgeError === 'fail';
       const finalStatus: GoalStatus = judgeFailed
@@ -535,6 +979,34 @@ export class GoalManager {
     } finally {
       this.runs.delete(record.id);
     }
+  }
+
+  private exhaustSubgoal(current: GoalRecord, subgoal: GoalSubgoalRecord, reason: string): void {
+    this.dao.updateSubgoal(subgoal.id, {
+      status: 'exhausted',
+      finishedAt: this.now(),
+    });
+    const updated = this.dao.update(current.id, {
+      status: 'exhausted',
+      error: `SUBGOAL_EXHAUSTED:${reason}`,
+      currentSubgoalId: subgoal.id,
+      currentSubgoalSeq: subgoal.seq,
+    }) ?? current;
+    this.appendSystemMessage(updated, [
+      `⚠️ 子目标 ${subgoal.seq} 未达线，目标已暂停。`,
+      `原因：${reason} · 本轮预算 ${subgoal.rounds}/${subgoal.maxRounds}`,
+      '可在界面选择：继续该子目标 / 跳过 / 取消目标。',
+    ].join('\n'));
+    this.emit('subgoal_exhausted', updated, {
+      reason,
+      subgoals: this.subgoalViews(updated.id),
+    });
+    this.emit('done', updated, { reason: `subgoal_exhausted:${reason}` });
+    this.log.info('subgoal exhausted', {
+      goalId: updated.id,
+      subgoalSeq: subgoal.seq,
+      reason,
+    });
   }
 
   private async executeRound(
@@ -578,6 +1050,9 @@ export class GoalManager {
       const decision = await this.sessions.sendMessage(goal.sessionId, prompt, {
         target: config.pinWorker ? goal.workerTarget : undefined,
         turnId,
+        // 目标轮次显式覆盖 X Core 的全局 executionTimeoutMs；
+        // 比 waitForCompletion 多留 60s，避免两个定时器同时触发。
+        executionTimeoutMs: Math.max(60_000, config.roundTimeoutMs + 60_000),
       });
       if (decision.kind === 'user') {
         throw new Error(`NO_ROUTE: ${decision.reason || 'no agent available'}`);
@@ -619,15 +1094,31 @@ export class GoalManager {
       error: status === 'failed' ? (stopReason || 'failed') : undefined,
     });
     const goal = updated ?? record;
-    this.appendSystemMessage(goal, goalFinalMessage({
-      status,
-      bestScore: best.score,
-      bestRound: best.round,
-      round,
-      maxRounds: config.maxRounds,
-      threshold: record.threshold,
-      reason: stopReason,
-    }));
+    const subgoals = this.dao.subgoalViews(goal.id);
+    const finalMessage = goal.mode === 'subgoals'
+      ? status === 'passed'
+        ? `✅ 目标达成 · 全部 ${subgoals.length} 个子目标通过（最佳 ${best.score}/${record.threshold}）`
+        : status === 'exhausted'
+          ? `⚠️ 子目标未全部通过，目标已暂停（最佳 ${best.score}/${record.threshold}）`
+          : goalFinalMessage({
+              status,
+              bestScore: best.score,
+              bestRound: best.round,
+              round,
+              maxRounds: config.maxRounds,
+              threshold: record.threshold,
+              reason: stopReason,
+            })
+      : goalFinalMessage({
+          status,
+          bestScore: best.score,
+          bestRound: best.round,
+          round,
+          maxRounds: config.maxRounds,
+          threshold: record.threshold,
+          reason: stopReason,
+        });
+    this.appendSystemMessage(goal, finalMessage);
     this.emit('done', goal, { round, verdict, reason: stopReason });
     this.log.info('goal finished', {
       goalId: goal.id,
@@ -678,12 +1169,18 @@ export class GoalManager {
     return record;
   }
 
+  private subgoalViews(goalId: string): GoalSubgoalView[] {
+    return this.dao.subgoalViews(goalId);
+  }
+
   private toView(record: GoalRecord): GoalView {
+    const subgoals = this.dao.subgoalViews(record.id);
     return {
       id: record.id,
       sessionId: record.sessionId,
       goal: record.goal,
       supplement: record.supplement,
+      mode: record.mode,
       status: record.status,
       round: record.round,
       maxRounds: record.maxRounds,
@@ -694,6 +1191,11 @@ export class GoalManager {
       bestScore: record.bestScore,
       bestRound: record.bestRound,
       lastVerdict: record.lastVerdict,
+      currentSubgoalId: record.currentSubgoalId,
+      currentSubgoalSeq: record.currentSubgoalSeq,
+      subgoalTotal: subgoals.length,
+      subgoalPassed: subgoals.filter((subgoal) => subgoal.status === 'passed' || subgoal.status === 'skipped').length,
+      subgoals,
       error: record.error,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
@@ -730,7 +1232,7 @@ export class GoalManager {
   private emit(
     event: GoalEventName,
     record: GoalRecord,
-    extra: { round?: number; verdict?: GoalVerdict; message?: GoalSystemMessage; reason?: string } = {},
+    extra: { round?: number; verdict?: GoalVerdict; message?: GoalSystemMessage; reason?: string; subgoals?: GoalSubgoalView[] } = {},
   ): void {
     const payload: GoalEvent = {
       type: 'goal',

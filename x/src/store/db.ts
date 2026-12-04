@@ -237,6 +237,7 @@ CREATE TABLE IF NOT EXISTS goal_tasks (
   session_id         TEXT NOT NULL,
   goal               TEXT NOT NULL,
   supplement         TEXT NOT NULL DEFAULT '',
+  mode               TEXT NOT NULL DEFAULT 'direct',
   status             TEXT NOT NULL,
   round              INTEGER NOT NULL DEFAULT 0,
   max_rounds         INTEGER NOT NULL,
@@ -248,6 +249,9 @@ CREATE TABLE IF NOT EXISTS goal_tasks (
   best_text          TEXT,
   last_verdict       TEXT,
   config_snapshot    TEXT NOT NULL,
+  current_subgoal_id  TEXT,
+  current_subgoal_seq INTEGER NOT NULL DEFAULT 0,
+  plan_meta          TEXT,
   consecutive_errors INTEGER NOT NULL DEFAULT 0,
   error              TEXT,
   created_at         INTEGER NOT NULL,
@@ -263,6 +267,8 @@ CREATE TABLE IF NOT EXISTS goal_rounds (
   id           TEXT PRIMARY KEY,
   goal_id      TEXT NOT NULL,
   round        INTEGER NOT NULL,
+  subgoal_id   TEXT,
+  subgoal_seq  INTEGER,
   turn_id      TEXT,
   prompt       TEXT,
   result       TEXT,
@@ -277,6 +283,29 @@ CREATE TABLE IF NOT EXISTS goal_rounds (
   UNIQUE (goal_id, round)
 );
 CREATE INDEX IF NOT EXISTS idx_goal_round ON goal_rounds (goal_id, round);
+
+CREATE TABLE IF NOT EXISTS goal_subgoals (
+  id           TEXT PRIMARY KEY,
+  goal_id      TEXT NOT NULL,
+  seq          INTEGER NOT NULL,
+  title        TEXT NOT NULL,
+  description  TEXT NOT NULL,
+  acceptance   TEXT NOT NULL,
+  questions    TEXT NOT NULL,
+  answers      TEXT NOT NULL DEFAULT '{}',
+  notes        TEXT NOT NULL DEFAULT '',
+  status       TEXT NOT NULL,
+  rounds       INTEGER NOT NULL DEFAULT 0,
+  max_rounds   INTEGER NOT NULL DEFAULT 3,
+  best_score   INTEGER NOT NULL DEFAULT -1,
+  best_text    TEXT,
+  last_verdict TEXT,
+  started_at   INTEGER,
+  confirmed_at INTEGER,
+  finished_at  INTEGER,
+  UNIQUE (goal_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_goal_subgoals ON goal_subgoals (goal_id, seq);
 `;
 
 export function openDatabase(path: string): Database {
@@ -293,7 +322,31 @@ export function openDatabase(path: string): Database {
   ensureTurnSchema(db);
   ensureOutboxSchema(db);
   ensureBindingBackfill(db);
+  ensureGoalSchema(db);
   return db;
+}
+
+function ensureGoalSchema(db: Database): void {
+  const taskColumns = new Set(
+    (db.prepare('PRAGMA table_info(goal_tasks)').all() as Record<string, unknown>[]).map((row) => String(row.name)),
+  );
+  for (const [name, definition] of [
+    ['mode', "TEXT NOT NULL DEFAULT 'direct'"],
+    ['current_subgoal_id', 'TEXT'],
+    ['current_subgoal_seq', 'INTEGER NOT NULL DEFAULT 0'],
+    ['plan_meta', 'TEXT'],
+  ] as [string, string][]) {
+    if (!taskColumns.has(name)) db.exec(`ALTER TABLE goal_tasks ADD COLUMN ${name} ${definition}`);
+  }
+  const roundColumns = new Set(
+    (db.prepare('PRAGMA table_info(goal_rounds)').all() as Record<string, unknown>[]).map((row) => String(row.name)),
+  );
+  for (const [name, definition] of [
+    ['subgoal_id', 'TEXT'],
+    ['subgoal_seq', 'INTEGER'],
+  ] as [string, string][]) {
+    if (!roundColumns.has(name)) db.exec(`ALTER TABLE goal_rounds ADD COLUMN ${name} ${definition}`);
+  }
 }
 
 function ensureBindingBackfill(db: Database): void {

@@ -16,10 +16,23 @@ export type SessionCommand =
   | { type: 'interaction.approve'; sessionId: string; permissionId: string; response: 'once' | 'always' | 'reject' }
   | { type: 'interaction.answer'; sessionId: string; questionId: string; text: string; answers?: Record<string, unknown> }
   | { type: 'interaction.respond'; sessionId: string; interactionId: string; input: Record<string, unknown> }
-  | { type: 'goal.start'; sessionId: string; goal: string; strictness?: number; maxRounds?: number }
+  | { type: 'goal.start'; sessionId: string; goal: string; strictness?: number; maxRounds?: number; decompose?: boolean }
   | { type: 'goal.cancel'; goalId: string }
   | { type: 'goal.supplement'; goalId: string; text: string }
   | { type: 'goal.resume'; goalId: string }
+  | { type: 'goal.replan'; goalId: string }
+  | {
+      type: 'goal.subgoal.confirm';
+      goalId: string;
+      subgoalId: string;
+      answers?: Record<string, string>;
+      notes?: string;
+      title?: string;
+      description?: string;
+      acceptance?: string[];
+    }
+  | { type: 'goal.subgoal.skip'; goalId: string; subgoalId: string }
+  | { type: 'goal.subgoal.extend'; goalId: string; subgoalId: string; extraRounds?: number }
   | { type: 'ping' };
 
 export interface WebAdapterResult {
@@ -104,6 +117,7 @@ export function commandFromWebMessage(message: Record<string, unknown>): Session
         goal,
         strictness: typeof message.strictness === 'number' ? message.strictness : undefined,
         maxRounds: typeof message.maxRounds === 'number' ? message.maxRounds : undefined,
+        decompose: message.decompose === true,
       };
     }
     case 'goal_cancel': {
@@ -121,6 +135,43 @@ export function commandFromWebMessage(message: Record<string, unknown>): Session
       const goalId = String(message.goalId ?? '');
       if (!goalId) throw new Error('goalId is required');
       return { type: 'goal.resume', goalId };
+    }
+    case 'goal_replan': {
+      const goalId = String(message.goalId ?? '');
+      if (!goalId) throw new Error('goalId is required');
+      return { type: 'goal.replan', goalId };
+    }
+    case 'goal_subgoal_confirm': {
+      const goalId = String(message.goalId ?? '');
+      const subgoalId = String(message.subgoalId ?? '');
+      if (!goalId || !subgoalId) throw new Error('goalId and subgoalId are required');
+      return {
+        type: 'goal.subgoal.confirm',
+        goalId,
+        subgoalId,
+        answers: message.answers && typeof message.answers === 'object' ? message.answers as Record<string, string> : undefined,
+        notes: typeof message.notes === 'string' ? message.notes : undefined,
+        title: typeof message.title === 'string' ? message.title : undefined,
+        description: typeof message.description === 'string' ? message.description : undefined,
+        acceptance: Array.isArray(message.acceptance) ? message.acceptance.map(String) : undefined,
+      };
+    }
+    case 'goal_subgoal_skip': {
+      const goalId = String(message.goalId ?? '');
+      const subgoalId = String(message.subgoalId ?? '');
+      if (!goalId || !subgoalId) throw new Error('goalId and subgoalId are required');
+      return { type: 'goal.subgoal.skip', goalId, subgoalId };
+    }
+    case 'goal_subgoal_extend': {
+      const goalId = String(message.goalId ?? '');
+      const subgoalId = String(message.subgoalId ?? '');
+      if (!goalId || !subgoalId) throw new Error('goalId and subgoalId are required');
+      return {
+        type: 'goal.subgoal.extend',
+        goalId,
+        subgoalId,
+        extraRounds: typeof message.extraRounds === 'number' ? message.extraRounds : undefined,
+      };
     }
     case 'interaction.respond': {
       const sessionId = String(message.sessionId ?? '');
@@ -222,6 +273,7 @@ export class WebSessionAdapter {
           goal: command.goal,
           strictness: command.strictness,
           maxRounds: command.maxRounds,
+          decompose: command.decompose,
         });
         return { replies: [], data: goal };
       }
@@ -235,6 +287,30 @@ export class WebSessionAdapter {
       }
       case 'goal.resume': {
         const goal = await this.requireGoals().resume(command.goalId);
+        return { replies: [], data: goal };
+      }
+      case 'goal.replan': {
+        const goal = await this.requireGoals().replan(command.goalId);
+        return { replies: [], data: goal };
+      }
+      case 'goal.subgoal.confirm': {
+        const goal = await this.requireGoals().confirmSubgoal({
+          goalId: command.goalId,
+          subgoalId: command.subgoalId,
+          answers: command.answers,
+          notes: command.notes,
+          title: command.title,
+          description: command.description,
+          acceptance: command.acceptance,
+        });
+        return { replies: [], data: goal };
+      }
+      case 'goal.subgoal.skip': {
+        const goal = this.requireGoals().skipSubgoal(command.goalId, command.subgoalId);
+        return { replies: [], data: goal };
+      }
+      case 'goal.subgoal.extend': {
+        const goal = this.requireGoals().extendSubgoal(command.goalId, command.subgoalId, command.extraRounds);
         return { replies: [], data: goal };
       }
       case 'interaction.respond': {

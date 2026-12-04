@@ -232,6 +232,23 @@
       </label>
       <label>评审模型<input id="goalJudgeModel" placeholder="留空沿用 profile/实例默认模型"></label>
       <label>评审超时（毫秒）<input id="goalJudgeTimeout" type="number" min="1000" step="1000"></label>
+      <label class="check"><span>启用子目标拆分</span><input id="goalSubgoalsEnabled" type="checkbox" checked></label>
+      <label class="check"><span>默认勾选拆分子目标</span><input id="goalSubgoalsDefault" type="checkbox"></label>
+      <label>拆解 Agent（profile）<select id="goalPlannerProfile"></select></label>
+      <label>拆解模型<input id="goalPlannerModel" placeholder="留空沿用 profile/实例默认模型"></label>
+      <label>拆解超时（毫秒）<input id="goalPlannerTimeout" type="number" min="1000" step="1000"></label>
+      <label>最多子目标数<input id="goalMaxSubgoals" type="number" min="1" max="20"></label>
+      <label>每个子目标问题数<input id="goalQuestionsPerSubgoal" type="number" min="0" max="10"></label>
+      <label>单个子目标最大轮次<input id="goalMaxRoundsPerSubgoal" type="number" min="1" max="20"></label>
+      <label>拆解失败策略
+        <select id="goalOnPlannerError">
+          <option value="fallback_direct">转直接执行</option>
+          <option value="fail">直接失败</option>
+        </select>
+      </label>
+      <label class="check"><span>允许跳过子目标</span><input id="goalAllowSkip" type="checkbox"></label>
+      <label class="check"><span>允许编辑子目标</span><input id="goalAllowEdit" type="checkbox" checked></label>
+      <label class="check"><span>全部通过后整体验收</span><input id="goalFinalOverallCheck" type="checkbox"></label>
       <label>目标完成度严格程度
         <select id="goalStrictness">
           <option value="1">宽松</option>

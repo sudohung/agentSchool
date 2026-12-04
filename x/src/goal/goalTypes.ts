@@ -10,6 +10,8 @@ export type GoalStrictness = 1 | 2 | 3 | 4 | 5;
 
 export type GoalStatus =
   | 'pending'
+  | 'planning'
+  | 'clarifying'
   | 'running'
   | 'waiting_input'
   | 'judging'
@@ -22,9 +24,28 @@ export type GoalStatus =
 /** 仍会占用「同会话唯一活跃目标」的状态。 */
 export const GOAL_ACTIVE_STATUSES: readonly GoalStatus[] = [
   'pending',
+  'planning',
+  'clarifying',
   'running',
   'waiting_input',
   'judging',
+] as const;
+
+export type GoalMode = 'direct' | 'subgoals';
+
+export type SubgoalStatus =
+  | 'draft'
+  | 'confirmed'
+  | 'running'
+  | 'passed'
+  | 'exhausted'
+  | 'skipped'
+  | 'failed';
+
+export const SUBGOAL_RESUMABLE_STATUSES: readonly SubgoalStatus[] = [
+  'draft',
+  'confirmed',
+  'exhausted',
 ] as const;
 
 export function isTerminalGoalStatus(status: GoalStatus): boolean {
@@ -59,9 +80,31 @@ export interface GoalJudgeConfig {
   timeoutMs: number;
 }
 
+export interface GoalPlannerConfig {
+  profileId: string;
+  model: string;
+  timeoutMs: number;
+}
+
+export interface GoalSubgoalConfig {
+  enabled: boolean;
+  defaultEnabled: boolean;
+  planner: GoalPlannerConfig;
+  maxSubgoals: number;
+  questionsPerSubgoal: number;
+  requireConfirm: boolean;
+  allowEdit: boolean;
+  allowSkip: boolean;
+  maxRoundsPerSubgoal: number;
+  finalOverallCheck: boolean;
+  onPlannerError: 'fallback_direct' | 'fail';
+  newWorkerSessionPerSubgoal: boolean;
+}
+
 export interface GoalConfig {
   enabled: boolean;
   judge: GoalJudgeConfig;
+  subgoals: GoalSubgoalConfig;
   strictness: GoalStrictness;
   /** 自定义通过线；null 表示按 strictness 映射。 */
   passScore: number | null;
@@ -108,6 +151,7 @@ export interface GoalRecord {
   sessionId: string;
   goal: string;
   supplement: string;
+  mode: GoalMode;
   status: GoalStatus;
   round: number;
   maxRounds: number;
@@ -119,6 +163,9 @@ export interface GoalRecord {
   bestText?: string;
   lastVerdict?: GoalVerdict;
   configSnapshot: GoalConfig;
+  currentSubgoalId?: string;
+  currentSubgoalSeq: number;
+  planMeta?: string;
   consecutiveErrors: number;
   error?: string;
   createdAt: number;
@@ -126,10 +173,43 @@ export interface GoalRecord {
   finishedAt?: number;
 }
 
+export interface GoalSubgoalRecord {
+  id: string;
+  goalId: string;
+  seq: number;
+  title: string;
+  description: string;
+  acceptance: string[];
+  questions: GoalSubgoalQuestion[];
+  answers: Record<string, string>;
+  notes: string;
+  status: SubgoalStatus;
+  rounds: number;
+  maxRounds: number;
+  bestScore: number;
+  bestText?: string;
+  lastVerdict?: GoalVerdict;
+  startedAt?: number;
+  confirmedAt?: number;
+  finishedAt?: number;
+}
+
+export interface GoalSubgoalQuestion {
+  id: string;
+  text: string;
+  options?: string[];
+}
+
+export interface GoalSubgoalView extends GoalSubgoalRecord {
+  roundBudgetLeft: number;
+}
+
 export interface GoalRoundRecord {
   id: string;
   goalId: string;
   round: number;
+  subgoalId?: string;
+  subgoalSeq?: number;
   turnId?: string;
   prompt?: string;
   result?: string;
@@ -149,6 +229,7 @@ export interface GoalView {
   sessionId: string;
   goal: string;
   supplement: string;
+  mode: GoalMode;
   status: GoalStatus;
   round: number;
   maxRounds: number;
@@ -159,6 +240,11 @@ export interface GoalView {
   bestScore: number;
   bestRound: number;
   lastVerdict?: GoalVerdict;
+  currentSubgoalId?: string;
+  currentSubgoalSeq: number;
+  subgoalTotal: number;
+  subgoalPassed: number;
+  subgoals?: GoalSubgoalView[];
   error?: string;
   createdAt: number;
   updatedAt: number;
@@ -168,10 +254,21 @@ export interface GoalView {
 export interface GoalDetailView extends GoalView {
   rounds: GoalRoundRecord[];
   config: GoalConfig;
+  subgoals: GoalSubgoalView[];
 }
 
 export type GoalEventName =
   | 'started'
+  | 'planning'
+  | 'plan'
+  | 'plan_failed'
+  | 'clarify'
+  | 'subgoal_confirmed'
+  | 'plan_confirmed'
+  | 'subgoal_started'
+  | 'subgoal_verdict'
+  | 'subgoal_passed'
+  | 'subgoal_exhausted'
   | 'round'
   | 'waiting'
   | 'judging'
@@ -203,6 +300,7 @@ export interface GoalEvent {
     verdict?: GoalVerdict;
     message?: GoalSystemMessage;
     reason?: string;
+    subgoals?: GoalSubgoalView[];
   };
 }
 
@@ -211,6 +309,17 @@ export interface GoalStartInput {
   goal: string;
   strictness?: number;
   maxRounds?: number;
+  decompose?: boolean;
+}
+
+export interface SubgoalConfirmInput {
+  goalId: string;
+  subgoalId: string;
+  answers?: Record<string, string>;
+  notes?: string;
+  title?: string;
+  description?: string;
+  acceptance?: string[];
 }
 
 export interface GoalListFilter {

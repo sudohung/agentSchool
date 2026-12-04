@@ -1582,6 +1582,7 @@ export class Store {
       this.db.prepare('DELETE FROM pending_interactions WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM session_bindings WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM goal_rounds WHERE goal_id IN (SELECT id FROM goal_tasks WHERE session_id=?)').run(id);
+      this.db.prepare('DELETE FROM goal_subgoals WHERE goal_id IN (SELECT id FROM goal_tasks WHERE session_id=?)').run(id);
       this.db.prepare('DELETE FROM goal_tasks WHERE session_id=?').run(id);
       const result = this.db.prepare('DELETE FROM sessions WHERE id=?').run(id);
       this.db.exec('COMMIT');

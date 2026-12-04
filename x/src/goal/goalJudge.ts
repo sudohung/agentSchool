@@ -1,7 +1,7 @@
 import type { AgentEvent } from '../agent/types';
 import type { AgentPool, Lease } from '../pool/pool';
 import { errorFields, silentLogger, type Logger } from '../logger';
-import { buildJudgePrompt, buildJudgeRepairPrompt } from './goalPrompts';
+import { buildJudgePrompt, buildJudgeRepairPrompt, type JudgeSubgoalContext } from './goalPrompts';
 import {
   GOAL_DIMENSIONS,
   GOAL_DIMENSION_WEIGHTS,
@@ -24,6 +24,7 @@ export interface JudgeEvaluateInput {
   strictness: GoalStrictness;
   threshold: number;
   config: GoalJudgeConfig;
+  subgoal?: JudgeSubgoalContext;
 }
 
 export interface JudgeEvaluateResult {
@@ -80,6 +81,7 @@ export class GoalJudge implements GoalJudgeLike {
       executor: input.executor,
       lastVerdict: input.lastVerdict,
       strictness: input.strictness,
+      subgoal: input.subgoal,
     });
 
     let lastError: Error | undefined;

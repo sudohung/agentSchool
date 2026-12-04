@@ -9,8 +9,12 @@ import {
   type GoalRoundRecord,
   type GoalStatus,
   type GoalStrictness,
+  type GoalSubgoalQuestion,
+  type GoalSubgoalRecord,
+  type GoalSubgoalView,
   type GoalToolEvidence,
   type GoalVerdict,
+  type SubgoalStatus,
 } from '../goal/goalTypes';
 
 const ACTIVE_SQL = GOAL_ACTIVE_STATUSES.map((status) => `'${status}'`).join(',');
@@ -33,12 +37,37 @@ function toJson(value: unknown): string | null {
   }
 }
 
+
+function mapSubgoal(row: Record<string, unknown>): GoalSubgoalRecord {
+  return {
+    id: String(row.id),
+    goalId: String(row.goal_id),
+    seq: Number(row.seq),
+    title: String(row.title ?? ''),
+    description: String(row.description ?? ''),
+    acceptance: parseJson<string[]>(row.acceptance) ?? [],
+    questions: parseJson<GoalSubgoalQuestion[]>(row.questions) ?? [],
+    answers: parseJson<Record<string, string>>(row.answers) ?? {},
+    notes: String(row.notes ?? ''),
+    status: String(row.status) as SubgoalStatus,
+    rounds: Number(row.rounds ?? 0),
+    maxRounds: Number(row.max_rounds ?? 3),
+    bestScore: Number(row.best_score ?? -1),
+    bestText: row.best_text ? String(row.best_text) : undefined,
+    lastVerdict: parseJson<GoalVerdict>(row.last_verdict),
+    startedAt: row.started_at ? Number(row.started_at) : undefined,
+    confirmedAt: row.confirmed_at ? Number(row.confirmed_at) : undefined,
+    finishedAt: row.finished_at ? Number(row.finished_at) : undefined,
+  };
+}
+
 function mapGoal(row: Record<string, unknown>): GoalRecord {
   return {
     id: String(row.id),
     sessionId: String(row.session_id),
     goal: String(row.goal),
     supplement: String(row.supplement ?? ''),
+    mode: (row.mode === 'subgoals' ? 'subgoals' : 'direct') as GoalRecord['mode'],
     status: String(row.status) as GoalStatus,
     round: Number(row.round ?? 0),
     maxRounds: Number(row.max_rounds ?? 1),
@@ -50,6 +79,9 @@ function mapGoal(row: Record<string, unknown>): GoalRecord {
     bestText: row.best_text ? String(row.best_text) : undefined,
     lastVerdict: parseJson<GoalVerdict>(row.last_verdict),
     configSnapshot: parseJson<GoalConfig>(row.config_snapshot) as GoalConfig,
+    currentSubgoalId: row.current_subgoal_id ? String(row.current_subgoal_id) : undefined,
+    currentSubgoalSeq: Number(row.current_subgoal_seq ?? 0),
+    planMeta: row.plan_meta ? String(row.plan_meta) : undefined,
     consecutiveErrors: Number(row.consecutive_errors ?? 0),
     error: row.error ? String(row.error) : undefined,
     createdAt: Number(row.created_at),
@@ -64,6 +96,8 @@ function mapRound(row: Record<string, unknown>): GoalRoundRecord {
     goalId: String(row.goal_id),
     round: Number(row.round),
     turnId: row.turn_id ? String(row.turn_id) : undefined,
+    subgoalId: row.subgoal_id ? String(row.subgoal_id) : undefined,
+    subgoalSeq: row.subgoal_seq === null || row.subgoal_seq === undefined ? undefined : Number(row.subgoal_seq),
     prompt: row.prompt ? String(row.prompt) : undefined,
     result: row.result ? String(row.result) : undefined,
     evidence: parseJson<GoalToolEvidence[]>(row.evidence),
@@ -85,6 +119,7 @@ export class GoalDao {
     id?: string;
     sessionId: string;
     goal: string;
+    mode?: GoalRecord['mode'];
     status: GoalStatus;
     maxRounds: number;
     strictness: GoalStrictness;
@@ -98,6 +133,7 @@ export class GoalDao {
       sessionId: input.sessionId,
       goal: input.goal,
       supplement: '',
+      mode: input.mode ?? 'direct',
       status: input.status,
       round: 0,
       maxRounds: input.maxRounds,
@@ -106,6 +142,7 @@ export class GoalDao {
       bestScore: -1,
       bestRound: 0,
       configSnapshot: input.configSnapshot,
+      currentSubgoalSeq: 0,
       consecutiveErrors: 0,
       createdAt: now,
       updatedAt: now,
@@ -113,16 +150,18 @@ export class GoalDao {
     this.db
       .prepare(
         `INSERT INTO goal_tasks
-          (id, session_id, goal, supplement, status, round, max_rounds, strictness, threshold,
+          (id, session_id, goal, supplement, mode, status, round, max_rounds, strictness, threshold,
            worker_target, best_score, best_round, best_text, last_verdict, config_snapshot,
+           current_subgoal_id, current_subgoal_seq, plan_meta,
            consecutive_errors, error, created_at, updated_at, finished_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.id,
         record.sessionId,
         record.goal,
         record.supplement,
+        record.mode,
         record.status,
         record.round,
         record.maxRounds,
@@ -134,6 +173,9 @@ export class GoalDao {
         null,
         null,
         JSON.stringify(record.configSnapshot),
+        null,
+        record.currentSubgoalSeq,
+        null,
         record.consecutiveErrors,
         null,
         record.createdAt,
@@ -208,14 +250,16 @@ export class GoalDao {
     this.db
       .prepare(
         `UPDATE goal_tasks SET
-           goal=?, supplement=?, status=?, round=?, max_rounds=?, strictness=?, threshold=?,
+           goal=?, supplement=?, mode=?, status=?, round=?, max_rounds=?, strictness=?, threshold=?,
            worker_target=?, best_score=?, best_round=?, best_text=?, last_verdict=?, config_snapshot=?,
+           current_subgoal_id=?, current_subgoal_seq=?, plan_meta=?,
            consecutive_errors=?, error=?, updated_at=?, finished_at=?
          WHERE id=?`,
       )
       .run(
         next.goal,
         next.supplement,
+        next.mode,
         next.status,
         next.round,
         next.maxRounds,
@@ -227,6 +271,9 @@ export class GoalDao {
         next.bestText ?? null,
         toJson(next.lastVerdict),
         JSON.stringify(next.configSnapshot),
+        next.currentSubgoalId ?? null,
+        next.currentSubgoalSeq,
+        next.planMeta ?? null,
         next.consecutiveErrors,
         next.error ?? null,
         next.updatedAt,
@@ -270,6 +317,8 @@ export class GoalDao {
   addRound(input: {
     goalId: string;
     round: number;
+    subgoalId?: string;
+    subgoalSeq?: number;
     turnId?: string;
     prompt?: string;
     startedAt?: number;
@@ -278,6 +327,8 @@ export class GoalDao {
       id: `gr_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
       goalId: input.goalId,
       round: input.round,
+      subgoalId: input.subgoalId,
+      subgoalSeq: input.subgoalSeq,
       turnId: input.turnId,
       prompt: input.prompt,
       startedAt: input.startedAt ?? Date.now(),
@@ -285,13 +336,15 @@ export class GoalDao {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO goal_rounds
-          (id, goal_id, round, turn_id, prompt, result, evidence, score, passed, dimensions, verdict, error, started_at, finished_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, goal_id, round, subgoal_id, subgoal_seq, turn_id, prompt, result, evidence, score, passed, dimensions, verdict, error, started_at, finished_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.id,
         record.goalId,
         record.round,
+        record.subgoalId ?? null,
+        record.subgoalSeq ?? null,
         record.turnId ?? null,
         record.prompt ?? null,
         null,
@@ -315,11 +368,13 @@ export class GoalDao {
     this.db
       .prepare(
         `UPDATE goal_rounds SET
-           turn_id=?, prompt=?, result=?, evidence=?, score=?, passed=?, dimensions=?, verdict=?, error=?,
+           subgoal_id=?, subgoal_seq=?, turn_id=?, prompt=?, result=?, evidence=?, score=?, passed=?, dimensions=?, verdict=?, error=?,
            started_at=?, finished_at=?
          WHERE id=?`,
       )
       .run(
+        next.subgoalId ?? null,
+        next.subgoalSeq ?? null,
         next.turnId ?? null,
         next.prompt ?? null,
         next.result ?? null,
@@ -347,5 +402,102 @@ export class GoalDao {
       .prepare('SELECT * FROM goal_rounds WHERE goal_id=? AND round=?')
       .get(goalId, round) as Record<string, unknown> | undefined;
     return row ? mapRound(row) : undefined;
+  }
+
+  // ==================== 子目标 ====================
+
+  listSubgoals(goalId: string): GoalSubgoalRecord[] {
+    return (this.db
+      .prepare('SELECT * FROM goal_subgoals WHERE goal_id=? ORDER BY seq ASC')
+      .all(goalId) as Record<string, unknown>[]).map(mapSubgoal);
+  }
+
+  getSubgoal(id: string): GoalSubgoalRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM goal_subgoals WHERE id=?').get(id) as Record<string, unknown> | undefined;
+    return row ? mapSubgoal(row) : undefined;
+  }
+
+  replaceSubgoals(goalId: string, subgoals: Array<{
+    id?: string;
+    seq: number;
+    title: string;
+    description: string;
+    acceptance: string[];
+    questions: GoalSubgoalQuestion[];
+    maxRounds: number;
+    status?: SubgoalStatus;
+  }>): GoalSubgoalRecord[] {
+    this.db.prepare('DELETE FROM goal_subgoals WHERE goal_id=?').run(goalId);
+    const insert = this.db.prepare(
+      `INSERT INTO goal_subgoals
+        (id, goal_id, seq, title, description, acceptance, questions, answers, notes, status,
+         rounds, max_rounds, best_score, best_text, last_verdict, started_at, confirmed_at, finished_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '{}', '', ?, 0, ?, -1, NULL, NULL, NULL, NULL, NULL)`,
+    );
+    for (const subgoal of subgoals) {
+      insert.run(
+        subgoal.id ?? `sg_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        goalId,
+        subgoal.seq,
+        subgoal.title,
+        subgoal.description,
+        JSON.stringify(subgoal.acceptance ?? []),
+        JSON.stringify(subgoal.questions ?? []),
+        subgoal.status ?? 'draft',
+        subgoal.maxRounds,
+      );
+    }
+    return this.listSubgoals(goalId);
+  }
+
+  updateSubgoal(id: string, patch: Partial<Omit<GoalSubgoalRecord, 'id' | 'goalId' | 'seq'>>): GoalSubgoalRecord | undefined {
+    const current = this.getSubgoal(id);
+    if (!current) return undefined;
+    const next: GoalSubgoalRecord = { ...current, ...patch };
+    this.db.prepare(
+      `UPDATE goal_subgoals SET
+         title=?, description=?, acceptance=?, questions=?, answers=?, notes=?, status=?,
+         rounds=?, max_rounds=?, best_score=?, best_text=?, last_verdict=?,
+         started_at=?, confirmed_at=?, finished_at=?
+       WHERE id=?`,
+    ).run(
+      next.title,
+      next.description,
+      JSON.stringify(next.acceptance),
+      JSON.stringify(next.questions),
+      JSON.stringify(next.answers),
+      next.notes,
+      next.status,
+      next.rounds,
+      next.maxRounds,
+      next.bestScore,
+      next.bestText ?? null,
+      toJson(next.lastVerdict),
+      next.startedAt ?? null,
+      next.confirmedAt ?? null,
+      next.finishedAt ?? null,
+      id,
+    );
+    return next;
+  }
+
+  getFirstSubgoalByStatus(goalId: string, statuses: SubgoalStatus[]): GoalSubgoalRecord | undefined {
+    if (statuses.length === 0) return undefined;
+    const placeholders = statuses.map(() => '?').join(',');
+    const row = this.db
+      .prepare(`SELECT * FROM goal_subgoals WHERE goal_id=? AND status IN (${placeholders}) ORDER BY seq ASC LIMIT 1`)
+      .get(goalId, ...statuses) as Record<string, unknown> | undefined;
+    return row ? mapSubgoal(row) : undefined;
+  }
+
+  subgoalViews(goalId: string): GoalSubgoalView[] {
+    return this.listSubgoals(goalId).map((subgoal) => ({
+      ...subgoal,
+      roundBudgetLeft: Math.max(0, subgoal.maxRounds - subgoal.rounds),
+    }));
+  }
+
+  deleteSubgoalsByGoal(goalId: string): void {
+    this.db.prepare('DELETE FROM goal_subgoals WHERE goal_id=?').run(goalId);
   }
 }
