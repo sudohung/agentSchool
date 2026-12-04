@@ -920,6 +920,16 @@ function pulseSidebarCanvas(type) {
   window.xSidebarCanvas?.pulse(type);
 }
 
+const IN_PROGRESS_STATUSES = new Set(['running', 'queued', 'waiting']);
+const COMPOSER_ACTION_META = {
+  send: { label: '发送消息', title: '发送消息' },
+  append: { label: '追加到当前轮', title: '追加到当前轮（Ctrl / ⌘ + Enter）' },
+  abort: { label: '中断当前轮', title: '中断当前轮' },
+  goal: { label: '开始目标', title: '以目标模式发送：自动评审并循环完善' },
+  'goal-supplement': { label: '补充目标内容', title: '作为目标补充内容，在下一轮纳入' },
+  disabled: { label: '发送消息', title: '输入内容后可发送' },
+};
+
 function applySessionMode() {
   const remote = state.currentSession?.channel === 'peer';
   const frozen = state.currentSession?.status === 'frozen';
@@ -934,24 +944,8 @@ function applySessionMode() {
     : running ? '当前会话有进行中的内容，结束后可切换执行者' : '选择执行者';
   $('remoteSessionBadge').classList.toggle('hidden', !remote);
   $('remoteSessionBadge').textContent = frozen ? '远端已删除 · 已冻结' : '远端会话';
-  $('abortBtn').disabled = frozen;
   $('cancelBtn').disabled = frozen;
-  const canAppend = !remote && !frozen && state.currentSession?.status === 'running';
-  const sendButton = $('sendBtn');
-  if (sendButton) {
-    sendButton.disabled = frozen;
-    if (state.goalMode) {
-      sendButton.textContent = '开始目标';
-      sendButton.title = '以目标模式发送：自动评审并循环完善';
-    } else if (goalActive) {
-      sendButton.textContent = '补充';
-      sendButton.title = '作为目标补充内容，在下一轮纳入';
-    } else {
-      sendButton.textContent = canAppend ? '追加' : '发送';
-      sendButton.title = canAppend ? '追加到当前轮（Ctrl / ⌘ + Enter）' : '发送消息';
-    }
-    sendButton.classList.toggle('is-append', !state.goalMode && !goalActive && canAppend);
-  }
+  updateComposerAction();
   $('input').disabled = frozen;
   $('input').placeholder = frozen
     ? '远端已删除，本会话已冻结；仅可删除本地副本'
@@ -1098,6 +1092,53 @@ function appendOptimisticGoalMessage(sessionId, content, status) {
     });
     scrollMessagesToBottom(true);
   }
+}
+
+
+/**
+ * 发送按钮的展示模式（图标）：
+ * - 有文本：目标模式 > 目标补充 > 运行中追加 > 普通发送
+ * - 无文本且当前轮进行中：中断
+ * - 其余：禁用（发送图标置灰）
+ */
+function composerActionMode() {
+  const session = state.currentSession;
+  if (session?.status === 'frozen') return 'disabled';
+  const text = $('input').value.trim();
+  const goal = currentGoalForSession(state.currentSessionId);
+  const goalActive = isGoalActive(goal);
+  if (text) {
+    if (state.goalMode) return 'goal';
+    if (goalActive) return 'goal-supplement';
+    const canAppend = session?.channel !== 'peer' && session?.status === 'running';
+    return canAppend ? 'append' : 'send';
+  }
+  if (IN_PROGRESS_STATUSES.has(session?.status)) return 'abort';
+  return 'disabled';
+}
+
+function updateComposerAction() {
+  const button = $('sendBtn');
+  if (!button) return;
+  const mode = composerActionMode();
+  const meta = COMPOSER_ACTION_META[mode] || COMPOSER_ACTION_META.disabled;
+  button.dataset.mode = mode;
+  button.disabled = mode === 'disabled';
+  button.classList.toggle('is-append', mode === 'append');
+  button.classList.toggle('is-abort', mode === 'abort');
+  button.classList.toggle('is-goal', mode === 'goal');
+  button.setAttribute('aria-label', meta.label);
+  button.title = meta.title;
+}
+
+function clearComposerInput() {
+  $('input').value = '';
+  updateComposerAction();
+}
+
+function abortCurrentTurn() {
+  if (!state.currentSessionId || state.currentSession?.status === 'frozen') return;
+  send({ type: 'command', command: 'abort', sessionId: state.currentSessionId });
 }
 
 function setSidebarOpen(open) {
@@ -3355,11 +3396,6 @@ for (const button of document.querySelectorAll('.session-scope-tabs button')) {
   };
 }
 
-$('abortBtn').onclick = () => {
-  if (!state.currentSessionId || state.currentSession?.status === 'frozen') return;
-  send({ type: 'command', command: 'abort', sessionId: state.currentSessionId });
-};
-
 $('cancelBtn').onclick = () => {
   if (!state.currentSessionId || state.currentSession?.status === 'frozen') return;
   send({ type: 'cancel', sessionId: state.currentSessionId });
@@ -3378,7 +3414,7 @@ async function submitMessage(mode = 'queue') {
   if (state.currentSession?.channel === 'peer') {
     if (state.currentSession?.status === 'frozen') return toast('远端会话已删除，仅可删除本地副本');
     send({ type: 'manual_reply', sessionId, text });
-    input.value = '';
+    clearComposerInput();
     return;
   }
   if (!sessionId) {
@@ -3399,7 +3435,7 @@ async function submitMessage(mode = 'queue') {
     if (!sent) return;
     setGoalMode(false);
     clearQuote();
-    input.value = '';
+    clearComposerInput();
     return;
   }
   if (activeGoal && isGoalActive(activeGoal)) {
@@ -3407,7 +3443,7 @@ async function submitMessage(mode = 'queue') {
     if (!sent) return;
     appendOptimisticGoalMessage(sessionId, text, '已记录补充，下一轮纳入');
     clearQuote();
-    input.value = '';
+    clearComposerInput();
     return;
   }
   // While a turn is running, a normal follow-up should reach the same
@@ -3460,11 +3496,17 @@ async function submitMessage(mode = 'queue') {
   scrollMessagesToBottom(true);
   $('routeInfo').classList.add('hidden');
   clearQuote();
-  input.value = '';
+  clearComposerInput();
 }
 
 $('composer').onsubmit = async (event) => {
   event.preventDefault();
+  const action = composerActionMode();
+  if (action === 'abort') {
+    abortCurrentTurn();
+    return;
+  }
+  if (action === 'disabled') return;
   await submitMessage('queue');
 };
 
@@ -3679,13 +3721,14 @@ function resizeComposerInput() {
 }
 
 $('input').addEventListener('input', resizeComposerInput);
+$('input').addEventListener('input', updateComposerAction);
 
 
 $('input').addEventListener('keydown', (event) => {
   if (mentionKeydown(event)) return;
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
-    if (state.currentSession?.status === 'running') void submitMessage('append');
+    if ($('input').value.trim() && state.currentSession?.status === 'running') void submitMessage('append');
     else $('composer').requestSubmit();
     return;
   }
@@ -3801,6 +3844,8 @@ async function boot() {
   connect();
   setInterval(() => { void checkWebSession(); }, 60_000);
 }
+
+updateComposerAction();
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void checkWebSession();

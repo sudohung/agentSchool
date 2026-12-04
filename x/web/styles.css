@@ -681,12 +681,47 @@ body.chat-page .composer textarea {
 }
 body.chat-page .composer textarea::placeholder { color: #68728a; }
 body.chat-page .composer button { min-height: 44px; padding-left: 17px; padding-right: 17px; }
-body.chat-page .composer button.primary { min-width: 76px; }
+body.chat-page .composer #sendBtn {
+  min-width: 46px;
+  width: 46px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+body.chat-page .composer #sendBtn:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
+body.chat-page .composer #sendBtn .action-icon {
+  display: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+body.chat-page .composer #sendBtn[data-mode="send"] .icon-send,
+body.chat-page .composer #sendBtn[data-mode="append"] .icon-append,
+body.chat-page .composer #sendBtn[data-mode="abort"] .icon-stop,
+body.chat-page .composer #sendBtn[data-mode="goal"] .icon-goal,
+body.chat-page .composer #sendBtn[data-mode="goal-supplement"] .icon-send,
+body.chat-page .composer #sendBtn[data-mode="disabled"] .icon-send { display: block; }
 body.chat-page .composer #sendBtn.is-append {
   background: linear-gradient(135deg, #3dd9b5, #22c3a6 62%, #17a58b);
   box-shadow: 0 7px 18px rgba(34,195,166,.24), inset 0 1px 0 rgba(255,255,255,.22);
 }
 body.chat-page .composer #sendBtn.is-append:hover { box-shadow: 0 9px 24px rgba(34,195,166,.34); }
+body.chat-page .composer #sendBtn.is-abort {
+  background: linear-gradient(135deg, #ff9b9b, #ef4444 62%, #dc2626);
+  box-shadow: 0 7px 18px rgba(239,68,68,.26), inset 0 1px 0 rgba(255,255,255,.2);
+}
+body.chat-page .composer #sendBtn.is-abort:hover { box-shadow: 0 9px 24px rgba(239,68,68,.36); }
+body.chat-page .composer #sendBtn.is-goal {
+  background: linear-gradient(135deg, #ffd479, #f59e0b 62%, #d97706);
+  box-shadow: 0 7px 18px rgba(245,158,11,.24), inset 0 1px 0 rgba(255,255,255,.2);
+}
+body.chat-page .composer #sendBtn.is-goal:hover { box-shadow: 0 9px 24px rgba(245,158,11,.34); }
 body.chat-page .mention-panel { left: clamp(18px,3.4vw,34px); border-radius: 12px; background: rgba(22,27,39,.97); backdrop-filter: blur(16px); box-shadow: 0 18px 40px rgba(0,0,0,.38); }
 body.chat-page .toast { background: rgba(24,29,41,.94); backdrop-filter: blur(14px); box-shadow: 0 12px 32px rgba(0,0,0,.3); }
 @keyframes chat-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }

@@ -178,6 +178,7 @@ async def main():
             assert await page.locator('.sidebar-scope .session-scope-tabs button[data-scope="remote"]').count() == 1
             assert await page.locator('.session-dock-top').count() == 0
             assert await page.locator('#appendBtn').count() == 0
+            assert await page.locator('#abortBtn').count() == 0
             assert await page.locator('#sendBtn').count() == 1
 
             # 左侧动态 Canvas 图表
@@ -214,12 +215,25 @@ async def main():
             assert 'S2-ASSISTANT' not in text, text
             results.append('basic load isolates session')
 
-            # 单按钮在运行中显示“追加”，结束后恢复“发送”
+            # 单按钮（图标）：无文本运行中 -> 中断；有文本运行中 -> 追加；空闲有文本 -> 发送
             await page.evaluate("window.__emit({type:'status',sessionId:'s1',data:{status:'running'}})")
-            await page.wait_for_function("document.querySelector('#sendBtn').textContent.trim() === '追加'")
+            await page.wait_for_function("document.querySelector('#sendBtn').dataset.mode === 'abort'")
+            assert await page.evaluate("getComputedStyle(document.querySelector('#sendBtn .icon-stop')).display") == 'block'
+            await page.click('#sendBtn')
+            await page.wait_for_function("window.__sent.some((m) => m.type === 'command' && m.command === 'abort')")
+            await page.fill('#input', 'follow up')
+            await page.wait_for_function("document.querySelector('#sendBtn').dataset.mode === 'append'")
+            assert await page.evaluate("getComputedStyle(document.querySelector('#sendBtn .icon-append')).display") == 'block'
+            await page.fill('#input', '')
+            await page.wait_for_function("document.querySelector('#sendBtn').dataset.mode === 'abort'")
             await page.evaluate("window.__emit({type:'status',sessionId:'s1',data:{status:'done'}})")
-            await page.wait_for_function("document.querySelector('#sendBtn').textContent.trim() === '发送'")
-            results.append('single send button toggles append/send')
+            await page.fill('#input', 'next task')
+            await page.wait_for_function("document.querySelector('#sendBtn').dataset.mode === 'send'")
+            assert (await page.inner_text('#sendBtn')).strip() == ''
+            assert await page.evaluate("getComputedStyle(document.querySelector('#sendBtn .icon-send')).display") == 'block'
+            await page.fill('#input', '')
+            await page.wait_for_function("document.querySelector('#sendBtn').dataset.mode === 'disabled'")
+            results.append('single icon button toggles abort/append/send')
 
             # 2. 加载期间旧 DOM 立即清空
             await page.evaluate("window.__setMock({ delays: { s1: 0, s2: 400 } })")

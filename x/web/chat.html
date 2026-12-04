@@ -71,7 +71,6 @@
         </div>
         <div class="sidebar-action-row">
           <span id="remoteSessionBadge" class="badge ok hidden">远端会话</span>
-          <button id="abortBtn" class="ghost" type="button">中断</button>
           <button id="cancelBtn" class="ghost" type="button">取消</button>
         </div>
       </div>
@@ -127,7 +126,12 @@
       <textarea id="input" rows="2" placeholder="输入任务，Enter 发送，Shift+Enter 换行；输入 @ 引用历史 Agent"></textarea>
       <div id="mentionPanel" class="mention-panel hidden"></div>
       <button id="goalBtn" class="ghost goal-toggle" type="button" title="以目标模式发送（自动评审直到达线）">🎯 目标</button>
-      <button id="sendBtn" class="primary" type="submit" title="发送消息">发送</button>
+      <button id="sendBtn" class="primary composer-action" type="submit" title="发送消息" aria-label="发送消息" data-mode="send">
+        <svg class="action-icon icon-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.4 20 4l-7.1 16-2.2-6.4-6.2-1.2Z"/></svg>
+        <svg class="action-icon icon-append" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10"/><path d="m8 10 4 4 4-4"/><path d="M5 19h14"/></svg>
+        <svg class="action-icon icon-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+        <svg class="action-icon icon-goal" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+      </button>
     </form>
   </main>
 </div>
