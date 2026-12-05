@@ -199,6 +199,18 @@ async def main():
             assert await page.locator('link[rel="icon"][href*="x-icon.svg"]').count() == 1
             assert await page.evaluate("Boolean(window.xBrandCanvas) && document.getElementById('brandCanvas').width > 0")
             results.append('brand canvas icon and favicon load')
+
+            # Markdown 渲染器已加载：标题/强调/行内代码/表格按语法渲染
+            assert await page.evaluate("typeof window.markdownit === 'function'")
+            assert await page.evaluate("typeof window.XMarkdown?.render === 'function'")
+            markdown_html = await page.evaluate(
+                "window.XMarkdown.render('# MD-TITLE\\n\\n- **bold**\\n- `code`\\n\\n| a | b |\\n| - | - |\\n| 1 | 2 |')"
+            )
+            assert '<h1>MD-TITLE</h1>' in markdown_html, markdown_html
+            assert '<strong>bold</strong>' in markdown_html, markdown_html
+            assert '<code>code</code>' in markdown_html, markdown_html
+            assert 'md-table-wrap' in markdown_html and 'md-table' in markdown_html, markdown_html
+            results.append('markdown renderer loaded and renders GFM')
             assert await page.locator('.sidebar-scope .session-scope-tabs button[data-scope="remote"]').count() == 1
             assert await page.locator('.session-dock-top').count() == 0
             assert await page.locator('#appendBtn').count() == 0
