@@ -338,8 +338,13 @@ export class OpencodeClient {
 
   private handleSseFrame(frame: string, protocol: OpenCodeProtocol): void {
     const dataLines: string[] = [];
-    for (const line of frame.split('\n')) {
-      if (line.startsWith('data:')) {
+    let eventId: string | undefined;
+    for (const rawLine of frame.split('\n')) {
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+      if (line.startsWith('id:')) {
+        const id = line.slice(3).trim();
+        eventId = id || undefined;
+      } else if (line.startsWith('data:')) {
         dataLines.push(line.slice(5).trim());
       }
     }
@@ -350,6 +355,7 @@ export class OpencodeClient {
       const parsed = JSON.parse(raw) as unknown;
       const event = protocol.decodeEvent(parsed);
       if (event && typeof event.type === 'string') {
+        if (eventId) event.id = eventId;
         this.emitter.emit('event', event);
       }
     } catch (error) {

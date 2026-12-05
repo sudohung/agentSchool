@@ -195,8 +195,8 @@ export class CapabilityStore {
         this.db.prepare('DELETE FROM capabilities WHERE source = ? AND peer_id = ?').run('peer', peerId ?? '');
       }
       const insert = this.db.prepare(
-        `INSERT OR REPLACE INTO capabilities (source, peer_id, agent_id, instance_id, tags, model, max_concurrency, status, version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO capabilities (source, peer_id, agent_id, instance_id, endpoint_id, node_id, tags, model, max_concurrency, status, version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const entry of entries) {
         insert.run(
@@ -204,6 +204,8 @@ export class CapabilityStore {
           entry.peerId ?? '',
           entry.agentId,
           entry.instanceId,
+          entry.endpointId ?? null,
+          entry.nodeId ?? null,
           JSON.stringify(entry.tags),
           entry.model ?? null,
           entry.maxConcurrency,
@@ -226,6 +228,8 @@ export class CapabilityStore {
     return (this.db.prepare('SELECT * FROM capabilities').all() as Record<string, unknown>[]).map((row) => ({
       agentId: String(row.agent_id),
       instanceId: String(row.instance_id),
+      endpointId: row.endpoint_id ? String(row.endpoint_id) : undefined,
+      nodeId: row.node_id ? String(row.node_id) : undefined,
       tags: JSON.parse(String(row.tags)) as string[],
       model: row.model ? String(row.model) : undefined,
       maxConcurrency: Number(row.max_concurrency),

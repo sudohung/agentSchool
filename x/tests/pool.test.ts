@@ -11,6 +11,8 @@ class FakeClient implements AgentClient {
   healthOk = true;
   events = new Set<(event: AgentEvent) => void>();
   prompts: string[] = [];
+  startEventsCount = 0;
+  stopEventsCount = 0;
   async health() {
     return this.healthOk;
   }
@@ -28,8 +30,12 @@ class FakeClient implements AgentClient {
     this.events.add(listener);
     return () => this.events.delete(listener);
   }
-  startEvents() {}
-  stopEvents() {}
+  startEvents() {
+    this.startEventsCount += 1;
+  }
+  stopEvents() {
+    this.stopEventsCount += 1;
+  }
 }
 
 const instances: AgentInstanceConfig[] = [
@@ -48,6 +54,120 @@ function makePool(clients: Map<string, FakeClient>) {
 }
 
 describe('agent pool', () => {
+  it('deduplicates the same upstream event replayed by two profiles on one server', () => {
+    const shared: AgentInstanceConfig[] = [
+      { id: 'oc-a', baseUrl: 'http://same', tags: ['a'], maxConcurrency: 1, enabled: true },
+      { id: 'oc-b', baseUrl: 'http://same', tags: ['b'], maxConcurrency: 1, enabled: true },
+      { id: 'oc-c', baseUrl: 'http://other', tags: ['c'], maxConcurrency: 1, enabled: true },
+    ];
+    const clients = new Map([
+      ['oc-a', new FakeClient()],
+      ['oc-b', new FakeClient()],
+      ['oc-c', new FakeClient()],
+    ]);
+    const pool = new AgentPool({
+      instances: shared,
+      globalConcurrency: 4,
+      logger: silentLogger,
+      clientFactory: (config) => clients.get(config.id)!,
+      healthIntervalMs: 60000,
+    });
+    const events: AgentEvent[] = [];
+    const off = pool.onEvent((event) => events.push(event));
+
+    const emit = (id: string, eventId: string) => {
+      for (const listener of clients.get(id)!.events) listener({ id: eventId, type: 'message.part.updated' });
+    };
+    emit('oc-a', 'evt-1');
+    emit('oc-b', 'evt-1');
+    emit('oc-a', 'evt-2');
+    // Same id from a different server is a different event.
+    emit('oc-c', 'evt-2');
+
+    expect(events.map((event) => event.id)).toEqual(['evt-1', 'evt-2', 'evt-2']);
+    off();
+    emit('oc-a', 'evt-3');
+    expect(events).toHaveLength(3);
+  });
+
+  it('shares one client and one event stream across profiles on the same upstream', () => {
+    const clients: FakeClient[] = [];
+    const pool = new AgentPool({
+      profiles: [
+        { id: 'oc-a', instanceId: 'oc-a', baseUrl: 'http://same', tags: ['a'], maxConcurrency: 1, enabled: true },
+        { id: 'oc-b', instanceId: 'oc-b', baseUrl: 'http://same', tags: ['b'], maxConcurrency: 2, enabled: true },
+      ],
+      globalConcurrency: 4,
+      logger: silentLogger,
+      clientFactory: () => {
+        const client = new FakeClient();
+        clients.push(client);
+        return client;
+      },
+      healthIntervalMs: 60000,
+    });
+    expect(clients).toHaveLength(1);
+    pool.start();
+    expect(clients[0].startEventsCount).toBe(1);
+    const endpoints = pool.endpointStatus();
+    expect(endpoints).toHaveLength(1);
+    expect(endpoints[0].profiles.sort()).toEqual(['oc-a', 'oc-b']);
+    expect(pool.localCapabilities().every((entry) => entry.endpointId === endpoints[0].endpointId)).toBe(true);
+    pool.stop();
+    expect(clients[0].stopEventsCount).toBe(1);
+  });
+
+  it('keeps separate endpoints when credentials differ', () => {
+    const clients: FakeClient[] = [];
+    const pool = new AgentPool({
+      profiles: [
+        { id: 'oc-a', instanceId: 'oc-a', baseUrl: 'http://same', password: 'a', tags: ['a'], maxConcurrency: 1, enabled: true },
+        { id: 'oc-b', instanceId: 'oc-b', baseUrl: 'http://same', password: 'b', tags: ['b'], maxConcurrency: 1, enabled: true },
+      ],
+      globalConcurrency: 4,
+      logger: silentLogger,
+      clientFactory: () => {
+        const client = new FakeClient();
+        clients.push(client);
+        return client;
+      },
+      healthIntervalMs: 60000,
+    });
+    expect(clients).toHaveLength(2);
+    expect(pool.endpointStatus()).toHaveLength(2);
+  });
+
+  it('rejects one explicit endpoint id with conflicting upstream settings', () => {
+    expect(() => new AgentPool({
+      profiles: [
+        { id: 'oc-a', instanceId: 'oc-a', endpointId: 'ep-shared', baseUrl: 'http://a', tags: [], maxConcurrency: 1, enabled: true },
+        { id: 'oc-b', instanceId: 'oc-b', endpointId: 'ep-shared', baseUrl: 'http://b', tags: [], maxConcurrency: 1, enabled: true },
+      ],
+      logger: silentLogger,
+      clientFactory: () => new FakeClient(),
+      healthIntervalMs: 60000,
+    })).toThrow(/already configured/);
+  });
+
+  it('enforces an optional endpoint-level concurrency cap', async () => {
+    const pool = new AgentPool({
+      profiles: [
+        { id: 'oc-a', instanceId: 'oc-a', baseUrl: 'http://same', tags: ['a'], maxConcurrency: 2, endpointMaxConcurrency: 1, enabled: true },
+        { id: 'oc-b', instanceId: 'oc-b', baseUrl: 'http://same', tags: ['b'], maxConcurrency: 2, enabled: true },
+      ],
+      globalConcurrency: 4,
+      logger: silentLogger,
+      clientFactory: () => new FakeClient(),
+      healthIntervalMs: 60000,
+    });
+    const first = await pool.acquire({ profileId: 'oc-a' });
+    await expect(pool.acquire({ profileId: 'oc-b', timeoutMs: 30 })).rejects.toThrow(/timeout/);
+    first.release();
+    const second = await pool.acquire({ profileId: 'oc-b', timeoutMs: 1000 });
+    expect(second.endpointId).toBe(first.endpointId);
+    second.release();
+  });
+
   it('selects the least loaded agent matching tags', () => {
     const clients = new Map([
       ['oc-1', new FakeClient()],

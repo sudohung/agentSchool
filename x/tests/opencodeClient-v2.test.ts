@@ -29,8 +29,9 @@ async function startV2(formFields: Record<string, unknown>[] = [{ key: 'choice',
   const aborted: string[] = [];
   const expected = `Basic ${Buffer.from('opencode:secret').toString('base64')}`;
 
+  let eventSeq = 0;
   const send = (event: unknown) => {
-    const frame = `data: ${JSON.stringify(event)}\n\n`;
+    const frame = `id: evt-${++eventSeq}\ndata: ${JSON.stringify(event)}\n\n`;
     for (const client of sse) client.write(frame);
   };
 
@@ -203,6 +204,7 @@ describe('opencode v2 client', () => {
     const parts = events
       .filter((event) => event.type === 'message.part.updated')
       .map((event) => event.properties?.part as { type: string; text: string });
+    expect(events.every((event) => typeof event.id === 'string' && event.id.startsWith('evt-'))).toBe(true);
     expect(parts.map((part) => part.text).join('')).toBe('think v2 reply');
     expect(parts.find((part) => part.type === 'reasoning')?.text).toBe('think ');
     expect(fake.prompts[0]).toMatchObject({ sessionId: 'v2-session-1', body: { text: 'hello' } });

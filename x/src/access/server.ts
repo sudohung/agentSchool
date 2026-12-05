@@ -824,6 +824,8 @@ export class AccessServer {
           },
           localAgents,
           localInstances: [...instances.values()],
+          endpoints: this.options.pool.endpointStatus(),
+          eventHub: this.options.pool.eventStats(),
           peers,
         });
       }
@@ -1354,6 +1356,12 @@ export class AccessServer {
     if (!Number.isFinite(maxConcurrency) || maxConcurrency < 1) {
       return { error: 'maxConcurrency must be a positive number' };
     }
+    const endpointMaxConcurrency = body.endpointMaxConcurrency === undefined
+      ? undefined
+      : Number(body.endpointMaxConcurrency);
+    if (endpointMaxConcurrency !== undefined && (!Number.isFinite(endpointMaxConcurrency) || endpointMaxConcurrency < 1)) {
+      return { error: 'endpointMaxConcurrency must be a positive number' };
+    }
     return {
       mode,
       profile: {
@@ -1361,6 +1369,7 @@ export class AccessServer {
         instanceId: typeof body.instanceId === 'string' && body.instanceId.trim() ? body.instanceId.trim() : id,
         provider,
         providerOptions,
+        endpointId: typeof body.endpointId === 'string' && body.endpointId.trim() ? body.endpointId.trim() : undefined,
         baseUrl,
         token,
         password,
@@ -1370,6 +1379,7 @@ export class AccessServer {
         workdir: typeof body.workdir === 'string' && body.workdir.trim() ? body.workdir.trim() : undefined,
         tags,
         maxConcurrency: Math.floor(maxConcurrency),
+        endpointMaxConcurrency: endpointMaxConcurrency === undefined ? undefined : Math.floor(endpointMaxConcurrency),
         readOnly: body.readOnly === true,
         internal: body.internal === true,
         enabled: body.enabled === undefined ? true : Boolean(body.enabled),
@@ -1576,11 +1586,14 @@ export class AccessServer {
         maxAttempts: outbox.reduce((max, row) => Math.max(max, row.attempts), 0),
       },
       pool: this.options.pool.status(),
+      endpoints: this.options.pool.endpointStatus(),
+      eventHub: this.options.pool.eventStats(),
       peers: {
         active: this.options.peers.getActivePeerIds(),
         configured: this.options.peers.getPeerIds().length,
       },
       bindings: this.options.sessions.bindingMetrics(),
+      turns: this.options.sessions.turnMetrics(),
       storage: { dbBytes, walBytes },
     };
   }
@@ -1707,6 +1720,22 @@ export class AccessServer {
     }
     put('x_sessions_total', 'Sessions by channel.', 'gauge',
       Object.entries(byChannel).map(([channel, value]) => `x_sessions_total{channel="${escapeProm(channel)}"} ${value}`));
+    const endpoints = this.options.pool.endpointStatus();
+    const eventStats = this.options.pool.eventStats();
+    put('x_endpoint_sse_connections', 'Upstream event streams grouped by endpoint.', 'gauge',
+      endpoints.map((endpoint) => `x_endpoint_sse_connections{endpoint_id="${escapeProm(endpoint.endpointId)}",base_url="${escapeProm(endpoint.baseUrl)}",stream="${endpoint.streamHealthy ? 'healthy' : 'down'}"} 1`));
+    put('x_endpoint_profiles', 'Profiles sharing an upstream endpoint.', 'gauge',
+      endpoints.map((endpoint) => `x_endpoint_profiles{endpoint_id="${escapeProm(endpoint.endpointId)}"} ${endpoint.profiles.length}`));
+    put('x_events_received_total', 'Upstream agent events received.', 'counter', [
+      `x_events_received_total ${eventStats.received}`,
+    ]);
+    put('x_events_deduped_total', 'Upstream agent events dropped by event-id de-duplication.', 'counter', [
+      `x_events_deduped_total ${eventStats.deduped}`,
+    ]);
+    const turnMetrics = this.options.sessions.turnMetrics();
+    put('x_local_draft_diverged_total', 'Finalized assistant text differed in length from the local draft.', 'counter', [
+      `x_local_draft_diverged_total ${turnMetrics.localDraftDiverged}`,
+    ]);
     return `${lines.join('\n')}\n`;
   }
 

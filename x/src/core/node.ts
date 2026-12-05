@@ -53,6 +53,7 @@ export interface XNode {
 export function createXNode(config: XConfig, options: XNodeOptions): XNode {
   const logger = options.logger ?? createLogger();
   const pool = new AgentPool({
+    nodeId: config.nodeId,
     profiles: config.profiles,
     globalConcurrency: config.maxGlobalConcurrency,
     logger,
@@ -172,7 +173,7 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
       logger.info('peer ready', { peerId });
     },
     logger,
-    localCapabilities: () => pool.localCapabilities(),
+    localCapabilities: () => pool.localCapabilities().map((entry) => ({ ...entry, nodeId: config.nodeId })),
     onMessage: async (envelope, link) => {
       if (envelope.type === 'capability.update') {
         const payload = envelope.payload as { version: number; entries: CapabilityEntry[] };

@@ -16,6 +16,8 @@ export interface AgentInstanceConfig {
   tags: string[];
   model?: string;
   maxConcurrency: number;
+  endpointId?: string;
+  endpointMaxConcurrency?: number;
   enabled: boolean;
 }
 
@@ -36,6 +38,8 @@ export interface AgentProfileConfig {
   workdir?: string;
   tags: string[];
   maxConcurrency: number;
+  endpointId?: string;
+  endpointMaxConcurrency?: number;
   prompt?: string;
   readOnly?: boolean;
   enabled: boolean;
@@ -255,6 +259,8 @@ const agentsFileSchema = z.object({
       tags: z.array(z.string()).default([]),
       model: z.string().optional(),
       maxConcurrency: z.number().int().positive().default(1),
+      endpointId: z.string().min(1).optional(),
+      endpointMaxConcurrency: z.number().int().positive().optional(),
       enabled: z.boolean().default(true),
     }),
   ),
@@ -302,6 +308,8 @@ export const profilesFileSchema = z.object({
       workdir: z.string().optional(),
       tags: z.array(z.string()).default([]),
       maxConcurrency: z.number().int().positive().default(1),
+      endpointId: z.string().min(1).optional(),
+      endpointMaxConcurrency: z.number().int().positive().optional(),
       prompt: z.string().optional(),
       readOnly: z.boolean().optional(),
       internal: z.boolean().optional(),
@@ -323,6 +331,8 @@ export function deriveProfiles(agents: AgentInstanceConfig[]): AgentProfileConfi
     workdir: agent.workdir,
     tags: agent.tags,
     maxConcurrency: agent.maxConcurrency,
+    endpointId: agent.endpointId,
+    endpointMaxConcurrency: agent.endpointMaxConcurrency,
     enabled: agent.enabled,
   }));
 }
@@ -464,6 +474,8 @@ function buildBuiltinDecisionProfile(
     workdir: current?.workdir,
     tags: current ? [...current.tags] : [...BUILTIN_DECISION_TAGS],
     maxConcurrency: current?.maxConcurrency ?? 1,
+    endpointId: current?.endpointId,
+    endpointMaxConcurrency: current?.endpointMaxConcurrency,
     internal: current?.internal ?? true,
     readOnly: current?.readOnly ?? true,
     enabled: current?.enabled ?? true,

@@ -42,6 +42,21 @@ describe('turn runtime', () => {
     });
   });
 
+  it('replaces a divergent snapshot instead of appending it', () => {
+    const turn = runtime();
+    turn.observePart({ messageId: 'm1', partId: 'p1', kind: 'text', text: 'Hello' });
+    expect(turn.observePart({ messageId: 'm1', partId: 'p1', kind: 'text', text: 'Hi' })).toBe('');
+    expect(turn.partText('m1', 'p1')).toBe('Hi');
+    expect(turn.result().text).toBe('Hi');
+  });
+
+  it('ignores a replayed identical snapshot', () => {
+    const turn = runtime();
+    turn.observePart({ messageId: 'm1', partId: 'p1', kind: 'text', text: 'Hello' });
+    expect(turn.observePart({ messageId: 'm1', partId: 'p1', kind: 'text', text: 'Hello' })).toBe('');
+    expect(turn.result().text).toBe('Hello');
+  });
+
   it('prefers a longer snapshot over a partial streamed final message', () => {
     const turn = runtime();
     turn.observePart({ messageId: 'm1', partId: 'p1', kind: 'text', text: 'short' });

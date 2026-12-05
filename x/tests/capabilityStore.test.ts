@@ -32,9 +32,14 @@ describe('capability store', () => {
     open.push(db);
     const store = new Store(db);
     store.capabilities.replaceSource('local', [entry()]);
-    store.capabilities.replaceSource('peer', [entry('x-b')], 'x-b');
+    store.capabilities.replaceSource(
+      'peer',
+      [{ ...entry('x-b'), endpointId: 'ep-1', nodeId: 'x-b' }],
+      'x-b',
+    );
     store.capabilities.replaceSource('peer', [entry('x-c')], 'x-c');
     expect(store.capabilities.list()).toHaveLength(3);
+    expect(store.capabilities.list().find((item) => item.peerId === 'x-b')).toMatchObject({ endpointId: 'ep-1', nodeId: 'x-b' });
     expect(store.capabilities.list().map((item) => item.peerId ?? 'local').sort()).toEqual(['local', 'x-b', 'x-c']);
     store.capabilities.removePeer('x-b');
     expect(store.capabilities.list()).toHaveLength(2);

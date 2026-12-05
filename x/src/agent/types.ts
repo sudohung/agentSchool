@@ -4,6 +4,8 @@ export type AgentSessionState = 'running' | 'idle' | 'error' | 'missing' | 'unkn
 
 export interface AgentEvent {
   type: string;
+  /** Upstream event id, when the provider exposes one (used to drop replayed duplicates). */
+  id?: string;
   properties?: Record<string, unknown>;
 }
 

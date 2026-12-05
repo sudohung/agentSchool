@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS capabilities (
   peer_id TEXT NOT NULL DEFAULT '',
   agent_id TEXT NOT NULL,
   instance_id TEXT NOT NULL,
+  endpoint_id TEXT,
+  node_id TEXT,
   tags TEXT NOT NULL,
   model TEXT,
   max_concurrency INTEGER NOT NULL DEFAULT 1,
@@ -316,6 +318,7 @@ export function openDatabase(path: string): Database {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
   ensureCapabilitiesSchema(db);
+  ensureCapabilityEndpointColumns(db);
   ensureColumns(db);
   ensureInteractionSchema(db);
   ensureMessageSchema(db);
@@ -446,6 +449,21 @@ FROM capabilities;`);
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     throw error;
+  }
+}
+
+function ensureCapabilityEndpointColumns(db: Database): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(capabilities)').all() as Record<string, unknown>[]).map((row) => String(row.name)),
+  );
+  const additions: [string, string][] = [
+    ['endpoint_id', 'TEXT'],
+    ['node_id', 'TEXT'],
+  ];
+  for (const [name, definition] of additions) {
+    if (!columns.has(name)) {
+      db.exec(`ALTER TABLE capabilities ADD COLUMN ${name} ${definition}`);
+    }
   }
 }
 

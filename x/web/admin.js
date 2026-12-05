@@ -361,9 +361,11 @@ async function renderTopology(data) {
   const pool = data.pool || {};
   const localAgents = data.localAgents || [];
   const localInstances = data.localInstances || [];
+  const endpoints = data.endpoints || [];
+  const useEndpoints = endpoints.length > 0;
   const peers = data.peers || [];
-  const meta = `接入端 ${access.websocketClients ?? 0} WS · 本地 Profile ${localAgents.length} 个 · opencode 实例 ${localInstances.length} 个 · Peer ${peers.length} 个 · 远端 Agent ${peers.reduce((sum, peer) => sum + (peer.agents || []).length, 0)} 个`;
-  const signature = JSON.stringify({ node, access, pool, localAgents, localInstances, peers });
+  const meta = `接入端 ${access.websocketClients ?? 0} WS · 本地 Profile ${localAgents.length} 个 · Endpoint ${endpoints.length || localInstances.length} 个 · Peer ${peers.length} 个 · 远端 Agent ${peers.reduce((sum, peer) => sum + (peer.agents || []).length, 0)} 个`;
+  const signature = JSON.stringify({ node, access, pool, localAgents, localInstances, endpoints, peers });
   if (signature === topologySignature) {
     $('topologyMeta').textContent = meta;
     return;
@@ -381,21 +383,35 @@ async function renderTopology(data) {
   lines.push(`  POOL["Agent 池<br/>profiles ${label(pool.profiles ?? localAgents.length)}<br/>healthy ${label(pool.healthy ?? 0)} · active ${label(pool.active ?? 0)} · queued ${label(pool.queued ?? 0)}"]`);
   lines.push('  X --> POOL');
 
-  const instances = localInstances.length > 0
-    ? localInstances
-    : Object.values(localAgents.reduce((acc, agent) => {
-        const key = agent.instanceId || agent.id;
-        acc[key] ||= { instanceId: key, baseUrl: agent.baseUrl, healthy: agent.healthy, active: 0, queued: 0, profiles: [] };
-        acc[key].profiles.push(agent);
-        acc[key].active += agent.active ?? 0;
-        acc[key].queued += agent.queued ?? 0;
-        return acc;
-      }, {}));
-  if (instances.length > 0) lines.push('  subgraph INSTANCES["本机 opencode 实例"]');
+  const instances = useEndpoints
+    ? endpoints.map((endpoint) => ({
+        instanceId: endpoint.endpointId,
+        endpointId: endpoint.endpointId,
+        baseUrl: endpoint.baseUrl,
+        healthy: endpoint.healthy,
+        streamHealthy: endpoint.streamHealthy,
+        active: endpoint.active,
+        queued: endpoint.queued,
+        maxConcurrency: endpoint.maxConcurrency,
+        profiles: endpoint.profiles || [],
+      }))
+    : localInstances.length > 0
+      ? localInstances
+      : Object.values(localAgents.reduce((acc, agent) => {
+          const key = agent.instanceId || agent.id;
+          acc[key] ||= { instanceId: key, baseUrl: agent.baseUrl, healthy: agent.healthy, active: 0, queued: 0, profiles: [] };
+          acc[key].profiles.push(agent);
+          acc[key].active += agent.active ?? 0;
+          acc[key].queued += agent.queued ?? 0;
+          return acc;
+        }, {}));
+  if (instances.length > 0) lines.push('  subgraph INSTANCES["本机上游 Endpoint"]');
   for (const instance of instances) {
     const id = safe(`instance_${instance.instanceId}`);
     const health = instance.healthy === false ? 'down' : instance.healthy === true ? 'healthy' : 'unknown';
-    lines.push(`    ${id}["${label(instance.instanceId)}<br/>${label(instance.baseUrl)}<br/>${label(health)} · active ${label(instance.active ?? 0)} · queued ${label(instance.queued ?? 0)}"]`);
+    const stream = instance.streamHealthy === true ? 'stream healthy' : instance.streamHealthy === false ? 'stream down' : '';
+    const profileCount = Array.isArray(instance.profiles) ? instance.profiles.length : 0;
+    lines.push(`    ${id}["${label(instance.instanceId)}<br/>${label(instance.baseUrl)}<br/>${label(health)}${stream ? ' · ' + label(stream) : ''}<br/>profiles ${label(profileCount)} · active ${label(instance.active ?? 0)} · queued ${label(instance.queued ?? 0)}"]`);
   }
   if (instances.length > 0) lines.push('  end');
   for (const instance of instances) {
@@ -414,7 +430,8 @@ async function renderTopology(data) {
   if (localAgents.length > 0) lines.push('  end');
   for (const agent of localAgents) {
     const profileId = safe(`local_${agent.id}`);
-    const instanceId = safe(`instance_${agent.instanceId || agent.id}`);
+    const instanceKey = useEndpoints ? (agent.endpointId || agent.instanceId || agent.id) : (agent.instanceId || agent.id);
+    const instanceId = safe(`instance_${instanceKey}`);
     lines.push(`  ${instanceId} --> ${profileId}`);
   }
 

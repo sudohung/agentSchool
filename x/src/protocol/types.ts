@@ -60,6 +60,8 @@ export interface Envelope<T = unknown> {
 export interface CapabilityEntry {
   agentId: string;
   instanceId: string;
+  endpointId?: string;
+  nodeId?: string;
   tags: string[];
   model?: string;
   maxConcurrency: number;

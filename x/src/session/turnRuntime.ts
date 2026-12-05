@@ -207,17 +207,19 @@ export class TurnRuntime implements TurnScope {
     }
     const partKey = `${input.messageId}:${input.partId}`;
     const previous = parts.get(input.partId)?.text ?? this.partTexts.get(partKey) ?? '';
-    const cumulative = input.delta
-      ? previous + full
-      : full.startsWith(previous)
-        ? full
-        : full;
-    const delta = input.delta
-      ? full
-      : cumulative.startsWith(previous)
-        ? cumulative.slice(previous.length)
-        : cumulative;
-    if (!delta) return '';
+    let cumulative: string;
+    let delta: string;
+    if (input.delta) {
+      cumulative = previous + full;
+      delta = full;
+    } else {
+      // v1/part snapshots are authoritative full text. Never append a
+      // snapshot that does not extend the previous value; that is the path
+      // that produced duplicated "A A B B" streams.
+      cumulative = full;
+      delta = full.startsWith(previous) ? full.slice(previous.length) : '';
+    }
+    if (!delta && cumulative === previous) return '';
     const part: TurnPart = {
       messageId: input.messageId,
       partId: input.partId,
@@ -227,11 +229,34 @@ export class TurnRuntime implements TurnScope {
     parts.set(input.partId, part);
     this.partTexts.set(partKey, cumulative);
     if (input.kind === 'reasoning') {
-      this.reasoningText += delta;
-    } else {
+      if (delta) this.reasoningText += delta;
+      else if (!input.delta) this.reasoningText = this.recomputeReasoning();
+    } else if (delta) {
       this.finalText += delta;
+    } else if (!input.delta) {
+      this.finalText = this.recomputeText();
     }
     return delta;
+  }
+
+  private recomputeText(): string {
+    const chunks: string[] = [];
+    for (const parts of this.messageParts.values()) {
+      for (const part of parts.values()) {
+        if (part.kind === 'text' && part.text) chunks.push(part.text);
+      }
+    }
+    return chunks.join('');
+  }
+
+  private recomputeReasoning(): string {
+    const chunks: string[] = [];
+    for (const parts of this.messageParts.values()) {
+      for (const part of parts.values()) {
+        if (part.kind === 'reasoning' && part.text) chunks.push(part.text);
+      }
+    }
+    return chunks.join('');
   }
 
   observeMessageFinish(messageId: string, finish: string | undefined): void {

@@ -14,6 +14,7 @@ import type { SessionChannel, SessionRecord, SessionStatus, StoredMessage, Store
 import type { BindingsConfig, PeerPolicy, TransportConfig } from '../config/config';
 import { DEFAULT_BINDINGS, resolveTransport } from '../config/config';
 import { ChunkBatcher } from './chunkBatcher';
+import { chooseFinalizedText } from './finalizeText';
 import { sha256Hex } from '../store/turnOutputStore';
 import { InteractionManager, type InteractionView } from './interactionManager';
 import { TurnRuntime, type TurnScope, type TurnSnapshotObservation } from './turnRuntime';
@@ -109,6 +110,7 @@ interface Execution {
   upstreamSessionId?: string;
   agentSessionId: string;
   instanceId: string;
+  endpointId?: string;
   profileId: string;
   client: AgentClient;
   lease: Lease;
@@ -231,6 +233,7 @@ export class SessionManager {
   private readonly batches = new Map<string, ChunkBatcher>();
   private readonly acquireAborts = new Map<string, AbortController>();
   private readonly drafts = new Map<string, AssistantDraft>();
+  private localDraftDiverged = 0;
   private readonly recentTerminals = new Map<string, {
     sessionId: string;
     turnId: string;
@@ -432,6 +435,10 @@ export class SessionManager {
       enabled: this.bindingsConfig.enabled,
       multi: this.bindingsConfig.multi,
     };
+  }
+
+  turnMetrics(): { localDraftDiverged: number } {
+    return { localDraftDiverged: this.localDraftDiverged };
   }
 
   async releaseBinding(bindingId: string): Promise<void> {
@@ -2326,13 +2333,29 @@ export class SessionManager {
     text: string,
     status: StoredMessage['status'] = 'done',
     sourceMessageId?: string,
+    textHash?: string,
   ): string {
     const key = this.draftKey(sessionId, turnId);
     const draft = this.drafts.get(key);
     if (draft) {
       if (draft.timer) clearTimeout(draft.timer);
       this.drafts.delete(key);
-      const content = text.length >= draft.text.length ? text : draft.text;
+      const decided = chooseFinalizedText({
+        draftText: draft.text,
+        finalText: text,
+        textHash,
+      });
+      if (decided.diverged) {
+        this.localDraftDiverged += 1;
+        this.log.warn('local draft diverged from finalized text', {
+          sessionId,
+          turnId,
+          draftLength: draft.text.length,
+          finalLength: text.length,
+          authoritative: decided.authoritative,
+        });
+      }
+      const content = decided.text;
       this.options.store.messages.updateContent(draft.message.id, {
         content,
         status,
@@ -3582,6 +3605,7 @@ export class SessionManager {
       payload.text,
       'done',
       payload.sourceMessageId,
+      payload.textHash,
     );
     if (payload.bindingId) {
       const binding = this.bindingManager.get(payload.bindingId);
@@ -4339,6 +4363,7 @@ export class SessionManager {
       upstreamSessionId: input.upstreamSessionId,
       agentSessionId: input.agentSessionId,
       instanceId: input.instanceId,
+      endpointId: input.lease.endpointId,
       profileId: input.profileId,
       client: input.client,
       lease: input.lease,

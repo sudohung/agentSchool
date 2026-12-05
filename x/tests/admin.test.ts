@@ -213,6 +213,8 @@ describe('admin topology API', () => {
       pool: { profiles: number };
       localAgents: { id: string }[];
       localInstances: { instanceId: string; profiles: unknown[] }[];
+      endpoints: { endpointId: string; profiles: string[]; streamHealthy: boolean }[];
+      eventHub: { endpoints: number; received: number };
       peers: unknown[];
     };
     expect(body.node.id).toBe('x-topology');
@@ -222,6 +224,8 @@ describe('admin topology API', () => {
     expect(body.pool.profiles).toBeGreaterThan(0);
     expect(body.localAgents.map((agent) => agent.id)).toContain('oc-1');
     expect(body.localInstances.some((instance) => instance.instanceId === 'oc-1')).toBe(true);
+    expect(body.endpoints.some((endpoint) => endpoint.profiles.includes('oc-1'))).toBe(true);
+    expect(body.eventHub.endpoints).toBeGreaterThanOrEqual(1);
     expect(body.peers).toEqual([]);
   });
 });
