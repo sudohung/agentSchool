@@ -145,6 +145,8 @@ export class GoalJudge implements GoalJudgeLike {
       let finalText = '';
       let idle = false;
       let failure = '';
+      let interactionError = '';
+      let rejectAction: Promise<void> | undefined;
       const done = new Promise<void>((resolve) => {
         unsubscribe = this.options.pool.onEvent((event) => {
           if (eventSessionId(event) !== sessionId) return;
@@ -160,6 +162,19 @@ export class GoalJudge implements GoalJudgeLike {
           } else if (event.type === 'session.idle') {
             idle = true;
             resolve();
+          } else if (event.type === 'permission.asked') {
+            const properties = event.properties ?? {};
+            const permissionId = String(properties.id ?? properties.permissionID ?? '');
+            interactionError = 'JUDGE_PERMISSION_REQUESTED';
+            if (permissionId && sessionId && lease) {
+              rejectAction = lease.client.replyPermission(sessionId, permissionId, 'reject').catch((error) => {
+                this.log.warn('judge permission auto-reject failed', errorFields(error));
+              });
+            }
+            resolve();
+          } else if (event.type === 'question.asked') {
+            interactionError = 'JUDGE_QUESTION_ASKED';
+            resolve();
           } else if (event.type === 'session.error') {
             const properties = event.properties ?? {};
             const message = typeof properties.message === 'string'
@@ -174,10 +189,14 @@ export class GoalJudge implements GoalJudgeLike {
       await lease.client.prompt(sessionId, `${JUDGE_SYSTEM_HINT}\n\n${prompt}`);
       await Promise.race([done, delay(config.timeoutMs)]);
 
+      if (interactionError) {
+        await rejectAction;
+        throw new Error(`JUDGE_INTERACTION_UNEXPECTED:${interactionError}`);
+      }
       if (!idle && !finalText && !failure) {
         throw new Error('JUDGE_TIMEOUT');
       }
-      if (failure && !finalText) {
+      if (failure) {
         throw new Error(failure);
       }
       if (!finalText.trim()) {

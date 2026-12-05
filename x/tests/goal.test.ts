@@ -285,6 +285,72 @@ describe('goal loop', () => {
     expect(captured?.executionTimeoutMs).toBe(65_000);
   }, 30000);
 
+
+  it('auto-rejects judge permission requests and fails fast', async () => {
+    const worker = await startFakeOpencode({ chunks: ['结果'] });
+    const judge = await startFakeOpencode({
+      chunks: ['{"dimensions":{"coverage":90,"correctness":90,"completeness":90,"quality":90,"evidence":90}}'],
+      emitPermission: true,
+    });
+    cleanups.push(() => worker.close(), () => judge.close());
+    const dir = mkdtempSync(join(tmpdir(), 'x-goal-judge-perm-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const db = openDatabase(':memory:');
+    cleanups.push(() => closeDatabase(db));
+    const store = new Store(db);
+    const goalConfigs = setupGoalStore(dir, { maxRounds: 1, roundTimeoutMs: 5000 });
+    const node = createXNode(buildConfig(dir, worker.url, judge.url), {
+      store,
+      logger: silentLogger,
+      goalConfigStore: goalConfigs,
+    });
+    cleanups.push(() => node.stop());
+    node.start();
+    await waitFor(() => worker.eventClientCount() > 0 && judge.eventClientCount() > 0, 5000, 'event streams');
+
+    const session = node.sessions.createSession({ title: 'judge permission', channel: 'web', tags: ['work'] });
+    const startedAt = Date.now();
+    const view = await node.goals.start({ sessionId: session.id, goal: '权限测试' });
+    await waitFor(() => ['exhausted', 'failed'].includes(node.goals.get(view.id)?.status || ''), 10000, 'goal failed fast');
+    expect(Date.now() - startedAt).toBeLessThan(5000);
+    expect(judge.permissions.some((item) => item.response === 'reject')).toBe(true);
+    expect(judge.aborted.length).toBeGreaterThan(0);
+  }, 30000);
+
+  it('fails fast when the planner asks a question', async () => {
+    const worker = await startFakeOpencode({ chunks: ['结果'] });
+    const planner = await startFakeOpencode({ chunks: ['{}'], emitQuestion: true });
+    cleanups.push(() => worker.close(), () => planner.close());
+    const dir = mkdtempSync(join(tmpdir(), 'x-goal-planner-question-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const db = openDatabase(':memory:');
+    cleanups.push(() => closeDatabase(db));
+    const store = new Store(db);
+    const goalConfigs = setupGoalStore(dir, {
+      subgoals: {
+        ...DEFAULT_GOAL_CONFIG.subgoals,
+        planner: { profileId: 'judge', model: '', timeoutMs: 5000 },
+        onPlannerError: 'fail',
+      },
+    });
+    const node = createXNode(buildConfig(dir, worker.url, planner.url), {
+      store,
+      logger: silentLogger,
+      goalConfigStore: goalConfigs,
+    });
+    cleanups.push(() => node.stop());
+    node.start();
+    await waitFor(() => worker.eventClientCount() > 0 && planner.eventClientCount() > 0, 5000, 'event streams');
+
+    const session = node.sessions.createSession({ title: 'planner question', channel: 'web', tags: ['work'] });
+    const startedAt = Date.now();
+    const view = await node.goals.start({ sessionId: session.id, goal: '拆解权限测试', decompose: true });
+    await waitFor(() => node.goals.get(view.id)?.status === 'failed', 10000, 'planner failed fast');
+    expect(Date.now() - startedAt).toBeLessThan(5000);
+    expect(worker.prompts).toHaveLength(0);
+    expect(planner.aborted.length).toBeGreaterThan(0);
+  }, 30000);
+
   it('splits a goal, confirms each subgoal, and executes them sequentially', async () => {
     const worker = await startFakeOpencode({ chunks: ['结果'] });
     cleanups.push(() => worker.close());

@@ -112,6 +112,8 @@ export class GoalPlanner implements GoalPlannerLike {
       const texts = new Map<string, string>();
       let idle = false;
       let failure = '';
+      let interactionError = '';
+      let rejectAction: Promise<void> | undefined;
       const done = new Promise<void>((resolve) => {
         unsubscribe = this.options.pool.onEvent((event) => {
           if (eventSessionId(event) !== sessionId) return;
@@ -126,6 +128,19 @@ export class GoalPlanner implements GoalPlannerLike {
           } else if (event.type === 'session.idle') {
             idle = true;
             resolve();
+          } else if (event.type === 'permission.asked') {
+            const properties = event.properties ?? {};
+            const permissionId = String(properties.id ?? properties.permissionID ?? '');
+            interactionError = 'PLANNER_PERMISSION_REQUESTED';
+            if (permissionId && sessionId && lease) {
+              rejectAction = lease.client.replyPermission(sessionId, permissionId, 'reject').catch((error) => {
+                this.log.warn('planner permission auto-reject failed', errorFields(error));
+              });
+            }
+            resolve();
+          } else if (event.type === 'question.asked') {
+            interactionError = 'PLANNER_QUESTION_ASKED';
+            resolve();
           } else if (event.type === 'session.error') {
             const properties = event.properties ?? {};
             const message = typeof properties.message === 'string'
@@ -138,8 +153,12 @@ export class GoalPlanner implements GoalPlannerLike {
       });
       await lease.client.prompt(sessionId, `${PLANNER_SYSTEM_HINT}\n\n${prompt}`);
       await Promise.race([done, delay(config.timeoutMs)]);
+      if (interactionError) {
+        await rejectAction;
+        throw new Error(`PLANNER_INTERACTION_UNEXPECTED:${interactionError}`);
+      }
       if (!idle && !text && !failure) throw new Error('PLANNER_TIMEOUT');
-      if (failure && !text) throw new Error(failure);
+      if (failure) throw new Error(failure);
       if (!text.trim()) throw new Error('PLANNER_EMPTY');
       return text.trim();
     } finally {
