@@ -461,6 +461,97 @@ describe('goal loop', () => {
     expect(judgeInputs).toEqual(['子目标一', '子目标一', '子目标二']);
   }, 30000);
 
+  it('skips an exhausted subgoal when allowSkip is enabled and continues with the next', async () => {
+    const worker = await startFakeOpencode({ chunks: ['结果'] });
+    cleanups.push(() => worker.close());
+    const dir = mkdtempSync(join(tmpdir(), 'x-goal-skip-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const db = openDatabase(':memory:');
+    cleanups.push(() => closeDatabase(db));
+    const store = new Store(db);
+    const goalConfigs = setupGoalStore(dir, {
+      maxRounds: 10,
+      subgoals: {
+        ...DEFAULT_GOAL_CONFIG.subgoals,
+        planner: { profileId: 'judge', model: '', timeoutMs: 5000 },
+        allowSkip: true,
+        maxRoundsPerSubgoal: 1,
+      },
+    });
+    const node = createXNode(buildConfig(dir, worker.url, 'http://127.0.0.1:1'), {
+      store,
+      logger: silentLogger,
+      goalConfigStore: goalConfigs,
+    });
+    cleanups.push(() => node.stop());
+
+    const planner: GoalPlannerLike = {
+      async plan() {
+        return {
+          summary: '拆成两个子目标',
+          subgoals: [
+            { seq: 1, title: '子目标一', description: '实现 A', acceptance: ['A 可运行'], questions: [], dependsOn: [] },
+            { seq: 2, title: '子目标二', description: '实现 B', acceptance: ['B 可运行'], questions: [], dependsOn: [1] },
+          ],
+          risks: [],
+        };
+      },
+    };
+    const scores = [60, 90];
+    const judgeInputs: string[] = [];
+    const judge: GoalJudgeLike = {
+      async evaluate(input) {
+        judgeInputs.push(input.subgoal?.title ?? '');
+        const score = scores.shift() ?? 90;
+        return {
+          verdict: {
+            score,
+            passed: score >= 80,
+            dimensions: { coverage: score, correctness: score, completeness: score, quality: score, evidence: score },
+            summary: score >= 80 ? '通过' : '未通过',
+            reasons: score >= 80 ? [] : ['未完成'],
+            missing: [],
+            nextActions: [],
+          },
+          raw: '',
+          attempts: 1,
+        };
+      },
+    };
+    const manager = new GoalManager({
+      nodeId: 'x-goal-skip',
+      sessions: node.sessions,
+      pool: node.pool,
+      store,
+      configStore: goalConfigs,
+      judge,
+      planner,
+      logger: silentLogger,
+    });
+    cleanups.push(() => manager.stop());
+    node.start();
+    await waitFor(() => worker.eventClientCount() > 0, 5000, 'worker stream');
+
+    const session = node.sessions.createSession({ title: 'skip subgoal', channel: 'web', tags: ['work'] });
+    const view = await manager.start({ sessionId: session.id, goal: '实现 A 和 B', decompose: true });
+    expect(manager.get(view.id)?.allowSkip).toBe(true);
+    await waitFor(() => manager.get(view.id)?.status === 'clarifying', 5000, 'clarifying');
+    const draft = manager.getDetail(view.id)!;
+    await manager.confirmSubgoal({ goalId: view.id, subgoalId: draft.subgoals[0].id, answers: {} });
+    await manager.confirmSubgoal({ goalId: view.id, subgoalId: draft.subgoals[1].id, answers: {} });
+
+    await waitFor(() => manager.get(view.id)?.status === 'exhausted', 15000, 'first subgoal exhausted');
+    const exhausted = manager.getDetail(view.id)!;
+    expect(exhausted.subgoals.map((item) => item.status)).toEqual(['exhausted', 'confirmed']);
+
+    const skipped = manager.skipSubgoal(view.id, exhausted.subgoals[0].id);
+    expect(['pending', 'running']).toContain(skipped.status);
+    await waitFor(() => manager.get(view.id)?.status === 'passed', 15000, 'second subgoal passed');
+    const detail = manager.getDetail(view.id)!;
+    expect(detail.subgoals.map((item) => item.status)).toEqual(['skipped', 'passed']);
+    expect(judgeInputs).toEqual(['子目标一', '子目标二']);
+  }, 30000);
+
   it('resumes an older exhausted goal and makes it the session latest goal', async () => {
     const worker = await startFakeOpencode({ chunks: ['结果'] });
     cleanups.push(() => worker.close());

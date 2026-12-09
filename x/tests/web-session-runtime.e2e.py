@@ -427,6 +427,28 @@ async def main():
             await page.wait_for_function("window.__sent.some((m) => m.type === 'goal_subgoal_confirm' && m.answers?.q1 === 'x')")
             results.append('subgoal clarify panel submits confirmation answers')
 
+            # 10.1 子目标耗尽：allowSkip 开启时显示“跳过子目标”并可提交
+            skip_session = await page.evaluate("""async () => (await api('/api/sessions', { method: 'POST', body: JSON.stringify({ title: 'subgoal skip probe' }) })).session""")
+            skip_id = skip_session['id']
+            await page.evaluate("""(sid) => {
+              window.__mock.goals[sid] = [{
+                id: 'g-skip-' + sid, sessionId: sid, goal: '跳过子目标测试', mode: 'subgoals',
+                status: 'exhausted', round: 1, maxRounds: 10, strictness: 3, strictnessLabel: '标准',
+                threshold: 80, bestScore: 60, bestRound: 1, subgoalTotal: 2, subgoalPassed: 0,
+                currentSubgoalId: 'sg-1', currentSubgoalSeq: 1, allowSkip: true, updatedAt: Date.now(),
+                subgoals: [
+                  { id: 'sg-1', goalId: 'g-skip-' + sid, seq: 1, title: '子目标一', description: '实现 A', acceptance: [], questions: [], answers: {}, notes: '', status: 'exhausted', rounds: 1, maxRounds: 1, bestScore: 60, roundBudgetLeft: 0 },
+                  { id: 'sg-2', goalId: 'g-skip-' + sid, seq: 2, title: '子目标二', description: '实现 B', acceptance: [], questions: [], answers: {}, notes: '', status: 'confirmed', rounds: 0, maxRounds: 1, bestScore: -1, roundBudgetLeft: 1 }
+                ]
+              }];
+            }""", skip_id)
+            await page.evaluate("void selectSession(%s, { force: true })" % json.dumps(skip_id))
+            await page.wait_for_function("document.querySelector('#goalSkipBtn') && !document.querySelector('#goalSkipBtn').classList.contains('hidden')")
+            await page.evaluate("window.confirm = () => true")
+            await page.click('#goalSkipBtn')
+            await page.wait_for_function("window.__sent.some((m) => m.type === 'goal_subgoal_skip' && m.goalId === 'g-skip-' + %s && m.subgoalId === 'sg-1')" % json.dumps(skip_id))
+            results.append('subgoal skip button submits skip action when allowSkip is enabled')
+
             # 小屏可通过顶部“会话”按钮打开侧栏并切换范围
             await page.set_viewport_size({'width': 390, 'height': 800})
             assert await page.locator('#sessionList').is_visible()

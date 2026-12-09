@@ -1195,6 +1195,8 @@ export class GoalManager {
       currentSubgoalSeq: record.currentSubgoalSeq,
       subgoalTotal: subgoals.length,
       subgoalPassed: subgoals.filter((subgoal) => subgoal.status === 'passed' || subgoal.status === 'skipped').length,
+      // 历史目标（创建于 subgoals 配置引入之前）的 configSnapshot 没有 subgoals 字段，必须容错
+      allowSkip: record.configSnapshot.subgoals?.allowSkip ?? false,
       subgoals,
       error: record.error,
       createdAt: record.createdAt,

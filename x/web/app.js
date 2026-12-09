@@ -815,6 +815,26 @@ function isGoalActive(goal) {
   return Boolean(goal && !GOAL_TERMINAL_STATUSES.has(goal.status));
 }
 
+function currentSubgoalOf(goal) {
+  const subgoals = Array.isArray(goal?.subgoals) ? goal.subgoals : [];
+  if (goal?.currentSubgoalId) {
+    const byId = subgoals.find((item) => item.id === goal.currentSubgoalId);
+    if (byId) return byId;
+  }
+  if (goal?.currentSubgoalSeq) {
+    return subgoals.find((item) => Number(item.seq) === Number(goal.currentSubgoalSeq)) || null;
+  }
+  return null;
+}
+
+function canSkipGoalSubgoal(goal) {
+  if (!goal || goal.mode !== 'subgoals' || isGoalActive(goal)) return false;
+  const allowSkip = goal.allowSkip === true || goal.config?.subgoals?.allowSkip === true;
+  if (!allowSkip) return false;
+  const subgoal = currentSubgoalOf(goal);
+  return Boolean(subgoal && ['confirmed', 'exhausted'].includes(subgoal.status));
+}
+
 function goalStrictnessText(goal) {
   const level = Number(goal?.strictness) || 0;
   return goal?.strictnessLabel || GOAL_STRICTNESS_LABELS[level] || `等级 ${level || '-'}`;
@@ -856,6 +876,12 @@ function renderGoalBar(runtimeArg) {
   const resumable = GOAL_RESUMABLE_STATUSES.has(goal.status);
   $('goalCancelBtn').classList.toggle('hidden', !active);
   $('goalResumeBtn').classList.toggle('hidden', !resumable);
+  const skip = canSkipGoalSubgoal(goal);
+  $('goalSkipBtn').classList.toggle('hidden', !skip);
+  if (skip) {
+    const subgoal = currentSubgoalOf(goal);
+    $('goalSkipBtn').title = subgoal ? `跳过子目标 ${subgoal.seq}：${subgoal.title || ''}` : '跳过当前子目标';
+  }
   $('goalDetailsBtn').classList.toggle('hidden', !goal.id);
   $('goalHistoryBtn').classList.toggle('hidden', !goal.id);
   if (!active) $('goalDetails').classList.add('hidden');
@@ -1048,6 +1074,7 @@ const GOAL_HISTORY_TAG = {
   waiting_input: { text: '等待输入', cls: 'active' },
   judging: { text: '评审中', cls: 'active' },
   passed: { text: '已完成', cls: 'pass' },
+  skipped: { text: '已跳过', cls: 'resume' },
   exhausted: { text: '未达线 · 可继续', cls: 'resume' },
   failed: { text: '失败 · 可继续', cls: 'resume' },
   interrupted: { text: '中断 · 可继续', cls: 'resume' },
@@ -3659,6 +3686,15 @@ $('goalResumeBtn').onclick = () => {
   const goal = currentGoalForSession(state.currentSessionId);
   if (!goal?.id) return;
   send({ type: 'goal_resume', goalId: goal.id });
+};
+
+$('goalSkipBtn').onclick = () => {
+  const goal = currentGoalForSession(state.currentSessionId);
+  if (!goal?.id || !canSkipGoalSubgoal(goal)) return;
+  const subgoal = currentSubgoalOf(goal);
+  if (!subgoal?.id) return;
+  if (!confirm(`跳过子目标 ${subgoal.seq}：${subgoal.title || ''}？后续子目标会继续执行。`)) return;
+  send({ type: 'goal_subgoal_skip', goalId: goal.id, subgoalId: subgoal.id });
 };
 
 $('goalCancelBtn').onclick = () => {

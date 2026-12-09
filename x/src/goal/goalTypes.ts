@@ -244,6 +244,8 @@ export interface GoalView {
   currentSubgoalSeq: number;
   subgoalTotal: number;
   subgoalPassed: number;
+  /** 当前目标配置是否允许跳过子目标。 */
+  allowSkip: boolean;
   subgoals?: GoalSubgoalView[];
   error?: string;
   createdAt: number;

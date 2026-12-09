@@ -79,14 +79,29 @@ async function api(path, options = {}) {
   const data = await response.json().catch(() => ({}));
   if (response.status === 401) {
     forceAdminLogout();
-    throw new Error(data.error || '管理会话已过期，请重新登录');
+    const error = new Error(data.error || '管理会话已过期，请重新登录');
+    error.status = 401;
+    throw error;
   }
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  if (!response.ok) {
+    const error = new Error(data.error || `HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
 async function loadAll() {
-  await Promise.all([loadAdmin(), loadAgents(), loadTopology(), loadSecurity(), loadResources(), loadGoalConfig(), loadGoals()]);
+  const results = await Promise.allSettled([
+    loadAdmin(), loadAgents(), loadTopology(), loadSecurity(), loadResources(), loadGoalConfig(), loadGoals(),
+  ]);
+  const failures = results.filter((item) => item.status === 'rejected');
+  if (failures.length > 0) {
+    // 单个面板失败（4xx/5xx）不应把整个管理端踢回登录页，仅提示
+    const first = failures[0].reason;
+    if (!first || first.status !== 401) toast(`部分面板加载失败：${first?.message || first}`);
+    if (failures.length === results.length) throw first;
+  }
 }
 
 let totpSetupId = '';
@@ -1156,14 +1171,19 @@ async function boot() {
   scheduleAdminExpiry();
   try {
     await api('/api/admin/identity');
-    $('adminContent').classList.remove('hidden');
-    setupAdminNav();
-    await loadAll();
   } catch (error) {
-    adminStorageRemove('x-admin-token');
-    state.token = '';
-    location.replace('/');
+    // 只有真正的鉴权失败（401）才回登录页；其它错误保留会话并提示
+    if (error?.status === 401) {
+      adminStorageRemove('x-admin-token');
+      state.token = '';
+      location.replace('/');
+      return;
+    }
+    toast(error?.message || '身份信息加载失败');
   }
+  $('adminContent').classList.remove('hidden');
+  setupAdminNav();
+  await loadAll().catch((error) => toast(error?.message || '面板加载失败'));
 }
 
 window.addEventListener('storage', (event) => {
