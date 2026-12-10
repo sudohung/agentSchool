@@ -20,4 +20,12 @@ describe('WebSessionAdapter command mapping', () => {
       mode: 'queue',
     });
   });
+
+  it('maps goal_skip to goal.skip command', () => {
+    expect(commandFromWebMessage({ type: 'goal_skip', goalId: 'g1' })).toEqual({
+      type: 'goal.skip',
+      goalId: 'g1',
+    });
+    expect(() => commandFromWebMessage({ type: 'goal_skip' })).toThrow(/goalId/);
+  });
 });

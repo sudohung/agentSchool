@@ -83,6 +83,18 @@ describe('goal config and judge parsing', () => {
     expect(() => parseGoalConfig({ roundTimeoutMs: 10000, maxDurationMs: 1000 })).toThrow();
   });
 
+  it('caps maxRounds at 1000', () => {
+    expect(parseGoalConfig({ maxRounds: 1000 }).maxRounds).toBe(1000);
+    expect(() => parseGoalConfig({ maxRounds: 1001 })).toThrow();
+    expect(() => parseGoalConfig({ maxRounds: 0 })).toThrow();
+  });
+
+  it('caps subgoal rounds at 200', () => {
+    const config = parseGoalConfig({ subgoals: { maxRoundsPerSubgoal: 200 } });
+    expect(config.subgoals.maxRoundsPerSubgoal).toBe(200);
+    expect(() => parseGoalConfig({ subgoals: { maxRoundsPerSubgoal: 201 } })).toThrow();
+  });
+
   it('parses fenced judge JSON and aggregates dimensions', () => {
     const raw = '```json\n{"dimensions":{"coverage":90,"correctness":80,"completeness":70,"quality":60,"evidence":50},"summary":"ok"}\n```';
     const parsed = parseJudgeOutput(raw);

@@ -1,11 +1,12 @@
-import type { AgentEvent } from '../agent/types';
-import type { AgentPool, Lease } from '../pool/pool';
+import type { AgentPool } from '../pool/pool';
 import { errorFields, silentLogger, type Logger } from '../logger';
+import { runAgentOneShot } from './agentOneShot';
 import { buildJudgePrompt, buildJudgeRepairPrompt, type JudgeSubgoalContext } from './goalPrompts';
 import {
   GOAL_DIMENSIONS,
   GOAL_DIMENSION_WEIGHTS,
   type GoalDimension,
+  type GoalEvidenceStatus,
   type GoalJudgeConfig,
   type GoalStrictness,
   type GoalToolEvidence,
@@ -19,6 +20,8 @@ export interface JudgeEvaluateInput {
   supplement: string;
   result: string;
   evidence: GoalToolEvidence[];
+  /** 本轮工具证据采集状态，决定缺证据是否扣分。 */
+  evidenceStatus?: GoalEvidenceStatus;
   executor?: string;
   lastVerdict?: GoalVerdict;
   strictness: GoalStrictness;
@@ -78,10 +81,12 @@ export class GoalJudge implements GoalJudgeLike {
       supplement: input.supplement,
       result: input.result,
       evidence: input.evidence,
+      evidenceStatus: input.evidenceStatus,
       executor: input.executor,
       lastVerdict: input.lastVerdict,
       strictness: input.strictness,
       subgoal: input.subgoal,
+      template: input.config.template,
     });
 
     let lastError: Error | undefined;
@@ -123,93 +128,17 @@ export class GoalJudge implements GoalJudgeLike {
   }
 
   private async runJudge(input: JudgeEvaluateInput, prompt: string): Promise<string> {
-    const config = input.config;
-    let lease: Lease | undefined;
-    let sessionId: string | undefined;
-    let unsubscribe: (() => void) | undefined;
-    try {
-      lease = await this.options.pool.acquire({
-        profileId: config.profileId,
-        includeInternal: true,
-        timeoutMs: Math.min(30_000, config.timeoutMs),
-      });
-      const created = await lease.client.createSession({
-        title: `goal-judge-${input.goalId}-r${input.round}`,
-        model: config.model || lease.model,
-        agent: lease.agent,
-        directory: lease.workdir,
-      });
-      sessionId = created.id;
-
-      const texts = new Map<string, string>();
-      let finalText = '';
-      let idle = false;
-      let failure = '';
-      let interactionError = '';
-      let rejectAction: Promise<void> | undefined;
-      const done = new Promise<void>((resolve) => {
-        unsubscribe = this.options.pool.onEvent((event) => {
-          if (eventSessionId(event) !== sessionId) return;
-          if (event.type === 'message.part.updated') {
-            const part = (event.properties?.part ?? {}) as { id?: string; type?: string; text?: string };
-            if ((part.type === 'text' || part.type === 'reasoning') && typeof part.text === 'string') {
-              const partId = part.id ?? 'default';
-              const previous = texts.get(partId) ?? '';
-              const delta = part.text.startsWith(previous) ? part.text.slice(previous.length) : part.text;
-              texts.set(partId, part.text);
-              if (part.type === 'text' && delta) finalText += delta;
-            }
-          } else if (event.type === 'session.idle') {
-            idle = true;
-            resolve();
-          } else if (event.type === 'permission.asked') {
-            const properties = event.properties ?? {};
-            const permissionId = String(properties.id ?? properties.permissionID ?? '');
-            interactionError = 'JUDGE_PERMISSION_REQUESTED';
-            if (permissionId && sessionId && lease) {
-              rejectAction = lease.client.replyPermission(sessionId, permissionId, 'reject').catch((error) => {
-                this.log.warn('judge permission auto-reject failed', errorFields(error));
-              });
-            }
-            resolve();
-          } else if (event.type === 'question.asked') {
-            interactionError = 'JUDGE_QUESTION_ASKED';
-            resolve();
-          } else if (event.type === 'session.error') {
-            const properties = event.properties ?? {};
-            const message = typeof properties.message === 'string'
-              ? properties.message
-              : (properties.error as { message?: string } | undefined)?.message;
-            failure = message || 'judge session error';
-            resolve();
-          }
-        });
-      });
-
-      await lease.client.prompt(sessionId, `${JUDGE_SYSTEM_HINT}\n\n${prompt}`);
-      await Promise.race([done, delay(config.timeoutMs)]);
-
-      if (interactionError) {
-        await rejectAction;
-        throw new Error(`JUDGE_INTERACTION_UNEXPECTED:${interactionError}`);
-      }
-      if (!idle && !finalText && !failure) {
-        throw new Error('JUDGE_TIMEOUT');
-      }
-      if (failure) {
-        throw new Error(failure);
-      }
-      if (!finalText.trim()) {
-        throw new Error('JUDGE_EMPTY');
-      }
-      return finalText.trim();
-    } finally {
-      unsubscribe?.();
-      if (sessionId && lease) {
-        await lease.client.abort(sessionId).catch(() => undefined);
-      }
-      lease?.release();
-    }
+    return runAgentOneShot({
+      pool: this.options.pool,
+      profileId: input.config.profileId,
+      model: input.config.model,
+      timeoutMs: input.config.timeoutMs,
+      systemHint: JUDGE_SYSTEM_HINT,
+      prompt,
+      sessionTitle: `goal-judge-${input.goalId}-r${input.round}`,
+      errorPrefix: 'JUDGE',
+      logger: this.log,
+    });
   }
 }
 
@@ -307,19 +236,3 @@ function clampScore(value: unknown): number {
   return Math.min(100, Math.max(0, Math.round(numeric)));
 }
 
-function eventSessionId(event: AgentEvent): string | undefined {
-  const properties = event.properties ?? {};
-  const direct = properties.sessionID ?? properties.sessionId;
-  if (typeof direct === 'string') return direct;
-  const part = properties.part as { sessionID?: string; sessionId?: string } | undefined;
-  if (part && typeof part.sessionID === 'string') return part.sessionID;
-  if (part && typeof part.sessionId === 'string') return part.sessionId;
-  return undefined;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref?.();
-  });
-}

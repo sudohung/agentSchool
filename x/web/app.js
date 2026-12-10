@@ -875,6 +875,7 @@ function renderGoalBar(runtimeArg) {
   const active = isGoalActive(goal);
   const resumable = GOAL_RESUMABLE_STATUSES.has(goal.status);
   $('goalCancelBtn').classList.toggle('hidden', !active);
+  $('goalSkipGoalBtn').classList.toggle('hidden', !active);
   $('goalResumeBtn').classList.toggle('hidden', !resumable);
   const skip = canSkipGoalSubgoal(goal);
   $('goalSkipBtn').classList.toggle('hidden', !skip);
@@ -3695,6 +3696,13 @@ $('goalSkipBtn').onclick = () => {
   if (!subgoal?.id) return;
   if (!confirm(`跳过子目标 ${subgoal.seq}：${subgoal.title || ''}？后续子目标会继续执行。`)) return;
   send({ type: 'goal_subgoal_skip', goalId: goal.id, subgoalId: subgoal.id });
+};
+
+$('goalSkipGoalBtn').onclick = () => {
+  const goal = currentGoalForSession(state.currentSessionId);
+  if (!goal?.id || !isGoalActive(goal)) return;
+  if (!confirm('跳过当前目标？已产生的最佳结果会保留，之后可以直接发送下一个目标。')) return;
+  send({ type: 'goal_skip', goalId: goal.id });
 };
 
 $('goalCancelBtn').onclick = () => {

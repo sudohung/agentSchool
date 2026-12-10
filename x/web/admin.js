@@ -632,6 +632,63 @@ function goalIsActive(status) {
   return ['pending', 'running', 'waiting_input', 'judging'].includes(status);
 }
 
+const MODEL_DEFAULT_OPTION = '留空沿用 profile/实例默认模型';
+
+/**
+ * 评审/拆解模型下拉：候选来自所选 profile 对应 opencode 实例的模型列表。
+ *
+ * 先同步渲染「默认 + 当前值」，再异步补全候选，避免实例不可达时阻塞页面
+ * 或把用户已保存的模型值清空。
+ */
+async function loadModelOptions({ selectId, hintId, profileId, current = '' }) {
+  const select = $(selectId);
+  if (!select) return;
+  const hint = hintId ? $(hintId) : null;
+  select.innerHTML = '';
+  const fallback = document.createElement('option');
+  fallback.value = '';
+  fallback.textContent = MODEL_DEFAULT_OPTION;
+  select.appendChild(fallback);
+  if (current) {
+    const option = document.createElement('option');
+    option.value = current;
+    option.textContent = `${current}（当前配置）`;
+    select.appendChild(option);
+  }
+  select.value = current || '';
+  if (hint) hint.textContent = '';
+  if (!profileId) return;
+
+  try {
+    const data = await api('/api/admin/agents/catalog', {
+      method: 'POST',
+      body: JSON.stringify({ profileId }),
+    });
+    const models = data.models || [];
+    for (const model of models) {
+      const value = String(model.value || '');
+      if (!value || value === current) continue;
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = String(model.label || value);
+      select.appendChild(option);
+    }
+    select.value = current || '';
+    if (hint) {
+      hint.textContent = data.warning
+        ? `⚠️ ${data.warning}`
+        : `已加载 ${models.length} 个可选模型`;
+    }
+  } catch (error) {
+    const message = String(error.message || '');
+    if (hint) {
+      hint.textContent = /baseUrl/i.test(message)
+        ? '该 Agent 未配置实例地址，无法列出模型；可留空使用默认模型'
+        : `模型列表加载失败：${message}（保留当前配置值）`;
+    }
+  }
+}
+
 async function loadGoalConfig() {
   const data = await api('/api/admin/goal/config');
   goalConfigState = data;
@@ -653,7 +710,8 @@ async function loadGoalConfig() {
     profileSelect.appendChild(option);
   }
   profileSelect.value = judge.profileId || 'x-router';
-  $('goalJudgeModel').value = judge.model || '';
+  // 先同步设置当前值，候选异步补齐（实例不可达时不阻塞表单）
+  void loadModelOptions({ selectId: 'goalJudgeModel', hintId: 'goalJudgeModelHint', profileId: judge.profileId || 'x-router', current: judge.model || '' });
   $('goalJudgeTimeout').value = judge.timeoutMs || 120000;
   const subgoals = config.subgoals || {};
   const planner = subgoals.planner || {};
@@ -672,7 +730,7 @@ async function loadGoalConfig() {
     plannerSelect.appendChild(option);
   }
   plannerSelect.value = planner.profileId || 'x-router';
-  $('goalPlannerModel').value = planner.model || '';
+  void loadModelOptions({ selectId: 'goalPlannerModel', hintId: 'goalPlannerModelHint', profileId: planner.profileId || 'x-router', current: planner.model || '' });
   $('goalPlannerTimeout').value = planner.timeoutMs || 3600000;
   $('goalSubgoalsEnabled').checked = subgoals.enabled !== false;
   $('goalSubgoalsDefault').checked = subgoals.defaultEnabled === true;
@@ -695,6 +753,67 @@ async function loadGoalConfig() {
   $('goalMaxConcurrent').value = config.maxConcurrentGoals || 2;
   $('goalPinWorker').checked = config.pinWorker !== false;
   updateGoalThreshold();
+  await loadGoalTemplate().catch((error) => {
+    const status = $('goalTemplateStatus');
+    if (status) status.textContent = `模板加载失败：${error.message}`;
+  });
+}
+
+/** 读取评审模板（自定义 / 内置）与可用占位符。 */
+async function loadGoalTemplate() {
+  const data = await api('/api/admin/goal/judge-template');
+  const template = data.template || '';
+  const custom = template.length > 0;
+  $('goalTemplateCustom').checked = custom;
+  // 未启用自定义时展示内置模板，方便用户在此基础上修改。
+  $('goalTemplateText').value = custom ? template : (data.defaultTemplate || '');
+  const placeholders = (data.placeholders || []).map((name) => `{{${name}}}`).join(' ');
+  const required = (data.requiredPlaceholders || []).map((name) => `{{${name}}}`).join(' ');
+  $('goalTemplatePlaceholders').textContent = `可用占位符：${placeholders}；必需：${required}`;
+  $('goalTemplateStatus').textContent = custom ? '当前使用自定义模板' : '当前使用内置模板';
+}
+
+async function saveGoalTemplate() {
+  const button = $('goalTemplateSaveBtn');
+  await withButtonBusy(button, async () => {
+    const custom = $('goalTemplateCustom').checked;
+    const template = custom ? $('goalTemplateText').value : '';
+    try {
+      await api('/api/admin/goal/judge-template', {
+        method: 'POST',
+        body: JSON.stringify({ template }),
+      });
+      $('goalTemplateStatus').textContent = template ? '已保存自定义模板，下一个目标生效' : '已恢复内置模板，下一个目标生效';
+      toast('评审模板已保存');
+      await loadGoalConfig();
+    } catch (error) {
+      $('goalTemplateStatus').textContent = `保存失败：${error.message}`;
+      toast(error.message);
+    }
+  });
+}
+
+/** 让 agent 生成一版模板草稿；仅填入编辑框，不自动保存。 */
+async function generateGoalTemplate() {
+  const button = $('goalTemplateAgenticBtn');
+  await withButtonBusy(button, async () => {
+    $('goalTemplateStatus').textContent = 'Agentic 生成中，请稍候…';
+    try {
+      const data = await api('/api/admin/goal/judge-template/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          hint: $('goalTemplateHint').value.trim(),
+          current: $('goalTemplateCustom').checked ? $('goalTemplateText').value : '',
+        }),
+      });
+      $('goalTemplateText').value = data.template || '';
+      $('goalTemplateCustom').checked = true;
+      $('goalTemplateStatus').textContent = '已生成草稿：确认后点「保存」才会生效';
+    } catch (error) {
+      $('goalTemplateStatus').textContent = `生成失败：${error.message}`;
+      toast(error.message);
+    }
+  });
 }
 
 function updateGoalThreshold() {
@@ -707,8 +826,7 @@ function updateGoalThreshold() {
   $('goalEffectiveThreshold').value = Number.isFinite(threshold) ? `${Math.round(threshold)} 分` : '';
 }
 
-async function saveGoalConfig(event) {
-  event.preventDefault();
+async function saveGoalConfig(event) {  event.preventDefault();
   const button = $('goalSaveBtn');
   await withButtonBusy(button, async () => {
     try {
@@ -1039,6 +1157,24 @@ bindRefresh('refreshGoals', async () => {
   await loadGoals();
 });
 $('goalForm').addEventListener('submit', saveGoalConfig);
+$('goalJudgeProfile').addEventListener('change', () => {
+  void loadModelOptions({
+    selectId: 'goalJudgeModel',
+    hintId: 'goalJudgeModelHint',
+    profileId: $('goalJudgeProfile').value,
+    current: $('goalJudgeModel').value,
+  });
+});
+$('goalPlannerProfile').addEventListener('change', () => {
+  void loadModelOptions({
+    selectId: 'goalPlannerModel',
+    hintId: 'goalPlannerModelHint',
+    profileId: $('goalPlannerProfile').value,
+    current: $('goalPlannerModel').value,
+  });
+});
+$('goalTemplateAgenticBtn').addEventListener('click', generateGoalTemplate);
+$('goalTemplateSaveBtn').addEventListener('click', saveGoalTemplate);
 $('goalStrictness').addEventListener('change', updateGoalThreshold);
 $('goalPassScore').addEventListener('input', updateGoalThreshold);
 bindRefresh('refreshTopology', loadTopology);

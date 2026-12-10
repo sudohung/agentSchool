@@ -230,16 +230,18 @@
       <label>评审 Agent（profile）
         <select id="goalJudgeProfile"></select>
       </label>
-      <label>评审模型<input id="goalJudgeModel" placeholder="留空沿用 profile/实例默认模型"></label>
+      <label>评审模型<select id="goalJudgeModel"></select></label>
+      <div id="goalJudgeModelHint" class="muted full-row"></div>
       <label>评审超时（毫秒）<input id="goalJudgeTimeout" type="number" min="1000" step="1000"></label>
       <label class="check"><span>启用子目标拆分</span><input id="goalSubgoalsEnabled" type="checkbox" checked></label>
       <label class="check"><span>默认勾选拆分子目标</span><input id="goalSubgoalsDefault" type="checkbox"></label>
       <label>拆解 Agent（profile）<select id="goalPlannerProfile"></select></label>
-      <label>拆解模型<input id="goalPlannerModel" placeholder="留空沿用 profile/实例默认模型"></label>
+      <label>拆解模型<select id="goalPlannerModel"></select></label>
+      <div id="goalPlannerModelHint" class="muted full-row"></div>
       <label>拆解超时（毫秒）<input id="goalPlannerTimeout" type="number" min="1000" step="1000"></label>
       <label>最多子目标数<input id="goalMaxSubgoals" type="number" min="1" max="20"></label>
       <label>每个子目标问题数<input id="goalQuestionsPerSubgoal" type="number" min="0" max="10"></label>
-      <label>单个子目标最大轮次<input id="goalMaxRoundsPerSubgoal" type="number" min="1" max="20"></label>
+      <label>单个子目标最大轮次<input id="goalMaxRoundsPerSubgoal" type="number" min="1" max="200"></label>
       <label>拆解失败策略
         <select id="goalOnPlannerError">
           <option value="fallback_direct">转直接执行</option>
@@ -260,7 +262,7 @@
       </label>
       <label>实际判别线<input id="goalEffectiveThreshold" readonly></label>
       <label>自定义通过线（留空=按严格程度）<input id="goalPassScore" type="number" min="0" max="100" placeholder="留空"></label>
-      <label>最大轮次<input id="goalMaxRounds" type="number" min="1" max="10"></label>
+      <label>最大轮次<input id="goalMaxRounds" type="number" min="1" max="1000"></label>
       <label>单轮超时（分钟）<input id="goalRoundTimeoutMin" type="number" min="1"></label>
       <label>总超时（分钟）<input id="goalMaxDurationMin" type="number" min="1"></label>
       <label>无进步提前停止（轮数）<input id="goalNoProgressRounds" type="number" min="1" max="10"></label>
@@ -284,6 +286,26 @@
       </div>
       <div id="goalFormStatus" class="muted"></div>
     </form>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">评审模板（审查口径）</div>
+    <p class="muted">模板决定决策 Agent 如何审查产物：留空=使用内置模板。占位符由系统渲染，保存前会校验必需占位符，避免评审结果无法解析。</p>
+    <div class="agent-form">
+      <label class="check full-row"><span>启用自定义模板</span><input id="goalTemplateCustom" type="checkbox"></label>
+      <label class="full-row">模板内容
+        <textarea id="goalTemplateText" class="full-row" rows="16" spellcheck="false" placeholder="留空使用内置模板"></textarea>
+      </label>
+      <label class="full-row">生成意图（可选）
+        <input id="goalTemplateHint" placeholder="例如：更强调可复现的验证步骤，减少空泛结论">
+      </label>
+      <div class="agent-form-actions">
+        <button type="button" id="goalTemplateAgenticBtn" class="ghost">Agentic 生成</button>
+        <button type="button" id="goalTemplateSaveBtn" class="primary">保存</button>
+      </div>
+      <div id="goalTemplateStatus" class="muted full-row"></div>
+      <p class="muted full-row" id="goalTemplatePlaceholders"></p>
+    </div>
   </div>
 
   <div class="panel">

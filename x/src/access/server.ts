@@ -21,8 +21,15 @@ import { generateTotpSecret, totpUri, verifyTotp } from './totp';
 import type { Store } from '../store/dao';
 import type { GoalManager } from '../goal/goalManager';
 import type { GoalConfigStore } from '../goal/goalConfig';
-import { parseGoalConfig, resolveThreshold, STRICTNESS_LEVELS } from '../goal/goalConfig';
+import { parseGoalConfig, resolveThreshold, STRICTNESS_LEVELS, strictnessRubric } from '../goal/goalConfig';
 import type { GoalEvent, GoalStatus } from '../goal/goalTypes';
+import {
+  DEFAULT_JUDGE_TEMPLATE,
+  JUDGE_TEMPLATE_PLACEHOLDERS,
+  REQUIRED_JUDGE_TEMPLATE_PLACEHOLDERS,
+  validateJudgeTemplate,
+} from '../goal/judgeTemplate';
+import { generateJudgeTemplate } from '../goal/judgeTemplateAgent';
 import { WebSessionAdapter } from './webSessionAdapter';
 import { TopologyFlowMonitor } from './topologyFlowMonitor';
 import type { Binding } from '../executor/types';
@@ -627,6 +634,9 @@ export class AccessServer {
             if (action === 'cancel') {
               return this.json(res, 202, { goal: await this.options.goals.cancel(goalId) });
             }
+            if (action === 'skip') {
+              return this.json(res, 202, { goal: await this.options.goals.skip(goalId) });
+            }
             if (action === 'supplement') {
               const body = await this.readJson(req);
               return this.json(res, 202, { goal: this.options.goals.supplement(goalId, String(body.text ?? '')) });
@@ -940,6 +950,61 @@ export class AccessServer {
           });
         } catch (error) {
           return this.json(res, 400, { error: (error as Error).message });
+        }
+      }
+      if (url.pathname === '/api/admin/goal/judge-template' && method === 'GET') {
+        const configs = this.options.goalConfigs;
+        if (!configs) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
+        const judge = configs.load().judge;
+        const template = (judge.template ?? '').trim();
+        return this.json(res, 200, {
+          template,
+          custom: template.length > 0,
+          defaultTemplate: DEFAULT_JUDGE_TEMPLATE,
+          placeholders: JUDGE_TEMPLATE_PLACEHOLDERS,
+          requiredPlaceholders: REQUIRED_JUDGE_TEMPLATE_PLACEHOLDERS,
+        });
+      }
+      if (url.pathname === '/api/admin/goal/judge-template' && method === 'POST') {
+        const configs = this.options.goalConfigs;
+        if (!configs) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
+        const body = await this.readJson(req);
+        const raw = typeof body?.template === 'string' ? body.template : '';
+        const validation = validateJudgeTemplate(raw);
+        if (!validation.ok) return this.json(res, 400, { error: validation.error, missing: validation.missing });
+        const current = configs.load();
+        try {
+          const saved = configs.save({
+            ...current,
+            judge: { ...current.judge, template: raw.trim() ? raw : '' },
+          });
+          return this.json(res, 200, { saved: true, template: saved.judge.template ?? '' });
+        } catch (error) {
+          return this.json(res, 400, { error: (error as Error).message });
+        }
+      }
+      if (url.pathname === '/api/admin/goal/judge-template/generate' && method === 'POST') {
+        const configs = this.options.goalConfigs;
+        if (!configs) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
+        const body = await this.readJson(req);
+        const config = configs.load();
+        if (config.judge.profileId && !this.options.pool.hasProfile(config.judge.profileId)) {
+          return this.json(res, 400, { error: `评审 profile 不存在: ${config.judge.profileId}` });
+        }
+        try {
+          const generated = await generateJudgeTemplate({
+            pool: this.options.pool,
+            profileId: config.judge.profileId,
+            model: config.judge.model,
+            timeoutMs: config.judge.timeoutMs,
+            hint: typeof body?.hint === 'string' ? body.hint : '',
+            current: typeof body?.current === 'string' ? body.current : (config.judge.template ?? ''),
+            strictness: strictnessRubric(config.strictness),
+            logger: this.options.logger,
+          });
+          return this.json(res, 200, { template: generated.template, warnings: generated.warnings });
+        } catch (error) {
+          return this.json(res, 502, { error: (error as Error).message });
         }
       }
       if (url.pathname === '/api/admin/goals' && method === 'GET') {

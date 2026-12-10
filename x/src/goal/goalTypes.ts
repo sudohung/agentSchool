@@ -78,7 +78,18 @@ export interface GoalJudgeConfig {
   model: string;
   /** 单次评审超时（含模型推理）。 */
   timeoutMs: number;
+  /** 自定义评审模板；空字符串表示使用内置模板。 */
+  template?: string;
 }
+
+/**
+ * 本轮工具证据的采集状态，用于区分「确认没调用」和「采集不到」。
+ *
+ * - ok：拿到了工具调用记录（可能来自会话事件，也可能是本地库对账补全）；
+ * - empty：可确认执行者本轮没有调用任何工具；
+ * - unavailable：采集链路不可用（远端执行、库缺失、查询失败等），不代表执行者未调用。
+ */
+export type GoalEvidenceStatus = 'ok' | 'empty' | 'unavailable';
 
 export interface GoalPlannerConfig {
   profileId: string;

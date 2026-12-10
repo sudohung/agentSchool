@@ -9,6 +9,7 @@ import type { GoalDao } from '../store/goalDao';
 import { GoalConfigStore, normalizeStrictness, resolveThreshold, strictnessLabel } from './goalConfig';
 import { GoalJudge, judgeFailureVerdict, type GoalJudgeLike } from './goalJudge';
 import { GoalPlanner, type GoalPlannerLike } from './goalPlanner';
+import { reconcileToolEvidence } from './evidenceReconcile';
 import {
   buildWorkerPrompt,
   goalFinalMessage,
@@ -21,6 +22,7 @@ import {
   type GoalDetailView,
   type GoalEvent,
   type GoalEventName,
+  type GoalEvidenceStatus,
   type GoalListFilter,
   type GoalRecord,
   type GoalStartInput,
@@ -58,6 +60,8 @@ export interface GoalManagerOptions {
   planner?: GoalPlannerLike;
   now?: () => number;
   duplicateWindowMs?: number;
+  /** 工具证据对账（默认开启）：用 opencode 本地库补齐流事件漏采的调用记录。 */
+  evidenceReconcile?: { enabled: boolean; dbPath?: string };
 }
 
 /**
@@ -78,6 +82,7 @@ export class GoalManager {
   private readonly planner: GoalPlannerLike;
   private readonly now: () => number;
   private readonly duplicateWindowMs: number;
+  private readonly evidenceReconcile: { enabled: boolean; dbPath?: string };
   private readonly listeners = new Set<(event: GoalEvent) => void>();
   private readonly runs = new Map<string, GoalRun>();
   private readonly runPromises = new Map<string, Promise<void>>();
@@ -92,6 +97,7 @@ export class GoalManager {
     this.configStore = options.configStore;
     this.now = options.now ?? (() => Date.now());
     this.duplicateWindowMs = options.duplicateWindowMs ?? DUPLICATE_WINDOW_MS;
+    this.evidenceReconcile = options.evidenceReconcile ?? { enabled: true };
     this.log = (options.logger ?? silentLogger).child({ component: 'goal', nodeId: options.nodeId });
     this.judge = options.judge ?? new GoalJudge({ pool: options.pool, logger: this.log, now: this.now });
     this.planner = options.planner ?? new GoalPlanner({ pool: options.pool, logger: this.log });
@@ -156,7 +162,7 @@ export class GoalManager {
     }
 
     const strictness = normalizeStrictness(input.strictness ?? config.strictness);
-    const maxRounds = clampInt(input.maxRounds ?? config.maxRounds, 1, 10, config.maxRounds);
+    const maxRounds = clampInt(input.maxRounds ?? config.maxRounds, 1, 1000, config.maxRounds);
     const snapshot: GoalConfig = {
       ...config,
       judge: { ...config.judge },
@@ -480,6 +486,55 @@ export class GoalManager {
     await this.cancel(active.id, reason);
   }
 
+  /**
+   * 跳过当前目标：终止在途轮次，未完成的子目标统一标记 skipped，保留最佳产物后收尾。
+   *
+   * 与 cancel 的区别：cancel 表示「停止且不产出结论」，skip 表示「本目标让位，继续下一个目标」，
+   * 因此仍走 finish 交付已有最佳结果，状态落在 exhausted（之后仍可 resume 继续）。
+   */
+  async skip(goalId: string, reason = 'skipped by user'): Promise<GoalView> {
+    if (this.stopped) throw new Error('GOAL_STOPPED');
+    const record = this.dao.get(goalId);
+    if (!record) throw new Error('GOAL_NOT_FOUND');
+    if (isTerminalGoalStatus(record.status)) throw new Error(`GOAL_NOT_ACTIVE:${record.status}`);
+
+    const run = this.runs.get(goalId);
+    if (run) run.cancelled = true;
+    this.markPendingSubgoalsSkipped(goalId);
+
+    // 先中止在途轮次，避免跳过之后执行者继续产出。
+    await this.sessions.abortTurn(record.sessionId).catch((error) => {
+      this.log.warn('abort turn on skip failed', { ...errorFields(error), goalId });
+    });
+
+    const best = {
+      score: record.bestScore,
+      round: record.bestRound,
+      text: record.bestText ?? '',
+    };
+    await this.finish(
+      record,
+      'exhausted',
+      best,
+      record.lastVerdict,
+      record.round,
+      reason,
+      `⏭ 已跳过当前目标，可以直接发送下一个目标${record.bestScore >= 0 ? `（保留最佳结果 ${record.bestScore} 分）` : ''}。`,
+    );
+    this.runs.delete(goalId);
+    this.log.info('goal skipped', { goalId, reason });
+    return this.toView(this.dao.get(goalId) ?? record);
+  }
+
+  /** 跳过目标时把尚未完成的子目标标记为 skipped，保证历史记录可复盘。 */
+  private markPendingSubgoalsSkipped(goalId: string): void {
+    const pending: SubgoalStatus[] = ['draft', 'confirmed', 'running', 'exhausted'];
+    for (const subgoal of this.dao.subgoalViews(goalId)) {
+      if (!pending.includes(subgoal.status)) continue;
+      this.dao.updateSubgoal(subgoal.id, { status: 'skipped', finishedAt: this.now() });
+    }
+  }
+
   /** P1：重启/失败后继续未完成目标。 */
   async resume(goalId: string): Promise<GoalView> {
     if (this.stopped) throw new Error('GOAL_STOPPED');
@@ -663,6 +718,13 @@ export class GoalManager {
               stopReason = `subgoal_${blocked.status}`;
               break;
             }
+            // 所有子目标都被跳过（例如用户跳过了整个目标）：不能判定为通过。
+            const views = this.dao.subgoalViews(current.id);
+            const allSkipped = views.length > 0 && views.every((item) => item.status === 'skipped');
+            if (allSkipped) {
+              stopReason = 'subgoals_skipped';
+              break;
+            }
             await this.finish(current, 'passed', best, lastVerdict, current.round);
             return;
           }
@@ -733,6 +795,7 @@ export class GoalManager {
 
         let text = '';
         let evidence: GoalToolEvidence[] = [];
+        let evidenceStatus: GoalEvidenceStatus = 'unavailable';
         try {
           const result = await this.executeRound(current, prompt);
           if (run.cancelled || this.stopped) {
@@ -751,6 +814,7 @@ export class GoalManager {
           }
           text = result.text;
           evidence = result.evidence;
+          evidenceStatus = result.evidenceStatus;
           if (!current.workerTarget && current.configSnapshot.pinWorker) {
             const target = targetOfDecision(result.decision);
             if (target) current = this.dao.update(current.id, { workerTarget: target }) ?? current;
@@ -801,6 +865,8 @@ export class GoalManager {
           this.appendSystemMessage(current, `⚠️ 第 ${round} 轮没有产生有效文本结果。`);
         }
 
+        // 跳过/取消可能发生在等待执行结果的间隙，写状态前再确认一次。
+        if (run.cancelled || this.stopped) return;
         current = this.dao.update(current.id, { status: 'judging' }) ?? current;
         this.emit('judging', current, { round });
 
@@ -813,6 +879,7 @@ export class GoalManager {
             supplement: current.supplement,
             result: text,
             evidence,
+            evidenceStatus,
             executor: current.workerTarget,
             lastVerdict: subgoal ? subgoal.lastVerdict : lastVerdict,
             strictness: current.strictness,
@@ -961,7 +1028,17 @@ export class GoalManager {
           'confirmed', 'running', 'draft', 'exhausted', 'failed',
         ]);
         if (!remaining) {
-          await this.finish(current, 'passed', best, lastVerdict, current.round);
+          const views = this.dao.subgoalViews(current.id);
+          // 全部子目标被跳过（用户主动跳过整个目标）不等于达成，按未达线收尾。
+          const allSkipped = views.length > 0 && views.every((item) => item.status === 'skipped');
+          await this.finish(
+            current,
+            allSkipped ? 'exhausted' : 'passed',
+            best,
+            lastVerdict,
+            current.round,
+            allSkipped ? 'subgoals_skipped' : undefined,
+          );
           return;
         }
       }
@@ -969,7 +1046,6 @@ export class GoalManager {
         await this.finish(current, 'exhausted', best, lastVerdict, current.round, stopReason);
         return;
       }
-
       const judgeFailed = stopReason === 'judge_error' && current.configSnapshot.onJudgeError === 'fail';
       const finalStatus: GoalStatus = judgeFailed
         || (current.configSnapshot.onExhausted === 'fail' && best.score < current.threshold)
@@ -1012,10 +1088,17 @@ export class GoalManager {
   private async executeRound(
     goal: GoalRecord,
     prompt: string,
-  ): Promise<{ text: string; evidence: GoalToolEvidence[]; decision: RouteDecision; turnId: string }> {
+  ): Promise<{
+    text: string;
+    evidence: GoalToolEvidence[];
+    evidenceStatus: GoalEvidenceStatus;
+    decision: RouteDecision;
+    turnId: string;
+  }> {
     const config = goal.configSnapshot;
     const turnId = randomUUID();
     const evidence: GoalToolEvidence[] = [];
+    const startedAt = this.now();
     let waiting = false;
 
     const lastSeq = this.sessions.getEvents(goal.sessionId).reduce((max, event) => Math.max(max, event.seq ?? 0), 0);
@@ -1058,7 +1141,15 @@ export class GoalManager {
         throw new Error(`NO_ROUTE: ${decision.reason || 'no agent available'}`);
       }
       const text = await this.sessions.waitForCompletion(goal.sessionId, config.roundTimeoutMs);
-      return { text, evidence, decision, turnId };
+      // 事件流可能漏采（重启/截断/订阅晚），轮次结束后用本地库对账一次。
+      const reconciled = await this.reconcileEvidence(goal, decision, evidence, startedAt, this.now());
+      return {
+        text,
+        evidence: reconciled.events,
+        evidenceStatus: reconciled.status,
+        decision,
+        turnId,
+      };
     } catch (error) {
       const message = (error as Error).message || 'round failed';
       if (/timeout/i.test(message)) {
@@ -1071,6 +1162,46 @@ export class GoalManager {
     }
   }
 
+  /**
+   * 工具证据对账：把事件流证据与 opencode 本地库的调用记录合并。
+   *
+   * 三种结论：
+   * - ok：有调用记录；
+   * - empty：本地库确认本轮没有工具调用（不会再被误报成「采集失败」）；
+   * - unavailable：远端执行/库缺失/查询失败，无法判断（不扣证据分）。
+   */
+  private async reconcileEvidence(
+    goal: GoalRecord,
+    decision: RouteDecision,
+    streamed: GoalToolEvidence[],
+    sinceMs: number,
+    untilMs: number,
+  ): Promise<{ events: GoalToolEvidence[]; status: GoalEvidenceStatus }> {
+    const fallbackStatus: GoalEvidenceStatus = streamed.length > 0 ? 'ok' : 'unavailable';
+    if (!this.evidenceReconcile.enabled) return { events: streamed, status: fallbackStatus };
+    // 远端 worker 的工具记录不落本地库，只能依赖事件流。
+    if (decision.kind !== 'local') return { events: streamed, status: fallbackStatus };
+
+    const reconciled = await reconcileToolEvidence({
+      dbPath: this.evidenceReconcile.dbPath,
+      sessionId: goal.sessionId,
+      sinceMs,
+      untilMs,
+      logger: this.log,
+    });
+    if (!reconciled.available) {
+      this.log.info('tool evidence reconcile unavailable', {
+        goalId: goal.id,
+        reason: reconciled.reason,
+        streamed: streamed.length,
+      });
+      return { events: streamed, status: fallbackStatus };
+    }
+
+    const merged = mergeEvidence(reconciled.events, streamed).slice(0, MAX_EVIDENCE_EVENTS);
+    return { events: merged, status: merged.length > 0 ? 'ok' : 'empty' };
+  }
+
   private async finish(
     record: GoalRecord,
     status: 'passed' | 'exhausted' | 'failed',
@@ -1078,9 +1209,11 @@ export class GoalManager {
     verdict: GoalVerdict | undefined,
     round: number,
     stopReason?: string,
+    messageOverride?: string,
   ): Promise<void> {
     const fresh = this.dao.get(record.id);
-    if (!fresh || fresh.status === 'cancelled' || fresh.status === 'interrupted') return;
+    // 已进入终态（含用户跳过/取消）时不再覆盖，避免异步收尾互相打架。
+    if (!fresh || isTerminalGoalStatus(fresh.status)) return;
     const config = record.configSnapshot;
     let finalText = best.text;
     if (status === 'passed' && verdict) finalText = best.text;
@@ -1095,7 +1228,7 @@ export class GoalManager {
     });
     const goal = updated ?? record;
     const subgoals = this.dao.subgoalViews(goal.id);
-    const finalMessage = goal.mode === 'subgoals'
+    const computedMessage = goal.mode === 'subgoals'
       ? status === 'passed'
         ? `✅ 目标达成 · 全部 ${subgoals.length} 个子目标通过（最佳 ${best.score}/${record.threshold}）`
         : status === 'exhausted'
@@ -1118,6 +1251,7 @@ export class GoalManager {
           threshold: record.threshold,
           reason: stopReason,
         });
+    const finalMessage = messageOverride ?? computedMessage;
     this.appendSystemMessage(goal, finalMessage);
     this.emit('done', goal, { round, verdict, reason: stopReason });
     this.log.info('goal finished', {
@@ -1261,6 +1395,29 @@ function targetOfDecision(decision: RouteDecision): string | undefined {
   if (decision.kind === 'local' && decision.agentId) return localTarget(decision.agentId);
   if (decision.kind === 'peer' && decision.peerId) return peerTarget(decision.peerId, decision.agentId);
   return undefined;
+}
+
+/** 证据去重键：同一 toolId 视为同一次调用；无 toolId 时按工具名+入参指纹退化匹配。 */
+function evidenceKey(event: GoalToolEvidence): string {
+  if (event.toolId) return `id:${event.toolId}`;
+  let fingerprint = '';
+  try {
+    fingerprint = JSON.stringify(event.input ?? null);
+  } catch {
+    fingerprint = '';
+  }
+  return `call:${event.name}:${fingerprint.slice(0, 120)}`;
+}
+
+/** 以对账结果为主（含 output），事件流补上对账未覆盖的部分。 */
+function mergeEvidence(primary: GoalToolEvidence[], secondary: GoalToolEvidence[]): GoalToolEvidence[] {
+  const merged = new Map<string, GoalToolEvidence>();
+  for (const event of primary) merged.set(evidenceKey(event), event);
+  for (const event of secondary) {
+    const key = evidenceKey(event);
+    if (!merged.has(key)) merged.set(key, event);
+  }
+  return [...merged.values()];
 }
 
 function normalizeEvidence(payload: GoalToolEvidence): GoalToolEvidence {

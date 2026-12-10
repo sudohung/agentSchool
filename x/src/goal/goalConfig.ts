@@ -49,6 +49,7 @@ export const DEFAULT_GOAL_CONFIG: GoalConfig = {
     profileId: 'x-router',
     model: '',
     timeoutMs: 120000,
+    template: '',
   },
   subgoals: {
     enabled: true,
@@ -86,6 +87,7 @@ const judgeSchema = z
     profileId: z.string().min(1).default('x-router'),
     model: z.string().default(''),
     timeoutMs: z.number().int().positive().default(120000),
+    template: z.string().max(20000).default(''),
   })
   .default({});
 
@@ -107,7 +109,7 @@ const subgoalsSchema = z
     requireConfirm: z.boolean().default(true),
     allowEdit: z.boolean().default(true),
     allowSkip: z.boolean().default(false),
-    maxRoundsPerSubgoal: z.number().int().min(1).max(20).default(3),
+    maxRoundsPerSubgoal: z.number().int().min(1).max(200).default(3),
     finalOverallCheck: z.boolean().default(false),
     onPlannerError: z.enum(['fallback_direct', 'fail']).default('fallback_direct'),
     newWorkerSessionPerSubgoal: z.boolean().default(false),
@@ -121,7 +123,7 @@ export const goalConfigSchema = z
     subgoals: subgoalsSchema,
     strictness: z.number().int().min(1).max(5).default(3),
     passScore: z.number().min(0).max(100).nullable().default(null),
-    maxRounds: z.number().int().min(1).max(10).default(5),
+    maxRounds: z.number().int().min(1).max(1000).default(5),
     roundTimeoutMs: z.number().int().positive().default(30 * 60 * 1000),
     maxDurationMs: z.number().int().positive().default(2 * 60 * 60 * 1000),
     noProgressRounds: z.number().int().min(1).max(10).default(2),

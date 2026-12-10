@@ -18,6 +18,7 @@ export type SessionCommand =
   | { type: 'interaction.respond'; sessionId: string; interactionId: string; input: Record<string, unknown> }
   | { type: 'goal.start'; sessionId: string; goal: string; strictness?: number; maxRounds?: number; decompose?: boolean }
   | { type: 'goal.cancel'; goalId: string }
+  | { type: 'goal.skip'; goalId: string }
   | { type: 'goal.supplement'; goalId: string; text: string }
   | { type: 'goal.resume'; goalId: string }
   | { type: 'goal.replan'; goalId: string }
@@ -124,6 +125,11 @@ export function commandFromWebMessage(message: Record<string, unknown>): Session
       const goalId = String(message.goalId ?? '');
       if (!goalId) throw new Error('goalId is required');
       return { type: 'goal.cancel', goalId };
+    }
+    case 'goal_skip': {
+      const goalId = String(message.goalId ?? '');
+      if (!goalId) throw new Error('goalId is required');
+      return { type: 'goal.skip', goalId };
     }
     case 'goal_supplement': {
       const goalId = String(message.goalId ?? '');
@@ -279,6 +285,10 @@ export class WebSessionAdapter {
       }
       case 'goal.cancel': {
         const goal = await this.requireGoals().cancel(command.goalId);
+        return { replies: [], data: goal };
+      }
+      case 'goal.skip': {
+        const goal = await this.requireGoals().skip(command.goalId);
         return { replies: [], data: goal };
       }
       case 'goal.supplement': {
