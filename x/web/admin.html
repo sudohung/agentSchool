@@ -344,7 +344,10 @@
       <h2>检查员</h2>
       <p class="muted">检查组由 1..N 个检查员组成，执行完的成果会被并行检核，再由负责人汇总裁决。内置综合评审员不可删除。</p>
     </div>
-    <button id="refreshInspectors" class="ghost refresh-btn">刷新</button>
+    <div class="admin-head-actions">
+      <button id="inspectorAddBtn" class="primary" type="button">＋ 添加检查员</button>
+      <button id="refreshInspectors" class="ghost refresh-btn" type="button">刷新</button>
+    </div>
   </div>
 
   <div class="panel">
@@ -360,7 +363,7 @@
   <div class="panel">
     <div class="panel-title" id="inspectorFormTitle">新增检查员</div>
     <form id="inspectorForm" class="agent-form">
-      <label>ID<input id="inspectorId" placeholder="如 ins_security"></label>
+      <label>ID<input id="inspectorId" placeholder="自动生成，可修改"></label>
       <label>名称<input id="inspectorName" placeholder="如 安全审查员"></label>
       <label>领域<input id="inspectorDomain" placeholder="如 安全与权限"></label>
       <label>排序<input id="inspectorOrder" type="number" min="0" max="999"></label>

@@ -1214,6 +1214,7 @@ $('goalPlannerProfile').addEventListener('change', () => {
     current: $('goalPlannerModel').value,
   });
 });
+$('inspectorAddBtn').addEventListener('click', () => startCreateInspector());
 $('inspectorForm').addEventListener('submit', saveInspector);
 $('inspectorTemplateAgentic').addEventListener('click', () => {
   void generateInspectorTemplateDraft();
@@ -1390,6 +1391,8 @@ async function boot() {
   }
   $('adminContent').classList.remove('hidden');
   setupAdminNav();
+  // 首次进入检查员页时给出一个可修改的默认 id，用户直接填名称即可保存。
+  if (!$('inspectorId').value) startCreateInspector({ silent: true });
   await loadAll().catch((error) => toast(error?.message || '面板加载失败'));
 }
 
@@ -1546,10 +1549,26 @@ function editInspector(id) {
   $('inspectorFormStatus').textContent = item.builtin ? '内置评审员：仅可调整绑定 Agent 与模型' : '';
 }
 
+/** 生成一个可读且合法的默认 id（用户仍可修改）。 */
+function generateInspectorId() {
+  const suffix = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
+  return `ins_${suffix}`;
+}
+
+/** 进入「新增检查员」状态：清空表单、生成默认 id，并滚动到表单。 */
+function startCreateInspector(options = {}) {
+  resetInspectorForm();
+  if (!options.silent) {
+    $('inspectorId').focus();
+    $('inspectorFormTitle').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
 function resetInspectorForm() {
   editingInspectorId = null;
   $('inspectorFormTitle').textContent = '新增检查员';
   $('inspectorForm').reset();
+  $('inspectorId').value = generateInspectorId();
   $('inspectorId').disabled = false;
   for (const field of ['inspectorName', 'inspectorDomain', 'inspectorPrompt', 'inspectorDescription', 'inspectorOrder']) {
     $(field).disabled = false;
@@ -1618,7 +1637,7 @@ async function saveInspector(event) {
       fillInspectorDefaults();
       $('inspectorFormStatus').textContent = '已保存';
       toast('检查员已保存');
-      if (!editingInspectorId) resetInspectorForm();
+      resetInspectorForm();
     } catch (error) {
       $('inspectorFormStatus').textContent = `保存失败：${error.message}`;
       toast(error.message);
