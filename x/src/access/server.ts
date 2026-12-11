@@ -31,6 +31,7 @@ import {
 } from '../goal/judgeTemplate';
 import { generateJudgeTemplate } from '../goal/judgeTemplateAgent';
 import { DEFAULT_INSPECTOR_TEMPLATE } from '../goal/inspectionPrompts';
+import { generateInspectorTemplate } from '../goal/inspectorTemplateAgent';
 import {
   BUILTIN_INSPECTOR_ID,
   InspectorConfigStore,
@@ -1088,6 +1089,35 @@ export class AccessServer {
           return this.json(res, 200, { saved: true, items });
         } catch (error) {
           return this.json(res, 400, { error: (error as Error).message });
+        }
+      }
+      if (url.pathname === '/api/admin/inspectors/generate' && method === 'POST') {
+        const body = await this.readJson(req);
+        const name = String(body?.name ?? '').trim();
+        const domain = String(body?.domain ?? '').trim();
+        const prompt = String(body?.prompt ?? '').trim();
+        if (!name || !domain || !prompt) {
+          return this.json(res, 400, { error: '生成模板前请先填写名称、领域与检核要点' });
+        }
+        const config = this.options.goalConfigs?.load();
+        const profileId = String(body?.profileId ?? '').trim() || config?.judge.profileId || '';
+        if (!profileId || !this.options.pool.hasProfile(profileId)) {
+          return this.json(res, 400, { error: `Agent 不存在: ${profileId || '(未配置)'}` });
+        }
+        try {
+          const generated = await generateInspectorTemplate({
+            pool: this.options.pool,
+            profileId,
+            model: typeof body?.model === 'string' ? body.model : '',
+            timeoutMs: config?.judge.timeoutMs ?? 120000,
+            inspector: { name, domain, prompt },
+            hint: typeof body?.hint === 'string' ? body.hint : '',
+            current: typeof body?.current === 'string' ? body.current : '',
+            logger: this.options.logger,
+          });
+          return this.json(res, 200, { template: generated.template, warnings: generated.warnings });
+        } catch (error) {
+          return this.json(res, 502, { error: (error as Error).message });
         }
       }
       if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'inspectors' && method === 'DELETE') {

@@ -474,6 +474,7 @@ export interface GoalCheckRecord {
 - **模板归属检查员**：每个检查员在管理端维护自己的评审模板（`InspectorConfig.template`），留空则使用代码内置模板 `DEFAULT_INSPECTOR_TEMPLATE`（内置评审员因此保持原有默认口径）；
 - 可用占位符：`{{name}}`、`{{domain}}`、`{{focus}}`、`{{goal}}`、`{{supplement}}`、`{{subgoalBlock}}`、`{{completedBlock}}`、`{{result}}`、`{{evidenceBlock}}`、`{{rules}}`、`{{outputFormat}}`；必需：`{{goal}}`、`{{result}}`、`{{outputFormat}}`；
 - 全局「评审模板」（`judge.template`）只作用于单评审路径（检查组关闭 / 降级回退），不再影响检查员；
+- 管理端为每个检查员提供 **Agentic 生成草稿**入口（`POST /api/admin/inspectors/generate`）：以该检查员的名称/领域/检核要点为输入生成模板，只返回草稿、不落盘，由用户确认后保存；
 - `{{evidenceBlock}}` 使用现有的三态语义（`ok/empty/unavailable`），`unavailable` 时明确"不要据此判定虚报"。
 
 ### 6.2 负责人 prompt
@@ -595,6 +596,7 @@ await runWithConcurrency(members, inspection.maxParallel, async (member) => {...
 | `GET` | `/api/admin/inspectors` | 返回 `{items, builtinId}`，按 `order` 排序 |
 | `POST` | `/api/admin/inspectors` | 创建/更新：`{mode:'create'\|'update', inspector:{...}}` |
 | `DELETE` | `/api/admin/inspectors/:id` | 删除；内置项返回 400 `BUILTIN_INSPECTOR` |
+| `POST` | `/api/admin/inspectors/generate` | 为指定检查员生成模板草稿（`{name, domain, prompt, hint?, current?, profileId?, model?}` → `{template}`），不落盘 |
 | `GET` | `/api/admin/goal/config` | 增加 `inspection` 字段返回（含 `lead` 候选 profile） |
 | `POST` | `/api/admin/goal/config` | 校验 `inspection`；`lead.profileId` 必须存在 |
 

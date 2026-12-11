@@ -145,6 +145,71 @@ describe('inspectors HTTP API', () => {
     expect(listed.defaultTemplate).toContain('{{outputFormat}}');
   });
 
+  it('Agentic 生成检查员模板：成功返回草稿，缺失信息或非法输出被拒绝', async () => {
+    const template = [
+      '[检查角色]',
+      '你是「{{name}}」检查员，领域：{{domain}}，只做检核，不修改任何文件，也不调用任何工具，不执行任何命令。',
+      '关注点：{{focus}}',
+      '',
+      '[目标]',
+      '{{goal}}',
+      '',
+      '[产物]',
+      '{{result}}',
+      '',
+      '[输出]',
+      '{{outputFormat}}',
+    ].join('\n');
+    const generator = await startFakeOpencode({ chunks: [template] });
+    const badGenerator = await startFakeOpencode({ chunks: ['这里只有一段解释，不是模板文本。'] });
+    cleanups.push(() => generator.close(), () => badGenerator.close());
+    const node = await createTestNode({
+      nodeId: 'x-inspectors-generate',
+      authToken: 'goal-token',
+      agents: [
+        { id: 'gen', baseUrl: generator.url, tags: ['gen'], maxConcurrency: 1 },
+        { id: 'badgen', baseUrl: badGenerator.url, tags: ['gen'], maxConcurrency: 1 },
+      ],
+    });
+    cleanups.push(() => node.close());
+    await waitFor(() => generator.eventClientCount() > 0 && badGenerator.eventClientCount() > 0, 5000, 'event streams');
+
+    const ok = await fetch(`${adminBase(node)}/api/admin/inspectors/generate`, {
+      method: 'POST',
+      headers: HEADERS,
+      body: JSON.stringify({
+        profileId: 'gen',
+        name: '安全审查员',
+        domain: '安全与权限',
+        prompt: '重点检查：硬编码密钥；鉴权与越权路径；敏感信息是否落日志。',
+        hint: '更强调可复现的验证步骤',
+      }),
+    });
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as { template: string };
+    expect(body.template).toContain('{{focus}}');
+    expect(body.template).toContain('{{outputFormat}}');
+
+    const missing = await fetch(`${adminBase(node)}/api/admin/inspectors/generate`, {
+      method: 'POST',
+      headers: HEADERS,
+      body: JSON.stringify({ profileId: 'gen', name: '', domain: '', prompt: '' }),
+    });
+    expect(missing.status).toBe(400);
+
+    const invalid = await fetch(`${adminBase(node)}/api/admin/inspectors/generate`, {
+      method: 'POST',
+      headers: HEADERS,
+      body: JSON.stringify({
+        profileId: 'badgen',
+        name: '安全审查员',
+        domain: '安全与权限',
+        prompt: '重点检查：硬编码密钥；鉴权与越权路径；敏感信息是否落日志。',
+      }),
+    });
+    expect(invalid.status).toBe(502);
+  });
+
   it('web 端可拉取启用的检查员，并随目标固化成员', async () => {
     const node = await setup();
     await fetch(`${adminBase(node)}/api/admin/inspectors`, {

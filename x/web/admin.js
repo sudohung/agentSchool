@@ -1215,13 +1215,16 @@ $('goalPlannerProfile').addEventListener('change', () => {
   });
 });
 $('inspectorForm').addEventListener('submit', saveInspector);
+$('inspectorTemplateAgentic').addEventListener('click', () => {
+  void generateInspectorTemplateDraft();
+});
 $('inspectorTemplateFill').addEventListener('click', () => {
   if (!inspectorDefaultTemplate) {
-    $('inspectorTemplateHint').textContent = '内置模板尚未加载，请先刷新。';
+    $('inspectorTemplateStatus').textContent = '内置模板尚未加载，请先刷新。';
     return;
   }
   $('inspectorTemplate').value = inspectorDefaultTemplate;
-  $('inspectorTemplateHint').textContent = '已填入内置模板，可直接修改后保存。';
+  $('inspectorTemplateStatus').textContent = '已填入内置模板，可直接修改后保存。';
 });
 $('inspectorResetBtn').addEventListener('click', resetInspectorForm);
 $('inspectorProfile').addEventListener('change', () => {
@@ -1519,7 +1522,7 @@ function editInspector(id) {
   $('inspectorDescription').value = item.description || '';
   $('inspectorPrompt').value = item.prompt;
   $('inspectorTemplate').value = item.template || '';
-  $('inspectorTemplateHint').textContent = item.template
+  $('inspectorTemplateStatus').textContent = item.template
     ? '当前使用自定义模板；清空后回到代码内置模板。'
     : '当前使用代码内置模板（可点「填入内置模板」后修改）。';
   fillInspectorProfiles();
@@ -1552,8 +1555,41 @@ function resetInspectorForm() {
     $(field).disabled = false;
   }
   $('inspectorTemplate').value = '';
-  $('inspectorTemplateHint').textContent = '';
+  $('inspectorTemplateStatus').textContent = '';
   $('inspectorFormStatus').textContent = '';
+}
+
+async function generateInspectorTemplateDraft() {
+  const button = $('inspectorTemplateAgentic');
+  await withButtonBusy(button, async () => {
+    const name = $('inspectorName').value.trim();
+    const domain = $('inspectorDomain').value.trim();
+    const prompt = $('inspectorPrompt').value.trim();
+    if (!name || !domain || !prompt) {
+      $('inspectorTemplateStatus').textContent = '请先填写名称、领域与检核要点，再让 Agent 生成模板';
+      return;
+    }
+    $('inspectorTemplateStatus').textContent = 'Agentic 生成中，请稍候…';
+    try {
+      const data = await api('/api/admin/inspectors/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          domain,
+          prompt,
+          profileId: $('inspectorProfile').value,
+          model: $('inspectorModel').value.trim(),
+          hint: $('inspectorGenerateHint').value.trim(),
+          current: $('inspectorTemplate').value.trim(),
+        }),
+      });
+      $('inspectorTemplate').value = data.template || '';
+      $('inspectorTemplateStatus').textContent = '已生成草稿：确认后点「保存」才会生效';
+    } catch (error) {
+      $('inspectorTemplateStatus').textContent = `生成失败：${error.message}`;
+      toast(error.message);
+    }
+  });
 }
 
 async function saveInspector(event) {

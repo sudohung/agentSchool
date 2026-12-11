@@ -371,10 +371,14 @@
       <label class="full-row">评审模板（留空=使用代码内置模板）
         <textarea id="inspectorTemplate" class="full-row" rows="10" placeholder="留空则使用内置模板；可用占位符 {{name}} {{domain}} {{focus}} {{goal}} {{result}} {{evidenceBlock}} {{rules}} {{outputFormat}} …"></textarea>
       </label>
+      <label class="full-row">生成意图（可选）
+        <input id="inspectorGenerateHint" placeholder="例如：更强调可复现的验证步骤，减少空泛结论">
+      </label>
       <div class="agent-form-actions">
         <button type="button" class="ghost" id="inspectorTemplateFill">填入内置模板</button>
+        <button type="button" class="ghost" id="inspectorTemplateAgentic">Agentic 生成</button>
       </div>
-      <div id="inspectorTemplateHint" class="muted full-row"></div>
+      <div id="inspectorTemplateStatus" class="muted full-row"></div>
       <label>绑定 Agent<select id="inspectorProfile"></select></label>
       <label>模型<select id="inspectorModel"></select></label>
       <div class="agent-form-actions">
