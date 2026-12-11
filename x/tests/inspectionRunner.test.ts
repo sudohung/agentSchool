@@ -96,6 +96,41 @@ describe('inspection runner', () => {
     expect(leadCheck?.dimensions?.coverage).toBe(70);
   });
 
+  it('检查员自定义模板会进入实际提示词（含 focus 替换）', async () => {
+    const memberFake = await startFakeOpencode({ chunks: [FINDINGS] });
+    const leadFake = await startFakeOpencode({ chunks: [VERDICT] });
+    cleanups.push(() => memberFake.close(), () => leadFake.close());
+    const node = await setupNode(memberFake.url, leadFake.url);
+    const runner = new InspectionRunner({ pool: node.pool });
+
+    const custom: InspectorConfig = {
+      ...member('a', 'member'),
+      template: [
+        '[自定义模板标记]',
+        '你是「{{name}}」，领域：{{domain}}，只做检核，不修改任何文件，也不调用任何工具。',
+        '关注点：{{focus}}',
+        '',
+        '[目标]',
+        '{{goal}}',
+        '',
+        '[产物]',
+        '{{result}}',
+        '',
+        '[输出]',
+        '{{outputFormat}}',
+      ].join('\n'),
+    };
+    const { input } = inspectInput([custom]);
+    const result = await runner.inspect(input);
+
+    expect(result.verdict).toBeTruthy();
+    const prompt = memberFake.prompts[0].text;
+    expect(prompt).toContain('[自定义模板标记]');
+    expect(prompt).toContain('关注点：重点检查：目标是否达成');
+    expect(prompt).not.toContain('{{focus}}');
+    expect(prompt).toContain('"issues"');
+  });
+
   it('全部检查员失败时返回 degraded，交由上层回退单评审', async () => {
     const node = await setupNode('http://127.0.0.1:1', 'http://127.0.0.1:1');
     const runner = new InspectionRunner({ pool: node.pool });

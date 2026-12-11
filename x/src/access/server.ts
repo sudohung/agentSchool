@@ -31,7 +31,7 @@ import {
 } from '../goal/judgeTemplate';
 import { generateJudgeTemplate } from '../goal/judgeTemplateAgent';
 import { DEFAULT_INSPECTOR_TEMPLATE } from '../goal/inspectionPrompts';
-import { generateInspectorTemplate } from '../goal/inspectorTemplateAgent';
+import { generateInspectorFocus, generateInspectorTemplate } from '../goal/inspectorTemplateAgent';
 import {
   BUILTIN_INSPECTOR_ID,
   InspectorConfigStore,
@@ -1091,6 +1091,38 @@ export class AccessServer {
           return this.json(res, 400, { error: (error as Error).message });
         }
       }
+      if (url.pathname === '/api/admin/inspectors/generate-focus' && method === 'POST') {
+        const body = await this.readJson(req);
+        const name = String(body?.name ?? '').trim();
+        const domain = String(body?.domain ?? '').trim();
+        if (!name || !domain) {
+          return this.json(res, 400, { error: '生成检核要点前请先填写名称与领域' });
+        }
+        const config = this.options.goalConfigs?.load();
+        const profileId = String(body?.profileId ?? '').trim() || config?.judge.profileId || '';
+        if (!profileId || !this.options.pool.hasProfile(profileId)) {
+          return this.json(res, 400, { error: `Agent 不存在: ${profileId || '(未配置)'}` });
+        }
+        try {
+          const generated = await generateInspectorFocus({
+            pool: this.options.pool,
+            profileId,
+            model: typeof body?.model === 'string' ? body.model : '',
+            timeoutMs: Math.min(config?.judge.timeoutMs ?? 120000, 120000),
+            inspector: {
+              name,
+              domain,
+              description: typeof body?.description === 'string' ? body.description : '',
+            },
+            hint: typeof body?.hint === 'string' ? body.hint : '',
+            current: typeof body?.current === 'string' ? body.current : '',
+            logger: this.options.logger,
+          });
+          return this.json(res, 200, { focus: generated.focus, warnings: generated.warnings });
+        } catch (error) {
+          return this.json(res, 502, { error: (error as Error).message });
+        }
+      }
       if (url.pathname === '/api/admin/inspectors/generate' && method === 'POST') {
         const body = await this.readJson(req);
         const name = String(body?.name ?? '').trim();
@@ -1109,7 +1141,8 @@ export class AccessServer {
             pool: this.options.pool,
             profileId,
             model: typeof body?.model === 'string' ? body.model : '',
-            timeoutMs: config?.judge.timeoutMs ?? 120000,
+            // 生成模板属于交互操作，兜底 2 分钟，避免沿用 30 分钟的评审超时。
+            timeoutMs: Math.min(config?.judge.timeoutMs ?? 120000, 120000),
             inspector: { name, domain, prompt },
             hint: typeof body?.hint === 'string' ? body.hint : '',
             current: typeof body?.current === 'string' ? body.current : '',

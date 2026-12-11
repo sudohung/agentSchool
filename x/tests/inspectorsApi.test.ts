@@ -210,6 +210,52 @@ describe('inspectors HTTP API', () => {
     expect(invalid.status).toBe(502);
   });
 
+  it('Agentic 生成检核要点：成功返回纯文本，缺字段或过短被拒绝', async () => {
+    const focusText = '重点检查：是否存在 N+1 查询；循环内是否有重复计算；并发是否有上限；内存是否随数据量增长。';
+    const focusGen = await startFakeOpencode({ chunks: [focusText] });
+    const badFocus = await startFakeOpencode({ chunks: ['ok'] });
+    cleanups.push(() => focusGen.close(), () => badFocus.close());
+    const node = await createTestNode({
+      nodeId: 'x-inspectors-focus',
+      authToken: 'goal-token',
+      agents: [
+        { id: 'focusgen', baseUrl: focusGen.url, tags: ['gen'], maxConcurrency: 1 },
+        { id: 'badfocus', baseUrl: badFocus.url, tags: ['gen'], maxConcurrency: 1 },
+      ],
+    });
+    cleanups.push(() => node.close());
+    await waitFor(() => focusGen.eventClientCount() > 0 && badFocus.eventClientCount() > 0, 5000, 'event streams');
+
+    const ok = await fetch(`${adminBase(node)}/api/admin/inspectors/generate-focus`, {
+      method: 'POST',
+      headers: HEADERS,
+      body: JSON.stringify({
+        profileId: 'focusgen',
+        name: '性能审查员',
+        domain: '性能与资源',
+        description: '关注查询与并发',
+      }),
+    });
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as { focus: string };
+    expect(body.focus).toContain('重点检查');
+    expect(body.focus.length).toBeGreaterThan(20);
+
+    const missing = await fetch(`${adminBase(node)}/api/admin/inspectors/generate-focus`, {
+      method: 'POST',
+      headers: HEADERS,
+      body: JSON.stringify({ profileId: 'focusgen', name: '', domain: '' }),
+    });
+    expect(missing.status).toBe(400);
+
+    const invalid = await fetch(`${adminBase(node)}/api/admin/inspectors/generate-focus`, {
+      method: 'POST',
+      headers: HEADERS,
+      body: JSON.stringify({ profileId: 'badfocus', name: '性能审查员', domain: '性能与资源' }),
+    });
+    expect(invalid.status).toBe(502);
+  });
+
   it('web 端可拉取启用的检查员，并随目标固化成员', async () => {
     const node = await setup();
     await fetch(`${adminBase(node)}/api/admin/inspectors`, {

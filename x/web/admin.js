@@ -1216,6 +1216,9 @@ $('goalPlannerProfile').addEventListener('change', () => {
 });
 $('inspectorAddBtn').addEventListener('click', () => startCreateInspector());
 $('inspectorForm').addEventListener('submit', saveInspector);
+$('inspectorPromptAgentic').addEventListener('click', () => {
+  void generateInspectorFocusDraft();
+});
 $('inspectorTemplateAgentic').addEventListener('click', () => {
   void generateInspectorTemplateDraft();
 });
@@ -1439,6 +1442,7 @@ setInterval(() => {
 let adminInspectors = [];
 let editingInspectorId = null;
 let inspectorDefaultTemplate = '';
+let inspectorGenerating = false;
 
 async function loadInspectorsAdmin() {
   const data = await api('/api/admin/inspectors');
@@ -1525,6 +1529,7 @@ function editInspector(id) {
   $('inspectorDescription').value = item.description || '';
   $('inspectorPrompt').value = item.prompt;
   $('inspectorTemplate').value = item.template || '';
+  $('inspectorPromptStatus').textContent = '';
   $('inspectorTemplateStatus').textContent = item.template
     ? '当前使用自定义模板；清空后回到代码内置模板。'
     : '当前使用代码内置模板（可点「填入内置模板」后修改）。';
@@ -1575,20 +1580,72 @@ function resetInspectorForm() {
   }
   $('inspectorTemplate').value = '';
   $('inspectorTemplateStatus').textContent = '';
+  $('inspectorPromptStatus').textContent = '';
   $('inspectorFormStatus').textContent = '';
+}
+
+async function generateInspectorFocusDraft() {
+  const button = $('inspectorPromptAgentic');
+  const saveButton = $('inspectorSaveBtn');
+  if (inspectorGenerating) return;
+
+  const name = $('inspectorName').value.trim();
+  const domain = $('inspectorDomain').value.trim();
+  if (!name || !domain) {
+    $('inspectorPromptStatus').textContent = '请先填写名称与领域，再让 Agent 生成检核要点';
+    toast('请先填写名称与领域');
+    return;
+  }
+
+  await withButtonBusy(button, async () => {
+    inspectorGenerating = true;
+    if (saveButton) saveButton.disabled = true;
+    $('inspectorPromptStatus').textContent = 'Agentic 生成中（通常 5–30 秒），完成后请确认并点「保存」…';
+    try {
+      const data = await api('/api/admin/inspectors/generate-focus', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          domain,
+          description: $('inspectorDescription').value.trim(),
+          hint: $('inspectorGenerateHint').value.trim(),
+          current: $('inspectorPrompt').value.trim(),
+          profileId: $('inspectorProfile').value,
+          model: $('inspectorModel').value.trim(),
+        }),
+      });
+      $('inspectorPrompt').value = data.focus || '';
+      $('inspectorPromptStatus').textContent = '检核要点已填入：点「保存」后才会生效';
+      toast('检核要点已生成，记得保存');
+    } catch (error) {
+      $('inspectorPromptStatus').textContent = `生成失败：${error.message}`;
+      toast(error.message);
+    } finally {
+      inspectorGenerating = false;
+      if (saveButton) saveButton.disabled = false;
+    }
+  });
 }
 
 async function generateInspectorTemplateDraft() {
   const button = $('inspectorTemplateAgentic');
+  const saveButton = $('inspectorSaveBtn');
+  if (inspectorGenerating) return;
+
+  const name = $('inspectorName').value.trim();
+  const domain = $('inspectorDomain').value.trim();
+  const prompt = $('inspectorPrompt').value.trim();
+  if (!name || !domain || !prompt) {
+    $('inspectorTemplateStatus').textContent = '请先填写名称、领域与检核要点，再让 Agent 生成模板';
+    toast('请先填写名称、领域与检核要点');
+    return;
+  }
+
   await withButtonBusy(button, async () => {
-    const name = $('inspectorName').value.trim();
-    const domain = $('inspectorDomain').value.trim();
-    const prompt = $('inspectorPrompt').value.trim();
-    if (!name || !domain || !prompt) {
-      $('inspectorTemplateStatus').textContent = '请先填写名称、领域与检核要点，再让 Agent 生成模板';
-      return;
-    }
-    $('inspectorTemplateStatus').textContent = 'Agentic 生成中，请稍候…';
+    inspectorGenerating = true;
+    // 生成期间禁用保存，避免用户在模板还没回来时保存了空模板。
+    if (saveButton) saveButton.disabled = true;
+    $('inspectorTemplateStatus').textContent = 'Agentic 生成中（通常 5–30 秒），完成后请确认并点「保存」…';
     try {
       const data = await api('/api/admin/inspectors/generate', {
         method: 'POST',
@@ -1603,16 +1660,25 @@ async function generateInspectorTemplateDraft() {
         }),
       });
       $('inspectorTemplate').value = data.template || '';
-      $('inspectorTemplateStatus').textContent = '已生成草稿：确认后点「保存」才会生效';
+      $('inspectorTemplateStatus').textContent = '草稿已填入模板框：点「保存」后才会生效';
+      toast('模板草稿已生成，记得保存');
     } catch (error) {
       $('inspectorTemplateStatus').textContent = `生成失败：${error.message}`;
       toast(error.message);
+    } finally {
+      inspectorGenerating = false;
+      if (saveButton) saveButton.disabled = false;
     }
   });
 }
 
 async function saveInspector(event) {
   event.preventDefault();
+  if (inspectorGenerating) {
+    toast('模板还在生成中，请稍候再保存');
+    return;
+  }
+  const wasEditing = Boolean(editingInspectorId);
   const button = $('inspectorSaveBtn');
   await withButtonBusy(button, async () => {
     const payload = {
@@ -1635,9 +1701,11 @@ async function saveInspector(event) {
       adminInspectors = data.items || [];
       renderInspectorRows();
       fillInspectorDefaults();
-      $('inspectorFormStatus').textContent = '已保存';
-      toast('检查员已保存');
+      toast(wasEditing ? '检查员已保存' : '已保存，记得把它加入检查组');
       resetInspectorForm();
+      $('inspectorFormStatus').textContent = wasEditing
+        ? '已保存'
+        : '已保存；需在「目标验收 → 默认检查员」或对话端检查组中勾选后才会参与检核';
     } catch (error) {
       $('inspectorFormStatus').textContent = `保存失败：${error.message}`;
       toast(error.message);

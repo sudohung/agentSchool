@@ -315,7 +315,7 @@
       <label class="full-row">模板内容
         <textarea id="goalTemplateText" class="full-row" rows="16" spellcheck="false" placeholder="留空使用内置模板"></textarea>
       </label>
-      <label class="full-row">生成意图（可选）
+      <label class="full-row">生成意图（可选，两项 Agentic 生成共用）
         <input id="goalTemplateHint" placeholder="例如：更强调可复现的验证步骤，减少空泛结论">
       </label>
       <div class="agent-form-actions">
@@ -371,10 +371,14 @@
       <label class="full-row">检核要点
         <textarea id="inspectorPrompt" class="full-row" rows="4" placeholder="重点检查：密钥是否硬编码；鉴权/越权路径；…"></textarea>
       </label>
+      <div class="agent-form-actions">
+        <button type="button" class="ghost" id="inspectorPromptAgentic">Agentic 生成检核要点</button>
+      </div>
+      <div id="inspectorPromptStatus" class="muted full-row"></div>
       <label class="full-row">评审模板（留空=使用代码内置模板）
         <textarea id="inspectorTemplate" class="full-row" rows="10" placeholder="留空则使用内置模板；可用占位符 {{name}} {{domain}} {{focus}} {{goal}} {{result}} {{evidenceBlock}} {{rules}} {{outputFormat}} …"></textarea>
       </label>
-      <label class="full-row">生成意图（可选）
+      <label class="full-row">生成意图（可选，两项 Agentic 生成共用）
         <input id="inspectorGenerateHint" placeholder="例如：更强调可复现的验证步骤，减少空泛结论">
       </label>
       <div class="agent-form-actions">
