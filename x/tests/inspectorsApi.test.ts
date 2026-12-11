@@ -97,6 +97,54 @@ describe('inspectors HTTP API', () => {
     expect(((await removed.json()) as { items: Array<{ id: string }> }).items.some((item) => item.id === 'ins_security')).toBe(false);
   });
 
+  it('每个检查员可保存自己的评审模板，非法模板被拒绝', async () => {
+    const node = await setup();
+    const template = [
+      '[检查角色]',
+      '你是检查员，只做检核，不修改任何文件，也不调用任何工具，不执行任何命令；逐项对照目标。',
+      '',
+      '[要点]',
+      '{{focus}}',
+      '',
+      '[目标]',
+      '{{goal}}',
+      '',
+      '[产物]',
+      '{{result}}',
+      '',
+      '[输出]',
+      '{{outputFormat}}',
+    ].join('\n');
+
+    const saved = await fetch(`${adminBase(node)}/api/admin/inspectors`, {
+      method: 'POST',
+      headers: HEADERS,
+      body: JSON.stringify({ mode: 'create', inspector: { ...custom, template } }),
+    });
+    expect(saved.status).toBe(200);
+    const savedItems = ((await saved.json()) as { items: Array<{ id: string; template?: string }> }).items;
+    expect(savedItems.find((item) => item.id === 'ins_security')?.template).toBe(template);
+
+    const bad = await fetch(`${adminBase(node)}/api/admin/inspectors`, {
+      method: 'POST',
+      headers: HEADERS,
+      body: JSON.stringify({
+        mode: 'update',
+        inspector: {
+          ...custom,
+          template: '[检查角色]\n你是检查员，只做检核，不修改任何文件，也不调用任何工具，不执行任何命令；逐项对照目标与验收标准，指出阻塞项与可执行建议，不要吹毛求疵，也不要重复目标里没要求的偏好。\n请逐条列出问题并给出可执行的修复建议，没有问题时返回空列表，不要为凑数编造。\n\n[目标] {{goal}}\n\n[产物] {{result}}',
+        },
+      }),
+    });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: string }).error).toContain('缺少必需占位符');
+
+    const listed = await (await fetch(`${adminBase(node)}/api/admin/inspectors`, { headers: HEADERS })).json() as {
+      defaultTemplate: string;
+    };
+    expect(listed.defaultTemplate).toContain('{{outputFormat}}');
+  });
+
   it('web 端可拉取启用的检查员，并随目标固化成员', async () => {
     const node = await setup();
     await fetch(`${adminBase(node)}/api/admin/inspectors`, {

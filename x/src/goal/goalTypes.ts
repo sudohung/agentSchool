@@ -120,8 +120,10 @@ export interface InspectorConfig {
   domain: string;
   /** 一句话说明，供管理端与选择器展示。 */
   description: string;
-  /** 检核要点（只描述重点，不包含公共提示词骨架）。 */
+  /** 检核要点（只描述重点，会以 {{focus}} 注入模板）。 */
   prompt: string;
+  /** 该检查员自己的评审模板（空=使用内置模板）。 */
+  template?: string;
   profileId: string;
   model: string;
   enabled: boolean;

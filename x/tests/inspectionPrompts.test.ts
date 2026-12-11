@@ -5,6 +5,7 @@ import {
   buildLeadPrompt,
   parseInspectorOutput,
   summarizeChecks,
+  DEFAULT_INSPECTOR_TEMPLATE,
   type LeadMemberResult,
 } from '../src/goal/inspectionPrompts';
 
@@ -84,6 +85,63 @@ describe('inspection prompts', () => {
     expect(findings?.issues).toHaveLength(2);
     expect(findings?.issues[1].severity).toBe('minor');
     expect(findings?.positives).toEqual(['结构清晰']);
+  });
+
+  it('不配置模板时使用代码内置默认模板（内置评审员行为不变）', () => {
+    const text = buildInspectorPrompt({
+      inspector: { ...inspector, template: '' },
+      goal: '实现订单导出',
+      supplement: '',
+      result: '已实现',
+      evidence: [],
+      evidenceStatus: 'ok',
+      includeEvidence: true,
+    });
+    expect(text).toContain('[检查角色]');
+    expect(text).toContain('检核要点：重点检查：硬编码密钥');
+    expect(text).not.toMatch(/\{\{[a-zA-Z]+\}\}/);
+    // 与代码里的默认模板渲染结果保持一致
+    const same = buildInspectorPrompt({
+      inspector: { ...inspector, template: DEFAULT_INSPECTOR_TEMPLATE },
+      goal: '实现订单导出',
+      supplement: '',
+      result: '已实现',
+      evidence: [],
+      evidenceStatus: 'ok',
+      includeEvidence: true,
+    });
+    expect(text).toBe(same);
+  });
+
+  it('每个检查员可以使用自己的模板，{{focus}}/{{name}}/{{domain}} 会被替换', () => {
+    const template = [
+      '[我的检查口径]',
+      '角色：{{name}}（{{domain}}）',
+      '要点：{{focus}}',
+      '',
+      '[目标]',
+      '{{goal}}',
+      '',
+      '[产物]',
+      '{{result}}',
+      '',
+      '[输出]',
+      '{{outputFormat}}',
+    ].join('\n');
+    const text = buildInspectorPrompt({
+      inspector: { ...inspector, template },
+      goal: '实现订单导出',
+      supplement: '',
+      result: '已实现导出',
+      evidence: [],
+      evidenceStatus: 'ok',
+      includeEvidence: false,
+    });
+    expect(text).toContain('[我的检查口径]');
+    expect(text).toContain('角色：安全审查员（安全与权限）');
+    expect(text).toContain('要点：重点检查：硬编码密钥');
+    expect(text).toContain('已实现导出');
+    expect(text).not.toContain('[检核要求]');
   });
 
   it('非法输出返回 null', () => {

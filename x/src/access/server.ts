@@ -30,11 +30,13 @@ import {
   validateJudgeTemplate,
 } from '../goal/judgeTemplate';
 import { generateJudgeTemplate } from '../goal/judgeTemplateAgent';
+import { DEFAULT_INSPECTOR_TEMPLATE } from '../goal/inspectionPrompts';
 import {
   BUILTIN_INSPECTOR_ID,
   InspectorConfigStore,
   parseInspector,
   validateInspectionConfig,
+  validateInspectorTemplate,
 } from '../goal/inspectorConfig';
 import { WebSessionAdapter } from './webSessionAdapter';
 import { TopologyFlowMonitor } from './topologyFlowMonitor';
@@ -1051,7 +1053,11 @@ export class AccessServer {
       if (url.pathname === '/api/admin/inspectors' && method === 'GET') {
         const store = this.options.inspectors;
         if (!store) return this.json(res, 404, { error: 'INSPECTION_UNAVAILABLE' });
-        return this.json(res, 200, { items: store.load(), builtinId: BUILTIN_INSPECTOR_ID });
+        return this.json(res, 200, {
+          items: store.load(),
+          builtinId: BUILTIN_INSPECTOR_ID,
+          defaultTemplate: DEFAULT_INSPECTOR_TEMPLATE,
+        });
       }
       if (url.pathname === '/api/admin/inspectors' && method === 'POST') {
         const store = this.options.inspectors;
@@ -1072,6 +1078,8 @@ export class AccessServer {
               order: base.order,
             });
           }
+          const templateCheck = validateInspectorTemplate(inspector.template ?? '');
+          if (!templateCheck.ok) return this.json(res, 400, { error: templateCheck.error, missing: templateCheck.missing });
           if (!this.options.pool.hasProfile(inspector.profileId)) {
             return this.json(res, 400, { error: `Agent 不存在: ${inspector.profileId}` });
           }

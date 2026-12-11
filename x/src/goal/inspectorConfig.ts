@@ -10,6 +10,25 @@ export const BUILTIN_INSPECTOR_ID = 'builtin-reviewer';
 export const INSPECTOR_ID_PATTERN = /^[a-z][a-z0-9_-]{2,40}$/;
 export const INSPECTOR_PROMPT_MIN = 20;
 export const INSPECTOR_PROMPT_MAX = 2000;
+export const INSPECTOR_TEMPLATE_MAX = 20000;
+
+/** 检查员模板可用占位符（公共骨架由检查员自己维护）。 */
+export const INSPECTOR_TEMPLATE_PLACEHOLDERS = [
+  'name',
+  'domain',
+  'focus',
+  'goal',
+  'supplement',
+  'subgoalBlock',
+  'completedBlock',
+  'result',
+  'evidenceBlock',
+  'rules',
+  'outputFormat',
+] as const;
+
+/** 缺少这些占位符会让检查员失去目标/产物/输出约束，直接拒绝保存。 */
+export const REQUIRED_INSPECTOR_TEMPLATE_PLACEHOLDERS: readonly string[] = ['goal', 'result', 'outputFormat'];
 
 export const DEFAULT_INSPECTORS: readonly InspectorConfig[] = [
   {
@@ -20,6 +39,7 @@ export const DEFAULT_INSPECTORS: readonly InspectorConfig[] = [
     prompt: '重点检查：目标是否被完整覆盖；关键路径是否可运行；边界与异常是否处理；结论是否有可复核的依据。',
     profileId: 'x-router',
     model: '',
+    template: '',
     enabled: true,
     builtin: true,
     order: 0,
@@ -33,6 +53,7 @@ const inspectorSchema = z
     domain: z.string().trim().min(1).max(20),
     description: z.string().trim().max(200).default(''),
     prompt: z.string().trim().min(INSPECTOR_PROMPT_MIN).max(INSPECTOR_PROMPT_MAX),
+    template: z.string().max(INSPECTOR_TEMPLATE_MAX).default(''),
     profileId: z.string().min(1),
     model: z.string().max(200).default(''),
     enabled: z.boolean().default(true),
@@ -54,12 +75,13 @@ export function normalizeInspectors(items: InspectorConfig[]): InspectorConfig[]
   for (const item of items) {
     if (byId.has(item.id)) continue;
     // builtin 只允许内置 id，避免自定义项被误标成不可删。
-    byId.set(item.id, { ...item, builtin: item.id === BUILTIN_INSPECTOR_ID });
+    byId.set(item.id, { ...item, template: item.template ?? '', builtin: item.id === BUILTIN_INSPECTOR_ID });
   }
   const builtin = byId.get(BUILTIN_INSPECTOR_ID) ?? { ...DEFAULT_INSPECTORS[0] };
   byId.set(BUILTIN_INSPECTOR_ID, {
     ...builtin,
     id: BUILTIN_INSPECTOR_ID,
+    template: builtin.template ?? '',
     builtin: true,
     enabled: true,
   });
@@ -74,6 +96,36 @@ export function parseInspectors(input: unknown): InspectorConfig[] {
 /** 校验单个检查员（供管理端写入/更新使用）。 */
 export function parseInspector(input: unknown): InspectorConfig {
   return inspectorSchema.parse(input) as InspectorConfig;
+}
+
+const TEMPLATE_PLACEHOLDER_RE = /\{\{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*\}\}/g;
+
+export interface InspectorTemplateValidation {
+  ok: boolean;
+  error?: string;
+  missing?: string[];
+  unknown?: string[];
+}
+
+/** 校验单个检查员的自定义模板；空串表示使用内置模板。 */
+export function validateInspectorTemplate(template: string): InspectorTemplateValidation {
+  const text = template ?? '';
+  if (!text.trim()) return { ok: true };
+  if (text.length < 100) {
+    return { ok: false, error: '模板过短（至少 100 字符），无法覆盖检查要素' };
+  }
+  const used = new Set<string>();
+  for (const match of text.matchAll(TEMPLATE_PLACEHOLDER_RE)) used.add(match[1]);
+  const known = new Set<string>(INSPECTOR_TEMPLATE_PLACEHOLDERS);
+  const unknown = [...used].filter((name) => !known.has(name));
+  if (unknown.length) {
+    return { ok: false, error: `存在未知占位符：${unknown.map((name) => `{{${name}}}`).join('、')}`, unknown };
+  }
+  const missing = REQUIRED_INSPECTOR_TEMPLATE_PLACEHOLDERS.filter((name) => !used.has(name));
+  if (missing.length) {
+    return { ok: false, error: `缺少必需占位符：${missing.map((name) => `{{${name}}}`).join('、')}`, missing };
+  }
+  return { ok: true };
 }
 
 /**
@@ -177,6 +229,8 @@ export class InspectorConfigStore {
         id: BUILTIN_INSPECTOR_ID,
         profileId: clean.profileId,
         model: clean.model,
+        // 内置评审员允许自定义模板；留空即沿用代码里的默认模板。
+        template: clean.template ?? '',
         enabled: true,
         builtin: true,
       };

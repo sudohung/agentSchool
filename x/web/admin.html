@@ -309,7 +309,7 @@
 
   <div class="panel">
     <div class="panel-title">评审模板（审查口径）</div>
-    <p class="muted">模板决定决策 Agent 如何审查产物：留空=使用内置模板。占位符由系统渲染，保存前会校验必需占位符，避免评审结果无法解析。</p>
+    <p class="muted">该模板只用于「单评审路径」（检查组关闭、或检查组降级回退时）。检查组启用时，各检查员使用自己在「检查员」页配置的评审模板。</p>
     <div class="agent-form">
       <label class="check full-row"><span>启用自定义模板</span><input id="goalTemplateCustom" type="checkbox"></label>
       <label class="full-row">模板内容
@@ -366,8 +366,15 @@
       <label>排序<input id="inspectorOrder" type="number" min="0" max="999"></label>
       <label class="full-row">描述<input id="inspectorDescription" placeholder="一句话说明这个检查员关注什么"></label>
       <label class="full-row">检核要点
-        <textarea id="inspectorPrompt" class="full-row" rows="6" placeholder="重点检查：密钥是否硬编码；鉴权/越权路径；…"></textarea>
+        <textarea id="inspectorPrompt" class="full-row" rows="4" placeholder="重点检查：密钥是否硬编码；鉴权/越权路径；…"></textarea>
       </label>
+      <label class="full-row">评审模板（留空=使用代码内置模板）
+        <textarea id="inspectorTemplate" class="full-row" rows="10" placeholder="留空则使用内置模板；可用占位符 {{name}} {{domain}} {{focus}} {{goal}} {{result}} {{evidenceBlock}} {{rules}} {{outputFormat}} …"></textarea>
+      </label>
+      <div class="agent-form-actions">
+        <button type="button" class="ghost" id="inspectorTemplateFill">填入内置模板</button>
+      </div>
+      <div id="inspectorTemplateHint" class="muted full-row"></div>
       <label>绑定 Agent<select id="inspectorProfile"></select></label>
       <label>模型<select id="inspectorModel"></select></label>
       <div class="agent-form-actions">

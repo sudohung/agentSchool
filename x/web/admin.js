@@ -1215,6 +1215,14 @@ $('goalPlannerProfile').addEventListener('change', () => {
   });
 });
 $('inspectorForm').addEventListener('submit', saveInspector);
+$('inspectorTemplateFill').addEventListener('click', () => {
+  if (!inspectorDefaultTemplate) {
+    $('inspectorTemplateHint').textContent = '内置模板尚未加载，请先刷新。';
+    return;
+  }
+  $('inspectorTemplate').value = inspectorDefaultTemplate;
+  $('inspectorTemplateHint').textContent = '已填入内置模板，可直接修改后保存。';
+});
 $('inspectorResetBtn').addEventListener('click', resetInspectorForm);
 $('inspectorProfile').addEventListener('change', () => {
   void loadModelOptions({
@@ -1424,10 +1432,12 @@ setInterval(() => {
 
 let adminInspectors = [];
 let editingInspectorId = null;
+let inspectorDefaultTemplate = '';
 
 async function loadInspectorsAdmin() {
   const data = await api('/api/admin/inspectors');
   adminInspectors = Array.isArray(data.items) ? data.items : [];
+  inspectorDefaultTemplate = data.defaultTemplate || '';
   renderInspectorRows();
   fillInspectorProfiles();
   fillInspectorDefaults();
@@ -1508,6 +1518,10 @@ function editInspector(id) {
   $('inspectorOrder').value = item.order;
   $('inspectorDescription').value = item.description || '';
   $('inspectorPrompt').value = item.prompt;
+  $('inspectorTemplate').value = item.template || '';
+  $('inspectorTemplateHint').textContent = item.template
+    ? '当前使用自定义模板；清空后回到代码内置模板。'
+    : '当前使用代码内置模板（可点「填入内置模板」后修改）。';
   fillInspectorProfiles();
   $('inspectorProfile').value = item.profileId;
   void loadModelOptions({
@@ -1537,6 +1551,8 @@ function resetInspectorForm() {
   for (const field of ['inspectorName', 'inspectorDomain', 'inspectorPrompt', 'inspectorDescription', 'inspectorOrder']) {
     $(field).disabled = false;
   }
+  $('inspectorTemplate').value = '';
+  $('inspectorTemplateHint').textContent = '';
   $('inspectorFormStatus').textContent = '';
 }
 
@@ -1552,6 +1568,7 @@ async function saveInspector(event) {
         domain: $('inspectorDomain').value.trim(),
         description: $('inspectorDescription').value.trim(),
         prompt: $('inspectorPrompt').value.trim(),
+        template: $('inspectorTemplate').value.trim(),
         profileId: $('inspectorProfile').value,
         model: $('inspectorModel').value.trim(),
         enabled: true,

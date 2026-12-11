@@ -10,6 +10,7 @@ import {
   parseInspector,
   resolveInspectionMembers,
   validateInspectionConfig,
+  validateInspectorTemplate,
 } from '../src/goal/inspectorConfig';
 import { DEFAULT_GOAL_CONFIG } from '../src/goal/goalConfig';
 import type { InspectorConfig } from '../src/goal/goalTypes';
@@ -98,6 +99,37 @@ describe('inspector config', () => {
 
     items = store.remove('ins_security');
     expect(items.map((item) => item.id)).toEqual([BUILTIN_INSPECTOR_ID]);
+  });
+
+  it('检查员模板校验：空=默认、字段齐全才放行', () => {
+    expect(validateInspectorTemplate('').ok).toBe(true);
+    expect(validateInspectorTemplate('太短').ok).toBe(false);
+    const ok = validateInspectorTemplate(
+      '[检查角色]\n你是检查员，只做检核，不修改任何文件，也不调用任何工具，不执行任何命令。\n逐项对照目标与验收标准，指出阻塞项与可执行建议，不要吹毛求疵。\n\n[目标]\n{{goal}}\n\n[产物]\n{{result}}\n\n[输出]\n{{outputFormat}}',
+    );
+    expect(ok.ok).toBe(true);
+    const missing = validateInspectorTemplate(
+      '[检查角色]\n你是检查员，只做检核，不修改任何文件，也不调用任何工具，不执行任何命令。\n逐项对照目标与验收标准，指出阻塞项与可执行建议，不要吹毛求疵。\n\n[目标]\n{{goal}}\n\n[产物]\n{{result}}',
+    );
+    expect(missing.ok).toBe(false);
+    expect(missing.missing).toContain('outputFormat');
+    const unknown = validateInspectorTemplate(
+      '[检查角色]\n你是检查员，只做检核，不修改任何文件，也不调用任何工具，不执行任何命令；逐项对照目标。\n{{goal}} {{result}} {{outputFormat}} {{badThing}}',
+    );
+    expect(unknown.ok).toBe(false);
+    expect(unknown.unknown).toEqual(['badThing']);
+  });
+
+  it('内置评审员可以保存自定义模板，清空后回到默认', () => {
+    const path = storePath();
+    const store = new InspectorConfigStore(path);
+    store.ensure();
+    const base = DEFAULT_INSPECTORS[0];
+    const template = '[检查角色]\n{{name}}\n[目标]\n{{goal}}\n[产物]\n{{result}}\n[输出]\n{{outputFormat}}';
+    let items = store.upsert({ ...base, profileId: 'worker', model: '', template }, 'update');
+    expect(items.find((item) => item.id === BUILTIN_INSPECTOR_ID)?.template).toBe(template);
+    items = store.upsert({ ...base, profileId: 'worker', model: '', template: '' }, 'update');
+    expect(items.find((item) => item.id === BUILTIN_INSPECTOR_ID)?.template).toBe('');
   });
 
   it('内置项更新只改绑定与模型', () => {

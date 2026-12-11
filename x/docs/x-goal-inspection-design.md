@@ -12,7 +12,7 @@ P0 + 管理端 UI 已实现，`vitest` 全量通过（307 cases，其中检查�
 |---|---|
 | 类型 | `src/goal/goalTypes.ts`（`InspectorConfig` / `InspectionConfig` / `GoalCheckRecord`） |
 | 配置 | `src/goal/inspectorConfig.ts`（`InspectorConfigStore` + 内置评审员保护）、`src/goal/goalConfig.ts`（`inspection` 段） |
-| 提示词 | `src/goal/inspectionPrompts.ts`（检查员 / 负责人 / 解析 / 摘要） |
+| 提示词 | `src/goal/inspectionPrompts.ts`（内置模板 / 检查员 / 负责人 / 解析 / 摘要） |
 | 执行 | `src/goal/inspectionRunner.ts`（并行调度 + 超时 + 降级） |
 | 编排 | `src/goal/goalManager.ts`（`evaluateRound` 分流、快照成员、事件、system message） |
 | 存储 | `src/store/db.ts`（`goal_checks`）、`src/store/goalDao.ts`（`insertCheck` / `listChecks`） |
@@ -246,6 +246,7 @@ const judged = useGroup
       "domain": "安全与权限",
       "description": "关注密钥、越权、注入、日志泄露。",
       "prompt": "重点检查：是否硬编码密钥；鉴权/越权路径；SQL/命令注入；敏感信息是否落日志。",
+      "template": "",
       "profileId": "x-router",
       "model": "",
       "enabled": true,
@@ -264,7 +265,8 @@ const judged = useGroup
 | `name` | 1–30 字 |
 | `domain` | 1–20 字（展示用） |
 | `description` | ≤ 200 字 |
-| `prompt` | 20–2000 字（检核要点，不含骨架） |
+| `prompt` | 20–2000 字（检核要点，以 `{{focus}}` 注入模板） |
+| `template` | ≤20000 字；空=使用代码内置模板；非空时必需 `{{goal}}`/`{{result}}`/`{{outputFormat}}` |
 | `profileId` | 必须存在于 agent 池 |
 | `model` | 空 = 沿用 profile/实例默认 |
 | `enabled` | 内置项恒为 true |
@@ -469,7 +471,9 @@ export interface GoalCheckRecord {
 }
 ```
 
-- 复用 `judgeTemplate` 的占位符渲染：新增 `{{name}}`、`{{domain}}`、`{{focus}}` 三个占位符，其余沿用 `{{goal}}/{{subgoalBlock}}/{{result}}/{{evidenceBlock}}/{{completedBlock}}`；
+- **模板归属检查员**：每个检查员在管理端维护自己的评审模板（`InspectorConfig.template`），留空则使用代码内置模板 `DEFAULT_INSPECTOR_TEMPLATE`（内置评审员因此保持原有默认口径）；
+- 可用占位符：`{{name}}`、`{{domain}}`、`{{focus}}`、`{{goal}}`、`{{supplement}}`、`{{subgoalBlock}}`、`{{completedBlock}}`、`{{result}}`、`{{evidenceBlock}}`、`{{rules}}`、`{{outputFormat}}`；必需：`{{goal}}`、`{{result}}`、`{{outputFormat}}`；
+- 全局「评审模板」（`judge.template`）只作用于单评审路径（检查组关闭 / 降级回退），不再影响检查员；
 - `{{evidenceBlock}}` 使用现有的三态语义（`ok/empty/unavailable`），`unavailable` 时明确"不要据此判定虚报"。
 
 ### 6.2 负责人 prompt

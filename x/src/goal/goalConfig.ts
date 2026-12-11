@@ -143,7 +143,7 @@ const inspectionLeadSchema = z
 const inspectionSchema = z
   .object({
     enabled: z.boolean().default(true),
-    defaultMemberIds: z.array(z.string().min(1)).max(10).default([]),
+    defaultMemberIds: z.array(z.string().min(1)).max(10).default(['builtin-reviewer']),
     maxMembers: z.number().int().min(1).max(10).default(5),
     maxParallel: z.number().int().min(1).max(8).default(3),
     memberTimeoutMs: z.number().int().positive().default(90000),
