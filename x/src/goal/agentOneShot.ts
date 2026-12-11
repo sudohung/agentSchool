@@ -20,6 +20,8 @@ export interface AgentOneShotOptions {
   sessionTitle: string;
   /** 错误码前缀，例如 JUDGE → JUDGE_TIMEOUT。 */
   errorPrefix: string;
+  /** 外部取消信号：取消时立即结束等待并释放会话。 */
+  signal?: AbortSignal;
   logger?: Logger;
 }
 
@@ -90,7 +92,7 @@ export async function runAgentOneShot(options: AgentOneShotOptions): Promise<str
 
     const prompt = options.systemHint ? `${options.systemHint}\n\n${options.prompt}` : options.prompt;
     await lease.client.prompt(sessionId, prompt);
-    await Promise.race([done, delay(options.timeoutMs)]);
+    await Promise.race([done, delay(options.timeoutMs), abortPromise(options.signal, `${prefix}_ABORTED`)]);
 
     if (interactionError) {
       await rejectAction;
@@ -129,5 +131,14 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms);
     timer.unref?.();
+  });
+}
+
+/** 外部取消：abort 时以错误结束等待，由调用方的 finally 负责释放会话。 */
+function abortPromise(signal: AbortSignal | undefined, message: string): Promise<never> {
+  if (!signal) return new Promise<never>(() => undefined);
+  if (signal.aborted) return Promise.reject(new Error(message));
+  return new Promise<never>((_, reject) => {
+    signal.addEventListener('abort', () => reject(new Error(message)), { once: true });
   });
 }

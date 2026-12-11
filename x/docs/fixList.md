@@ -1048,3 +1048,80 @@
 
 - [x] FIX-092 追加提问后 agent 回复保持在最下面
 - [x] `npx vitest run` 全量通过（215 tests）
+
+## Round 31（检查组功能代码评审）
+
+### FIX-093: `onMemberError=fail` 被静默降级为单评审
+
+**File**: `src/goal/goalManager.ts`（`evaluateRound`）
+
+**Problem**: 检查员失败策略配置为 `fail` 时，runner 返回 `error=INSPECTION_MEMBER_FAILED` 且 `verdict=null`；`evaluateRound` 对所有 `verdict=null` 一律回退单评审，导致"本轮判失败"的语义失效，目标仍可能被判通过。
+
+**Fix**: 对 `INSPECTION_MEMBER_FAILED` 直接抛错，交由 `run()` 的 catch 生成 `judgeFailureVerdict`，按 `onJudgeError` 处理；其余降级原因（全员失败/负责人超时）保持回退单评审。补一条 manager 级用例。
+
+### FIX-094: 检查记录落库异常会中断整轮检查
+
+**File**: `src/goal/inspectionRunner.ts`（`emitCheck`）
+
+**Problem**: `input.onCheck` 直接调用，若是 DB 写入异常会 reject 当前检查员任务，进而让 `Promise.all` 失败、`inspect()` 抛错，最终整轮被判评审异常——审计写入不应影响主流程。
+
+**Fix**: `emitCheck` 内部 try/catch 并记录 warn，检查结果仍返回给调用方。
+
+### FIX-095: 并行池中单个任务异常会中断其他检查员
+
+**File**: `src/goal/inspectionRunner.ts`（`runWithConcurrency`）
+
+**Problem**: 任一 worker reject 会让 `Promise.all` 立即失败，其余并行检查被放弃且不记录结果。
+
+**Fix**: 每个任务包 try/catch，异常只记录不向上抛。
+
+### FIX-096: 检查员/负责人提示词丢失段落空行
+
+**File**: `src/goal/inspectionPrompts.ts`
+
+**Problem**: `.filter((line) => line !== '')` 把用于分段的空行一并删掉，渲染出的提示词段落紧贴，可读性与原有评审提示词不一致。
+
+**Fix**: 可选块用 `null` 占位，过滤条件改为 `line !== null`，保留空行。
+
+### FIX-097: 检查员 JSON 修复重试未带系统约束
+
+**File**: `src/goal/inspectionRunner.ts`
+
+**Problem**: 修复重试的 `runAgentOneShot` 未传 `systemHint`，与首次调用口径不一致。
+
+**Fix**: 复用 `CHECK_SYSTEM_HINT`（只输出 JSON）。
+
+### FIX-098: 管理端并行加载导致默认检查员勾选竞态
+
+**File**: `web/admin.js`
+
+**Problem**: `loadAll` 同时调用 `loadGoalConfig` 与 `loadInspectorsAdmin`，两者都会 `fillInspectorDefaults`，先完成的一方可能用未初始化的 `goalConfigState` 覆盖已勾选的默认成员。
+
+**Fix**: 移除 `loadAll` 里的独立调用（`loadGoalConfig` 内部已 await），刷新按钮仍保留。
+
+### FIX-099: 检查员输出解析未排除数组
+
+**File**: `src/goal/inspectionPrompts.ts`（`parseInspectorOutput`）
+
+**Problem**: `typeof [] === 'object'`，若模型直接返回数组会被当成 findings 对象（内部字段全空），把"格式错误"误当成"没有发现问题"。
+
+**Fix**: 显式排除 `Array.isArray`；同时保留"数组包裹单个对象仍可提取"的容错（截取首个 `{...}`）。
+
+### FIX-100（建议，未改代码）: 目标详情可能返回过多检查记录
+
+**File**: `src/goal/goalManager.ts`（`getDetail`）
+
+**Problem**: 最大轮次已放宽到 1000，`getDetail` 会返回全部 `rounds` 与全部 `checks`，极端情况下详情接口响应可达数 MB。
+
+**Fix**: P1 建议给 `checks` 增加"最近 N 轮"截断或独立分页接口；当前单目标常规轮次（≤10）下无影响，暂不改动。
+
+### Round 31 清单
+
+- [x] FIX-093 `onMemberError=fail` 不再静默降级
+- [x] FIX-094 落库异常不影响检查结果
+- [x] FIX-095 并行任务异常隔离
+- [x] FIX-096 提示词保留段落空行
+- [x] FIX-097 修复重试带系统约束
+- [x] FIX-098 管理端默认成员勾选竞态
+- [x] FIX-099 解析排除数组
+- [x] FIX-100（建议）详情载荷上限，记录待办

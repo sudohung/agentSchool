@@ -14,6 +14,7 @@ import { AgentPool, type AgentClient } from '../pool/pool';
 import { SessionManager, type PeerTransport } from '../session/sessionManager';
 import { GoalConfigStore } from '../goal/goalConfig';
 import { GoalManager } from '../goal/goalManager';
+import { InspectorConfigStore } from '../goal/inspectorConfig';
 import { InlinePersistence } from '../persistence/inline';
 import type { OutboxPersistence } from '../persistence/types';
 import type { Store } from '../store/dao';
@@ -27,6 +28,7 @@ export interface XNodeOptions {
   kind?: string;
   persistence?: OutboxPersistence;
   goalConfigStore?: GoalConfigStore;
+  inspectorStore?: InspectorConfigStore;
   sessionOptions?: {
     executionTimeoutMs?: number;
     openTimeoutMs?: number;
@@ -41,6 +43,7 @@ export interface XNode {
   router: Router;
   sessions: SessionManager;
   goals: GoalManager;
+  inspectors: InspectorConfigStore;
   peers: PeerManager;
   persistence: OutboxPersistence;
   manifest: XAgentManifest;
@@ -134,12 +137,16 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
   const goalConfigStore = options.goalConfigStore
     ?? new GoalConfigStore(join(config.configDir, 'goal.json'), logger);
   goalConfigStore.ensure();
+  const inspectorStore = options.inspectorStore
+    ?? new InspectorConfigStore(join(config.configDir, 'inspectors.json'), logger);
+  inspectorStore.ensure();
   const goals = new GoalManager({
     nodeId: config.nodeId,
     sessions,
     pool,
     store: options.store,
     configStore: goalConfigStore,
+    inspectorStore,
     logger,
   });
 
@@ -229,6 +236,7 @@ export function createXNode(config: XConfig, options: XNodeOptions): XNode {
     router,
     sessions,
     goals,
+    inspectors: inspectorStore,
     peers: peerManager,
     persistence,
     manifest,

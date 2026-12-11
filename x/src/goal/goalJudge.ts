@@ -51,7 +51,7 @@ interface JudgeRawResult {
   evidenceCheck?: unknown;
 }
 
-const JUDGE_SYSTEM_HINT = [
+export const JUDGE_SYSTEM_HINT = [
   '[系统] 你是独立验收评审专家，只输出 JSON；不要调用工具、不要修改任何文件。',
 ].join('\n');
 

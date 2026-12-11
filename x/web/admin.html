@@ -37,6 +37,7 @@
       <button type="button" data-target="adminView">连接管理</button>
       <button type="button" data-target="agentsView">Agent 池</button>
       <button type="button" data-target="goalsView">目标验收</button>
+      <button type="button" data-target="inspectorsView">检查员</button>
       <button type="button" data-target="securityView">安全设置</button>
     </aside>
     <div class="admin-main">
@@ -281,6 +282,24 @@
       </label>
       <label>最大并发目标<input id="goalMaxConcurrent" type="number" min="1" max="8"></label>
       <label class="check"><span>首轮后固定执行者</span><input id="goalPinWorker" type="checkbox" checked></label>
+      <label class="check full-row"><span>启用检查组</span><input id="goalInspectionEnabled" type="checkbox" checked></label>
+      <label>最大成员数<input id="goalInspectionMaxMembers" type="number" min="1" max="10"></label>
+      <label>并行上限<input id="goalInspectionMaxParallel" type="number" min="1" max="8"></label>
+      <label>单员超时（秒）<input id="goalInspectionMemberTimeout" type="number" min="5"></label>
+      <label>阶段总超时（秒）<input id="goalInspectionTotalTimeout" type="number" min="10"></label>
+      <label>成员失败策略
+        <select id="goalInspectionOnMemberError">
+          <option value="skip">跳过失败成员</option>
+          <option value="fail">本轮判失败</option>
+        </select>
+      </label>
+      <label class="check"><span>向检查员提供工具证据</span><input id="goalInspectionIncludeEvidence" type="checkbox" checked></label>
+      <label>负责人 Agent<select id="goalInspectionLeadProfile"></select></label>
+      <label>负责人模型<select id="goalInspectionLeadModel"></select></label>
+      <label class="full-row">默认检查员（多选，Ctrl/Cmd 点选）
+        <select id="goalInspectionDefaults" multiple size="4"></select>
+      </label>
+      <label class="full-row">说明：检查组为空或不启用时，仍走原来的单评审路径。</label>
       <div class="agent-form-actions">
         <button class="primary" type="submit" id="goalSaveBtn">保存策略</button>
       </div>
@@ -316,6 +335,47 @@
       </thead>
       <tbody id="goalRows"><tr><td colspan="7" class="muted">暂无目标</td></tr></tbody>
     </table>
+  </div>
+</section>
+
+<section id="inspectorsView">
+  <div class="admin-head">
+    <div>
+      <h2>检查员</h2>
+      <p class="muted">检查组由 1..N 个检查员组成，执行完的成果会被并行检核，再由负责人汇总裁决。内置综合评审员不可删除。</p>
+    </div>
+    <button id="refreshInspectors" class="ghost refresh-btn">刷新</button>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">检查员目录</div>
+    <table class="peer-table agent-table">
+      <thead>
+        <tr><th>名称</th><th>领域</th><th>Agent</th><th>模型</th><th>状态</th><th>排序</th><th>操作</th></tr>
+      </thead>
+      <tbody id="inspectorRows"><tr><td colspan="7" class="muted">加载中…</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title" id="inspectorFormTitle">新增检查员</div>
+    <form id="inspectorForm" class="agent-form">
+      <label>ID<input id="inspectorId" placeholder="如 ins_security"></label>
+      <label>名称<input id="inspectorName" placeholder="如 安全审查员"></label>
+      <label>领域<input id="inspectorDomain" placeholder="如 安全与权限"></label>
+      <label>排序<input id="inspectorOrder" type="number" min="0" max="999"></label>
+      <label class="full-row">描述<input id="inspectorDescription" placeholder="一句话说明这个检查员关注什么"></label>
+      <label class="full-row">检核要点
+        <textarea id="inspectorPrompt" class="full-row" rows="6" placeholder="重点检查：密钥是否硬编码；鉴权/越权路径；…"></textarea>
+      </label>
+      <label>绑定 Agent<select id="inspectorProfile"></select></label>
+      <label>模型<select id="inspectorModel"></select></label>
+      <div class="agent-form-actions">
+        <button class="primary" type="submit" id="inspectorSaveBtn">保存</button>
+        <button type="button" class="ghost" id="inspectorResetBtn">清空</button>
+      </div>
+      <div id="inspectorFormStatus" class="muted full-row"></div>
+    </form>
   </div>
 </section>
 

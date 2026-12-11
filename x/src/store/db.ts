@@ -308,6 +308,25 @@ CREATE TABLE IF NOT EXISTS goal_subgoals (
   UNIQUE (goal_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_goal_subgoals ON goal_subgoals (goal_id, seq);
+
+CREATE TABLE IF NOT EXISTS goal_checks (
+  id           TEXT PRIMARY KEY,
+  goal_id      TEXT NOT NULL,
+  round        INTEGER NOT NULL,
+  subgoal_id   TEXT,
+  subgoal_seq  INTEGER,
+  inspector_id TEXT NOT NULL,
+  role         TEXT NOT NULL,
+  status       TEXT NOT NULL,
+  summary      TEXT,
+  findings     TEXT,
+  score        INTEGER,
+  dimensions   TEXT,
+  error        TEXT,
+  started_at   INTEGER,
+  finished_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_goal_checks ON goal_checks (goal_id, round, subgoal_seq);
 `;
 
 export function openDatabase(path: string): Database {

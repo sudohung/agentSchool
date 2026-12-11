@@ -84,6 +84,9 @@ const state = {
   reconnectTimer: null,
   manualClose: false,
   goalOptions: null,
+  // 检查组：可选检查员列表与当前选中的 id。
+  inspectors: null,
+  inspectorIds: [],
   clarifySignature: '',
   // 目标模式：下一次发送用于创建目标，而不是普通对话。
   goalMode: false,
@@ -774,6 +777,8 @@ function applySessionMode() {
   const subgoalsEnabled = state.goalOptions?.subgoals?.enabled !== false;
   $('splitGoalToggle').classList.toggle('hidden', !state.goalMode || !subgoalsEnabled);
   if (!state.goalMode && $('splitGoal')) $('splitGoal').checked = false;
+  $('inspectorWrap').classList.toggle('hidden', !state.goalMode || !inspectorEnabled());
+  if (!state.goalMode) toggleInspectorPanel(false);
   $('input').disabled = frozen;
   $('input').placeholder = frozen
     ? '远端已删除，本会话已冻结；仅可删除本地副本'
@@ -866,6 +871,7 @@ function renderGoalBar(runtimeArg) {
     parts.push(`子目标 ${passed}/${total}`);
     if (goal.currentSubgoalSeq) parts.push(`当前 #${goal.currentSubgoalSeq}`);
   }
+  if (Number(goal.inspectionMemberCount) > 0) parts.push(`检查组 ${goal.inspectionMemberCount} 人`);
   parts.push(`第 ${goal.round || 0}/${goal.maxRounds || 0} 轮`);
   if (goal.lastVerdict && Number.isFinite(Number(goal.lastVerdict.score))) {
     parts.push(`最近评分 ${goal.lastVerdict.score}`);
@@ -1001,6 +1007,42 @@ function cancelCurrentGoal() {
   send({ type: 'goal_cancel', goalId: goal.id });
 }
 
+function inspectorName(id) {
+  if (id === 'lead') return '检查负责人';
+  return (state.inspectors || []).find((item) => item.id === id)?.name || id;
+}
+
+/** 单轮检查区块：按检查员列问题数，最后一行是负责人结论。 */
+function renderCheckBlock(detail, round) {
+  const checks = (Array.isArray(detail.checks) ? detail.checks : []).filter((check) =>
+    Number(check.round) === Number(round.round)
+    && (round.subgoalSeq ? Number(check.subgoalSeq) === Number(round.subgoalSeq) : true));
+  if (checks.length === 0) return '';
+  const members = checks.filter((check) => check.role === 'member');
+  const lead = checks.find((check) => check.role === 'lead');
+  const rows = members.map((check) => {
+    const count = check.findings?.issues?.length ?? 0;
+    const detailText = check.status === 'error'
+      ? `<span class="check-error">失败：${escapeHtml(check.error || '')}</span>`
+      : `${count} 项`;
+    const blocked = (check.findings?.issues || []).filter((issue) => issue.severity === 'blocker').length;
+    return `<div class="goal-check-row">
+      <span class="goal-check-name">${escapeHtml(inspectorName(check.inspectorId))}</span>
+      <span class="goal-check-count${blocked ? ' has-blocker' : ''}">${detailText}</span>
+    </div>`;
+  }).join('');
+  const leadText = lead
+    ? lead.status === 'ok'
+      ? `负责人结论：${lead.score ?? '-'} 分${lead.summary ? ` · ${escapeHtml(lead.summary)}` : ''}`
+      : `负责人失败：${escapeHtml(lead.error || '')}`
+    : '';
+  return `<div class="goal-checks">
+    <div class="goal-checks-title">🛡 检查组（${members.length} 人）</div>
+    ${rows}
+    ${leadText ? `<div class="goal-check-lead">${leadText}</div>` : ''}
+  </div>`;
+}
+
 function renderGoalDetails(detail) {
   const panel = $('goalDetails');
   if (!panel || !detail) return;
@@ -1031,12 +1073,14 @@ function renderGoalDetails(detail) {
     if (verdict?.missing?.length) lines.push(`缺口：${verdict.missing.join('；')}`);
     if (verdict?.nextActions?.length) lines.push(`下一步：${verdict.nextActions.join('；')}`);
     if (round.error) lines.push(`错误：${round.error}`);
+    const checks = renderCheckBlock(detail, round);
     return `<div class="goal-round">
       <div class="goal-round-head">
         <span class="goal-round-title">${round.subgoalSeq ? `子目标 ${round.subgoalSeq} · ` : ''}第 ${round.round} 轮</span>
         <span class="goal-score ${scoreClass}">${escapeHtml(scoreText)}</span>
       </div>
       <div class="goal-round-body">${escapeHtml(lines.join('\n') || '（暂无评审详情）')}</div>
+      ${checks}
     </div>`;
   }).join('');
 }
@@ -1175,15 +1219,93 @@ function resumeGoalFromHistory(goal) {
 }
 
 async function loadGoalOptions() {
+  let data = null;
   try {
-    const data = await api('/api/goal-config');
+    data = await api('/api/goal-config');
     state.goalOptions = data;
     const split = $('splitGoal');
     if (split) split.checked = Boolean(data?.subgoals?.defaultEnabled);
-    applySessionMode();
   } catch {
     state.goalOptions = { enabled: true, subgoals: { enabled: false, defaultEnabled: false } };
   }
+  await loadInspectors(data);
+  applySessionMode();
+}
+
+/** 加载检查员目录并恢复上次选择（不可用的 id 自动丢弃）。 */
+async function loadInspectors(goalConfig) {
+  let items = [];
+  try {
+    const data = await api('/api/inspectors');
+    items = Array.isArray(data?.items) ? data.items : [];
+  } catch {
+    items = [];
+  }
+  state.inspectors = items;
+  const allowed = new Set(items.map((item) => item.id));
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem('x.inspectorIds') || 'null');
+  } catch {
+    saved = null;
+  }
+  const defaults = (goalConfig?.inspection?.defaultMemberIds || []).filter((id) => allowed.has(id));
+  state.inspectorIds = Array.isArray(saved) ? saved.filter((id) => allowed.has(id)) : defaults;
+  renderInspectorPanel();
+  updateInspectorBadge();
+}
+
+function inspectorEnabled() {
+  return state.goalOptions?.inspection?.enabled !== false && (state.inspectors || []).length > 0;
+}
+
+function toggleInspectorPanel(force) {
+  const panel = $('inspectorPanel');
+  const button = $('inspectorBtn');
+  if (!panel || !button) return;
+  const next = typeof force === 'boolean' ? force : panel.classList.contains('hidden');
+  panel.classList.toggle('hidden', !next);
+  button.classList.toggle('active', next);
+}
+
+function renderInspectorPanel() {
+  const panel = $('inspectorPanel');
+  if (!panel) return;
+  const items = state.inspectors || [];
+  if (items.length === 0) {
+    panel.innerHTML = '<div class="muted">暂无可用检查员，请先在管理端添加。</div>';
+    return;
+  }
+  const max = Number(state.goalOptions?.inspection?.maxMembers) || 5;
+  const selected = new Set(state.inspectorIds || []);
+  panel.innerHTML = items.map((item) => {
+    const checked = selected.has(item.id);
+    const disabled = !checked && selected.size >= max;
+    return `<label class="inspector-item${disabled ? ' disabled' : ''}">
+      <input type="checkbox" value="${escapeHtml(item.id)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}>
+      <span class="inspector-name">${escapeHtml(item.name || item.id)}</span>
+      <span class="inspector-domain">${escapeHtml(item.domain || '')}</span>
+    </label>`;
+  }).join('') + `<div class="inspector-hint">最多 ${max} 人；不勾选则使用默认检查组。</div>`;
+  for (const input of panel.querySelectorAll('input[type=checkbox]')) {
+    input.onchange = () => {
+      const id = input.value;
+      const next = new Set(state.inspectorIds || []);
+      if (input.checked) next.add(id);
+      else next.delete(id);
+      state.inspectorIds = [...next];
+      try { localStorage.setItem('x.inspectorIds', JSON.stringify(state.inspectorIds)); } catch { /* ignore */ }
+      updateInspectorBadge();
+      renderInspectorPanel();
+    };
+  }
+}
+
+function updateInspectorBadge() {
+  const button = $('inspectorBtn');
+  if (!button) return;
+  const count = (state.inspectorIds || []).length;
+  button.textContent = count > 0 ? `🛡 检查组 ${count}` : '🛡 检查组';
 }
 
 function setGoalMode(enabled) {
@@ -3593,7 +3715,8 @@ async function submitMessage(mode = 'queue') {
     const goalText = state.quote ? quotePrompt(state.quote, text) : text;
     const subgoalsEnabled = state.goalOptions?.subgoals?.enabled !== false;
     const decompose = subgoalsEnabled && Boolean($('splitGoal')?.checked);
-    const sent = send({ type: 'goal_start', sessionId, goal: goalText, decompose });
+    const memberIds = inspectorEnabled() ? (state.inspectorIds || []) : undefined;
+    const sent = send({ type: 'goal_start', sessionId, goal: goalText, decompose, memberIds });
     if (!sent) return;
     setGoalMode(false);
     clearQuote();
@@ -3673,6 +3796,17 @@ $('composer').onsubmit = async (event) => {
 };
 
 $('goalBtn').onclick = () => setGoalMode(!state.goalMode);
+
+$('inspectorBtn').onclick = (event) => {
+  event.stopPropagation();
+  if (!inspectorEnabled()) return;
+  toggleInspectorPanel();
+};
+
+document.addEventListener('click', (event) => {
+  if (event.target.closest?.('.inspector-wrap')) return;
+  toggleInspectorPanel(false);
+});
 
 $('goalDetailsBtn').onclick = () => void toggleGoalDetails();
 

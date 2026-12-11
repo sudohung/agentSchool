@@ -752,6 +752,32 @@ async function loadGoalConfig() {
   $('goalOnJudgeError').value = config.onJudgeError || 'retry_then_deliver_best';
   $('goalMaxConcurrent').value = config.maxConcurrentGoals || 2;
   $('goalPinWorker').checked = config.pinWorker !== false;
+
+  const inspection = config.inspection || {};
+  $('goalInspectionEnabled').checked = inspection.enabled !== false;
+  $('goalInspectionMaxMembers').value = inspection.maxMembers || 5;
+  $('goalInspectionMaxParallel').value = inspection.maxParallel || 3;
+  $('goalInspectionMemberTimeout').value = Math.round((inspection.memberTimeoutMs || 90000) / 1000);
+  $('goalInspectionTotalTimeout').value = Math.round((inspection.totalTimeoutMs || 180000) / 1000);
+  $('goalInspectionOnMemberError').value = inspection.onMemberError || 'skip';
+  $('goalInspectionIncludeEvidence').checked = inspection.includeEvidence !== false;
+  const leadSelect = $('goalInspectionLeadProfile');
+  leadSelect.innerHTML = '<option value="">沿用评审 Agent</option>';
+  for (const profile of data.profiles || []) {
+    const option = document.createElement('option');
+    option.value = profile.id;
+    option.textContent = `${profile.id}${profile.internal ? '（内置）' : ''}`;
+    leadSelect.appendChild(option);
+  }
+  leadSelect.value = inspection.lead?.profileId || '';
+  void loadModelOptions({
+    selectId: 'goalInspectionLeadModel',
+    hintId: null,
+    profileId: inspection.lead?.profileId || judge.profileId || 'x-router',
+    current: inspection.lead?.model || '',
+  });
+  await loadInspectorsAdmin().catch(() => undefined);
+
   updateGoalThreshold();
   await loadGoalTemplate().catch((error) => {
     const status = $('goalTemplateStatus');
@@ -867,6 +893,21 @@ async function saveGoalConfig(event) {  event.preventDefault();
           onJudgeError: $('goalOnJudgeError').value,
           pinWorker: $('goalPinWorker').checked,
           maxConcurrentGoals: Number($('goalMaxConcurrent').value) || 2,
+          inspection: {
+            enabled: $('goalInspectionEnabled').checked,
+            maxMembers: Number($('goalInspectionMaxMembers').value) || 5,
+            maxParallel: Number($('goalInspectionMaxParallel').value) || 3,
+            memberTimeoutMs: Math.max(5, Number($('goalInspectionMemberTimeout').value) || 90) * 1000,
+            totalTimeoutMs: Math.max(10, Number($('goalInspectionTotalTimeout').value) || 180) * 1000,
+            onMemberError: $('goalInspectionOnMemberError').value,
+            includeEvidence: $('goalInspectionIncludeEvidence').checked,
+            defaultMemberIds: [...($('goalInspectionDefaults').selectedOptions || [])].map((option) => option.value),
+            lead: {
+              profileId: $('goalInspectionLeadProfile').value,
+              model: $('goalInspectionLeadModel').value.trim(),
+              timeoutMs: 120000,
+            },
+          },
         },
       };
       const data = await api('/api/admin/goal/config', { method: 'POST', body: JSON.stringify(payload) });
@@ -1173,6 +1214,25 @@ $('goalPlannerProfile').addEventListener('change', () => {
     current: $('goalPlannerModel').value,
   });
 });
+$('inspectorForm').addEventListener('submit', saveInspector);
+$('inspectorResetBtn').addEventListener('click', resetInspectorForm);
+$('inspectorProfile').addEventListener('change', () => {
+  void loadModelOptions({
+    selectId: 'inspectorModel',
+    hintId: null,
+    profileId: $('inspectorProfile').value,
+    current: $('inspectorModel').value,
+  });
+});
+$('goalInspectionLeadProfile').addEventListener('change', () => {
+  void loadModelOptions({
+    selectId: 'goalInspectionLeadModel',
+    hintId: null,
+    profileId: $('goalInspectionLeadProfile').value || $('goalJudgeProfile').value,
+    current: $('goalInspectionLeadModel').value,
+  });
+});
+bindRefresh('refreshInspectors', loadInspectorsAdmin);
 $('goalTemplateAgenticBtn').addEventListener('click', generateGoalTemplate);
 $('goalTemplateSaveBtn').addEventListener('click', saveGoalTemplate);
 $('goalStrictness').addEventListener('change', updateGoalThreshold);
@@ -1359,3 +1419,185 @@ setInterval(() => {
 setInterval(() => {
   if (!document.hidden) loadResources().catch(() => {});
 }, 3000);
+
+// ==================== 检查员目录 ====================
+
+let adminInspectors = [];
+let editingInspectorId = null;
+
+async function loadInspectorsAdmin() {
+  const data = await api('/api/admin/inspectors');
+  adminInspectors = Array.isArray(data.items) ? data.items : [];
+  renderInspectorRows();
+  fillInspectorProfiles();
+  fillInspectorDefaults();
+}
+
+function fillInspectorProfiles() {
+  const select = $('inspectorProfile');
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML = '';
+  for (const profile of goalConfigState?.profiles || []) {
+    const option = document.createElement('option');
+    option.value = profile.id;
+    option.textContent = `${profile.id}${profile.internal ? '（内置）' : ''}`;
+    select.appendChild(option);
+  }
+  if (current) select.value = current;
+}
+
+function fillInspectorDefaults() {
+  const select = $('goalInspectionDefaults');
+  if (!select) return;
+  const wanted = new Set(goalConfigState?.config?.inspection?.defaultMemberIds || []);
+  select.innerHTML = '';
+  for (const item of adminInspectors) {
+    if (!item.enabled) continue;
+    const option = document.createElement('option');
+    option.value = item.id;
+    option.textContent = `${item.name}（${item.domain}）`;
+    option.selected = wanted.has(item.id);
+    select.appendChild(option);
+  }
+}
+
+function renderInspectorRows() {
+  const tbody = $('inspectorRows');
+  if (!tbody) return;
+  if (adminInspectors.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">暂无检查员</td></tr>';
+    return;
+  }
+  tbody.innerHTML = adminInspectors.map((item) => {
+    const lock = item.builtin ? ' 🔒' : '';
+    return `<tr>
+      <td>${escapeHtml(item.name)}${lock}</td>
+      <td>${escapeHtml(item.domain)}</td>
+      <td class="mono">${escapeHtml(item.profileId)}</td>
+      <td class="mono">${escapeHtml(item.model || '默认')}</td>
+      <td>${item.enabled ? '启用' : '停用'}</td>
+      <td>${Number(item.order) || 0}</td>
+      <td>
+        <button class="ghost" data-inspector-edit="${escapeHtml(item.id)}">编辑</button>
+        ${item.builtin ? '' : `<button class="ghost" data-inspector-toggle="${escapeHtml(item.id)}">${item.enabled ? '停用' : '启用'}</button>
+        <button class="ghost" data-inspector-remove="${escapeHtml(item.id)}">删除</button>`}
+      </td>
+    </tr>`;
+  }).join('');
+  for (const button of tbody.querySelectorAll('[data-inspector-edit]')) {
+    button.onclick = () => editInspector(button.dataset.inspectorEdit);
+  }
+  for (const button of tbody.querySelectorAll('[data-inspector-toggle]')) {
+    button.onclick = () => void toggleInspector(button.dataset.inspectorToggle);
+  }
+  for (const button of tbody.querySelectorAll('[data-inspector-remove]')) {
+    button.onclick = () => void removeInspector(button.dataset.inspectorRemove);
+  }
+}
+
+function editInspector(id) {
+  const item = adminInspectors.find((entry) => entry.id === id);
+  if (!item) return;
+  editingInspectorId = item.id;
+  $('inspectorFormTitle').textContent = `编辑检查员：${item.name}`;
+  $('inspectorId').value = item.id;
+  $('inspectorId').disabled = true;
+  $('inspectorName').value = item.name;
+  $('inspectorDomain').value = item.domain;
+  $('inspectorOrder').value = item.order;
+  $('inspectorDescription').value = item.description || '';
+  $('inspectorPrompt').value = item.prompt;
+  fillInspectorProfiles();
+  $('inspectorProfile').value = item.profileId;
+  void loadModelOptions({
+    selectId: 'inspectorModel',
+    hintId: null,
+    profileId: item.profileId,
+    current: item.model || '',
+  });
+  if (item.builtin) {
+    // 内置评审员只允许改绑定与模型。
+    for (const field of ['inspectorName', 'inspectorDomain', 'inspectorPrompt', 'inspectorDescription', 'inspectorOrder']) {
+      $(field).disabled = true;
+    }
+  } else {
+    for (const field of ['inspectorName', 'inspectorDomain', 'inspectorPrompt', 'inspectorDescription', 'inspectorOrder']) {
+      $(field).disabled = false;
+    }
+  }
+  $('inspectorFormStatus').textContent = item.builtin ? '内置评审员：仅可调整绑定 Agent 与模型' : '';
+}
+
+function resetInspectorForm() {
+  editingInspectorId = null;
+  $('inspectorFormTitle').textContent = '新增检查员';
+  $('inspectorForm').reset();
+  $('inspectorId').disabled = false;
+  for (const field of ['inspectorName', 'inspectorDomain', 'inspectorPrompt', 'inspectorDescription', 'inspectorOrder']) {
+    $(field).disabled = false;
+  }
+  $('inspectorFormStatus').textContent = '';
+}
+
+async function saveInspector(event) {
+  event.preventDefault();
+  const button = $('inspectorSaveBtn');
+  await withButtonBusy(button, async () => {
+    const payload = {
+      mode: editingInspectorId ? 'update' : 'create',
+      inspector: {
+        id: $('inspectorId').value.trim(),
+        name: $('inspectorName').value.trim(),
+        domain: $('inspectorDomain').value.trim(),
+        description: $('inspectorDescription').value.trim(),
+        prompt: $('inspectorPrompt').value.trim(),
+        profileId: $('inspectorProfile').value,
+        model: $('inspectorModel').value.trim(),
+        enabled: true,
+        order: Number($('inspectorOrder').value) || 100,
+      },
+    };
+    try {
+      const data = await api('/api/admin/inspectors', { method: 'POST', body: JSON.stringify(payload) });
+      adminInspectors = data.items || [];
+      renderInspectorRows();
+      fillInspectorDefaults();
+      $('inspectorFormStatus').textContent = '已保存';
+      toast('检查员已保存');
+      if (!editingInspectorId) resetInspectorForm();
+    } catch (error) {
+      $('inspectorFormStatus').textContent = `保存失败：${error.message}`;
+      toast(error.message);
+    }
+  });
+}
+
+async function toggleInspector(id) {
+  const item = adminInspectors.find((entry) => entry.id === id);
+  if (!item) return;
+  try {
+    const data = await api('/api/admin/inspectors', {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'update', inspector: { ...item, enabled: !item.enabled } }),
+    });
+    adminInspectors = data.items || [];
+    renderInspectorRows();
+    fillInspectorDefaults();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function removeInspector(id) {
+  if (!confirm(`删除检查员 ${id}？历史目标不受影响。`)) return;
+  try {
+    const data = await api(`/api/admin/inspectors/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    adminInspectors = data.items || [];
+    renderInspectorRows();
+    fillInspectorDefaults();
+    toast('已删除');
+  } catch (error) {
+    toast(error.message);
+  }
+}

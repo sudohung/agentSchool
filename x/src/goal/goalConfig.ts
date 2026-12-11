@@ -69,6 +69,21 @@ export const DEFAULT_GOAL_CONFIG: GoalConfig = {
     onPlannerError: 'fallback_direct',
     newWorkerSessionPerSubgoal: false,
   },
+  inspection: {
+    enabled: true,
+    defaultMemberIds: ['builtin-reviewer'],
+    maxMembers: 5,
+    maxParallel: 3,
+    memberTimeoutMs: 90000,
+    totalTimeoutMs: 180000,
+    onMemberError: 'skip',
+    includeEvidence: true,
+    lead: {
+      profileId: '',
+      model: '',
+      timeoutMs: 120000,
+    },
+  },
   strictness: 3,
   passScore: null,
   maxRounds: 5,
@@ -116,11 +131,35 @@ const subgoalsSchema = z
   })
   .default({});
 
+const inspectionLeadSchema = z
+  .object({
+    // 空字符串表示「沿用评审 profile」，避免历史配置缺省时指向不存在的 Agent。
+    profileId: z.string().default(''),
+    model: z.string().default(''),
+    timeoutMs: z.number().int().positive().default(120000),
+  })
+  .default({});
+
+const inspectionSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    defaultMemberIds: z.array(z.string().min(1)).max(10).default([]),
+    maxMembers: z.number().int().min(1).max(10).default(5),
+    maxParallel: z.number().int().min(1).max(8).default(3),
+    memberTimeoutMs: z.number().int().positive().default(90000),
+    totalTimeoutMs: z.number().int().positive().default(180000),
+    onMemberError: z.enum(['skip', 'fail']).default('skip'),
+    includeEvidence: z.boolean().default(true),
+    lead: inspectionLeadSchema,
+  })
+  .default({});
+
 export const goalConfigSchema = z
   .object({
     enabled: z.boolean().default(true),
     judge: judgeSchema,
     subgoals: subgoalsSchema,
+    inspection: inspectionSchema,
     strictness: z.number().int().min(1).max(5).default(3),
     passScore: z.number().min(0).max(100).nullable().default(null),
     maxRounds: z.number().int().min(1).max(1000).default(5),

@@ -104,6 +104,7 @@ export async function createTestNode(options: CreateNodeOptions): Promise<TestNo
     sessions: node.sessions,
     goals: node.goals,
     goalConfigs,
+    inspectors: node.inspectors,
     peers: node.peers,
     peerConfigs,
     profileConfigs,

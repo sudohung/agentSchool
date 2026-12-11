@@ -4,8 +4,35 @@
 > 代码基线：`agentSchool/x`（X 节点 v0.3.0，Node 24 + node:sqlite + OpenCode v2）
 > 核心思想：**普通 Agent 执行 → 检查组并行检核 → 检查负责人汇总裁决**，以"分层并行"替代当前的单评审。
 
-## 0. 设计决策摘要
+## 0. 实现状态（2026-12-11）
 
+P0 + 管理端 UI 已实现，`vitest` 全量通过（307 cases，其中检查组相关 23 cases）。
+
+| 层 | 文件 |
+|---|---|
+| 类型 | `src/goal/goalTypes.ts`（`InspectorConfig` / `InspectionConfig` / `GoalCheckRecord`） |
+| 配置 | `src/goal/inspectorConfig.ts`（`InspectorConfigStore` + 内置评审员保护）、`src/goal/goalConfig.ts`（`inspection` 段） |
+| 提示词 | `src/goal/inspectionPrompts.ts`（检查员 / 负责人 / 解析 / 摘要） |
+| 执行 | `src/goal/inspectionRunner.ts`（并行调度 + 超时 + 降级） |
+| 编排 | `src/goal/goalManager.ts`（`evaluateRound` 分流、快照成员、事件、system message） |
+| 存储 | `src/store/db.ts`（`goal_checks`）、`src/store/goalDao.ts`（`insertCheck` / `listChecks`） |
+| API | `src/access/server.ts`（检查员 CRUD、`/api/inspectors`、目标启动 `memberIds`、详情 `checks`） |
+| WS | `src/access/webSessionAdapter.ts`（`goal_start.memberIds`） |
+| Web UI | `web/chat.html`、`web/app.js`、`web/styles.css`（检查组选择器、目标条、详情检查区块） |
+| 管理端 | `web/admin.html`、`web/admin.js`（「检查员」页 + 检查策略配置） |
+| 测试 | `tests/inspectorConfig.test.ts`、`tests/inspectionPrompts.test.ts`、`tests/inspectionRunner.test.ts`、`tests/goalInspection.test.ts`、`tests/inspectorsApi.test.ts` |
+
+实现相对设计稿的三处调整：
+
+1. **成员超限**：设计稿写 400，实际实现为「按 `maxMembers` 截断 + 返回 `warnings`」，避免前端缓存过期导致目标创建直接失败。
+2. **负责人落库 id**：检查记录里负责人固定为 `lead`（不写 profileId），前端据此展示「检查负责人」。
+3. **负责人 profile 为空**：`inspection.lead.profileId` 允许为空，表示沿用 `judge.profileId`，兼容历史配置与测试环境。
+
+未实现（按 P1 计划）：`onlyWhenFailed`、`goal_checks` 定期清理、检查员权重。
+
+---
+
+## 0. 设计决策摘要
 | 决策 | 结论 | 理由 |
 |---|---|---|
 | 检查组与现有评审的关系 | **方案 A：检查组替代单评审** | 满足"分层并行"；负责人复用现有 `verdict` schema，阈值/严格度/no-progress 零改动 |
@@ -301,7 +328,7 @@ const snapshot: GoalConfig = {
 
 校验规则：
 - 去重、保序；
-- 超过 `maxMembers` → 400 `INSPECTION_TOO_MANY_MEMBERS`；
+- 超过 `maxMembers` → 截断到上限并在返回体 `warnings` 说明（实现选择，避免前端缓存过期直接报错）；
 - 含已删除/未启用 id → 忽略并在返回体 `warnings` 里说明；若最终为空 → 回落单评审；
 - `builtin-reviewer` 被停用属配置错误，启动时由 store 强制回正。
 

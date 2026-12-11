@@ -30,6 +30,12 @@ import {
   validateJudgeTemplate,
 } from '../goal/judgeTemplate';
 import { generateJudgeTemplate } from '../goal/judgeTemplateAgent';
+import {
+  BUILTIN_INSPECTOR_ID,
+  InspectorConfigStore,
+  parseInspector,
+  validateInspectionConfig,
+} from '../goal/inspectorConfig';
 import { WebSessionAdapter } from './webSessionAdapter';
 import { TopologyFlowMonitor } from './topologyFlowMonitor';
 import type { Binding } from '../executor/types';
@@ -42,6 +48,7 @@ export interface AccessServerOptions {
   sessions: SessionManager;
   goals?: GoalManager;
   goalConfigs?: GoalConfigStore;
+  inspectors?: InspectorConfigStore;
   peers: PeerManager;
   peerConfigs: PeerConfigStore;
   profileConfigs: ProfileConfigStore;
@@ -590,7 +597,19 @@ export class AccessServer {
             defaultEnabled: config.subgoals.defaultEnabled,
             maxSubgoals: config.subgoals.maxSubgoals,
           },
+          inspection: {
+            enabled: config.inspection.enabled,
+            defaultMemberIds: config.inspection.defaultMemberIds,
+            maxMembers: config.inspection.maxMembers,
+          },
         });
+      }
+      if (url.pathname === '/api/inspectors' && method === 'GET') {
+        const store = this.options.inspectors;
+        const items = (store?.load() ?? [])
+          .filter((item) => item.enabled)
+          .map(({ id, name, domain, description }) => ({ id, name, domain, description }));
+        return this.json(res, 200, { items });
       }
       if (url.pathname === '/api/goals' && method === 'POST') {
         if (!this.options.goals) return this.json(res, 404, { error: 'GOAL_UNAVAILABLE' });
@@ -602,6 +621,7 @@ export class AccessServer {
             strictness: typeof body.strictness === 'number' ? body.strictness : undefined,
             maxRounds: typeof body.maxRounds === 'number' ? body.maxRounds : undefined,
             decompose: body.decompose === true,
+            memberIds: Array.isArray(body.memberIds) ? body.memberIds.map((id: unknown) => String(id)) : undefined,
           });
           return this.json(res, 202, { goal });
         } catch (error) {
@@ -913,6 +933,8 @@ export class AccessServer {
           config,
           effectiveThreshold: resolveThreshold(config),
           strictnessLevels: STRICTNESS_LEVELS.map(({ value, label, threshold }) => ({ value, label, threshold })),
+          inspectors: this.options.inspectors?.load() ?? [],
+          builtinInspectorId: BUILTIN_INSPECTOR_ID,
           profiles: this.options.pool.listProfiles().map((profile) => ({
             id: profile.id,
             model: profile.model ?? '',
@@ -936,11 +958,29 @@ export class AccessServer {
             ...current.judge,
             ...(payload.judge && typeof payload.judge === 'object' ? payload.judge as Record<string, unknown> : {}),
           },
+          inspection: {
+            ...current.inspection,
+            ...(payload.inspection && typeof payload.inspection === 'object'
+              ? (payload.inspection as Record<string, unknown>)
+              : {}),
+            ...(payload.inspection
+              && typeof payload.inspection === 'object'
+              && typeof (payload.inspection as Record<string, unknown>).lead === 'object'
+              ? { lead: { ...current.inspection.lead, ...((payload.inspection as Record<string, unknown>).lead as Record<string, unknown>) } }
+              : {}),
+          },
         };
         try {
           const candidate = parseGoalConfig(merged);
           if (candidate.judge.profileId && !this.options.pool.hasProfile(candidate.judge.profileId)) {
             return this.json(res, 400, { error: `评审 profile 不存在: ${candidate.judge.profileId}` });
+          }
+          if (candidate.inspection.lead.profileId && !this.options.pool.hasProfile(candidate.inspection.lead.profileId)) {
+            return this.json(res, 400, { error: `检查负责人 profile 不存在: ${candidate.inspection.lead.profileId}` });
+          }
+          if (this.options.inspectors) {
+            const inspectorError = validateInspectionConfig(candidate.inspection, this.options.inspectors.load());
+            if (inspectorError) return this.json(res, 400, { error: inspectorError });
           }
           const saved = configs.save(candidate);
           return this.json(res, 200, {
@@ -1005,6 +1045,52 @@ export class AccessServer {
           return this.json(res, 200, { template: generated.template, warnings: generated.warnings });
         } catch (error) {
           return this.json(res, 502, { error: (error as Error).message });
+        }
+      }
+      // ==================== 管理端：检查员目录 ====================
+      if (url.pathname === '/api/admin/inspectors' && method === 'GET') {
+        const store = this.options.inspectors;
+        if (!store) return this.json(res, 404, { error: 'INSPECTION_UNAVAILABLE' });
+        return this.json(res, 200, { items: store.load(), builtinId: BUILTIN_INSPECTOR_ID });
+      }
+      if (url.pathname === '/api/admin/inspectors' && method === 'POST') {
+        const store = this.options.inspectors;
+        if (!store) return this.json(res, 404, { error: 'INSPECTION_UNAVAILABLE' });
+        const body = await this.readJson(req);
+        try {
+          const inspector = parseInspector(body?.inspector ?? body);
+          if (inspector.id === BUILTIN_INSPECTOR_ID) {
+            // 内置项只允许调整绑定模型，其余字段由服务端保持默认。
+            const base = store.load().find((item) => item.id === BUILTIN_INSPECTOR_ID);
+            if (base) Object.assign(inspector, {
+              name: base.name,
+              domain: base.domain,
+              description: base.description,
+              prompt: base.prompt,
+              enabled: true,
+              builtin: true,
+              order: base.order,
+            });
+          }
+          if (!this.options.pool.hasProfile(inspector.profileId)) {
+            return this.json(res, 400, { error: `Agent 不存在: ${inspector.profileId}` });
+          }
+          const mode = body?.mode === 'update' ? 'update' : 'create';
+          const items = store.upsert(inspector, mode);
+          return this.json(res, 200, { saved: true, items });
+        } catch (error) {
+          return this.json(res, 400, { error: (error as Error).message });
+        }
+      }
+      if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'inspectors' && method === 'DELETE') {
+        const store = this.options.inspectors;
+        if (!store) return this.json(res, 404, { error: 'INSPECTION_UNAVAILABLE' });
+        try {
+          const items = store.remove(decodeURIComponent(parts[3]));
+          return this.json(res, 200, { removed: true, items });
+        } catch (error) {
+          const message = (error as Error).message;
+          return this.json(res, message === 'BUILTIN_INSPECTOR' ? 400 : 404, { error: message });
         }
       }
       if (url.pathname === '/api/admin/goals' && method === 'GET') {

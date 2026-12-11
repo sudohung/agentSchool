@@ -2295,3 +2295,48 @@ body.chat-page .binding-actions button { padding: 3px 7px; font-size: 10.5px; }
   font-size: 12px;
   line-height: 1.55;
 }
+
+/* 检查组选择器与详情 */
+.inspector-wrap { position: relative; display: flex; }
+.inspector-panel {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  width: 260px;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(20, 24, 34, .97);
+  box-shadow: 0 12px 32px rgba(5, 8, 16, .45);
+  z-index: 40;
+}
+.inspector-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.inspector-item:hover { background: rgba(107, 124, 255, .12); }
+.inspector-item.disabled { opacity: .45; cursor: not-allowed; }
+.inspector-name { flex: 1; color: var(--ink); }
+.inspector-domain { color: var(--muted); font-size: 11.5px; }
+.inspector-hint { margin-top: 6px; font-size: 11.5px; color: var(--muted); }
+
+.goal-checks {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+.goal-checks-title { margin-bottom: 4px; color: var(--ink); }
+.goal-check-row { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
+.goal-check-name { color: var(--ink); }
+.goal-check-count.has-blocker { color: #ff7b7b; }
+.goal-check-count .check-error { color: #ff7b7b; }
+.goal-check-lead { margin-top: 4px; color: var(--ink); }

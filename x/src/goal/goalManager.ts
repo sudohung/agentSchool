@@ -10,6 +10,10 @@ import { GoalConfigStore, normalizeStrictness, resolveThreshold, strictnessLabel
 import { GoalJudge, judgeFailureVerdict, type GoalJudgeLike } from './goalJudge';
 import { GoalPlanner, type GoalPlannerLike } from './goalPlanner';
 import { reconcileToolEvidence } from './evidenceReconcile';
+import { BUILTIN_INSPECTOR_ID, InspectorConfigStore, resolveInspectionMembers } from './inspectorConfig';
+import { InspectionRunner } from './inspectionRunner';
+import { summarizeChecks } from './inspectionPrompts';
+import type { JudgeEvaluateInput, JudgeEvaluateResult } from './goalJudge';
 import {
   buildWorkerPrompt,
   goalFinalMessage,
@@ -22,6 +26,7 @@ import {
   type GoalDetailView,
   type GoalEvent,
   type GoalEventName,
+  type GoalCheckRecord,
   type GoalEvidenceStatus,
   type GoalListFilter,
   type GoalRecord,
@@ -36,6 +41,7 @@ import {
   type GoalToolEvidence,
   type GoalVerdict,
   type GoalView,
+  type InspectorConfig,
 } from './goalTypes';
 
 const MAX_GOAL_CHARS = 4000;
@@ -47,6 +53,8 @@ interface GoalRun {
   goalId: string;
   cancelled: boolean;
   stopReason?: string;
+  /** 检查组并行调用使用的中止信号。 */
+  abort?: AbortController;
 }
 
 export interface GoalManagerOptions {
@@ -62,6 +70,15 @@ export interface GoalManagerOptions {
   duplicateWindowMs?: number;
   /** 工具证据对账（默认开启）：用 opencode 本地库补齐流事件漏采的调用记录。 */
   evidenceReconcile?: { enabled: boolean; dbPath?: string };
+  /** 检查员目录；缺省时检查组功能不可用（回退单评审）。 */
+  inspectorStore?: InspectorConfigStore;
+  /** 检查组执行器（可注入测试替身）。 */
+  inspectionRunner?: InspectionRunnerLike;
+}
+
+/** 检查组执行器的最小接口，便于测试注入。 */
+export interface InspectionRunnerLike {
+  inspect(input: Parameters<InspectionRunner['inspect']>[0]): ReturnType<InspectionRunner['inspect']>;
 }
 
 /**
@@ -83,6 +100,8 @@ export class GoalManager {
   private readonly now: () => number;
   private readonly duplicateWindowMs: number;
   private readonly evidenceReconcile: { enabled: boolean; dbPath?: string };
+  private readonly inspectorStore?: InspectorConfigStore;
+  private readonly inspectionRunner?: InspectionRunnerLike;
   private readonly listeners = new Set<(event: GoalEvent) => void>();
   private readonly runs = new Map<string, GoalRun>();
   private readonly runPromises = new Map<string, Promise<void>>();
@@ -98,7 +117,12 @@ export class GoalManager {
     this.now = options.now ?? (() => Date.now());
     this.duplicateWindowMs = options.duplicateWindowMs ?? DUPLICATE_WINDOW_MS;
     this.evidenceReconcile = options.evidenceReconcile ?? { enabled: true };
+    this.inspectorStore = options.inspectorStore;
     this.log = (options.logger ?? silentLogger).child({ component: 'goal', nodeId: options.nodeId });
+    this.inspectionRunner = options.inspectionRunner
+      ?? (options.inspectorStore
+        ? new InspectionRunner({ pool: options.pool, logger: this.log, now: this.now })
+        : undefined);
     this.judge = options.judge ?? new GoalJudge({ pool: options.pool, logger: this.log, now: this.now });
     this.planner = options.planner ?? new GoalPlanner({ pool: options.pool, logger: this.log });
     // 会话被删除时，终止其活跃目标（DB 行由 Store.deleteSession 级联删除）。
@@ -163,10 +187,20 @@ export class GoalManager {
 
     const strictness = normalizeStrictness(input.strictness ?? config.strictness);
     const maxRounds = clampInt(input.maxRounds ?? config.maxRounds, 1, 1000, config.maxRounds);
+    const resolved = this.resolveMembers(input.memberIds, config.inspection);
     const snapshot: GoalConfig = {
       ...config,
       judge: { ...config.judge },
       subgoals: { ...config.subgoals, planner: { ...config.subgoals.planner } },
+      inspection: {
+        ...config.inspection,
+        lead: {
+          ...config.inspection.lead,
+          // 未显式配置负责人时沿用评审 profile。
+          profileId: config.inspection.lead.profileId || config.judge.profileId,
+        },
+        memberIds: resolved.memberIds,
+      },
       strictness,
       maxRounds,
     };
@@ -211,7 +245,28 @@ export class GoalManager {
       this.trackRun(record.id, this.run(record, run));
     }
 
-    return this.toView(record);
+    const view = this.toView(record);
+    return resolved.warnings.length ? { ...view, warnings: resolved.warnings } : view;
+  }
+
+  /**
+   * 解析本次生效的检查员。
+   *
+   * - 未配置检查员目录或检查组被关闭 → 返回空（强制走单评审）；
+   * - 未显式指定成员时使用配置里的默认成员；
+   * - 始终保证至少包含内置评审员。
+   */
+  private resolveMembers(
+    requested: string[] | undefined,
+    inspection: GoalConfig['inspection'],
+  ): { memberIds: string[]; warnings: string[] } {
+    if (!this.inspectorStore || !inspection.enabled) return { memberIds: [], warnings: [] };
+    const items = this.inspectorStore.load();
+    const wanted = requested && requested.length > 0 ? requested : inspection.defaultMemberIds;
+    const resolved = resolveInspectionMembers(wanted, items, inspection.maxMembers);
+    // 目录里连内置项都缺失时，store.ensure() 会补回；这里再兜底一次。
+    if (resolved.memberIds.length === 0) resolved.memberIds = [BUILTIN_INSPECTOR_ID];
+    return resolved;
   }
 
   /** 拆解目标并进入 clarifying；失败按 onPlannerError 处理。 */
@@ -462,7 +517,10 @@ export class GoalManager {
     if (isTerminalGoalStatus(record.status)) return this.toView(record);
 
     const run = this.runs.get(goalId);
-    if (run) run.cancelled = true;
+    if (run) {
+      run.cancelled = true;
+      run.abort?.abort();
+    }
     const updated = this.dao.update(goalId, {
       status: 'cancelled',
       error: reason,
@@ -499,7 +557,10 @@ export class GoalManager {
     if (isTerminalGoalStatus(record.status)) throw new Error(`GOAL_NOT_ACTIVE:${record.status}`);
 
     const run = this.runs.get(goalId);
-    if (run) run.cancelled = true;
+    if (run) {
+      run.cancelled = true;
+      run.abort?.abort();
+    }
     this.markPendingSubgoalsSkipped(goalId);
 
     // 先中止在途轮次，避免跳过之后执行者继续产出。
@@ -625,6 +686,7 @@ export class GoalManager {
       rounds: this.dao.listRounds(goalId),
       config: record.configSnapshot,
       subgoals: this.dao.subgoalViews(goalId),
+      checks: this.dao.listChecks(goalId),
     };
   }
 
@@ -650,6 +712,7 @@ export class GoalManager {
     const pending: Promise<void>[] = [];
     for (const [goalId, run] of this.runs) {
       run.cancelled = true;
+      run.abort?.abort();
       const record = this.dao.get(goalId);
       if (record) {
         await this.sessions.abortTurn(record.sessionId).catch(() => undefined);
@@ -687,6 +750,8 @@ export class GoalManager {
     let lowProgress = 0;
     let stopReason = '';
     const startedAt = this.now();
+    const abort = new AbortController();
+    run.abort = abort;
 
     try {
       while (current.round < current.maxRounds) {
@@ -872,7 +937,7 @@ export class GoalManager {
 
         let verdict: GoalVerdict;
         try {
-          const judged = await this.judge.evaluate({
+          const judgeInput: JudgeEvaluateInput = {
             goalId: current.id,
             round,
             goal: current.goal,
@@ -886,6 +951,7 @@ export class GoalManager {
             threshold: current.threshold,
             config: current.configSnapshot.judge,
             subgoal: subgoal ? {
+              id: subgoal.id,
               seq: subgoal.seq,
               total: subgoals.length,
               title: subgoal.title,
@@ -895,7 +961,8 @@ export class GoalManager {
               notes: subgoal.notes,
               completed,
             } : undefined,
-          });
+          };
+          const judged = await this.evaluateRound(current, judgeInput, run, round);
           verdict = { ...judged.verdict, passed: judged.verdict.score >= current.threshold };
           this.log.info('goal round judged', {
             goalId: current.id,
@@ -1053,8 +1120,109 @@ export class GoalManager {
         : 'exhausted';
       await this.finish(current, finalStatus, best, lastVerdict, current.round, stopReason);
     } finally {
+      abort.abort();
       this.runs.delete(record.id);
     }
+  }
+
+  /**
+   * 单轮评审入口：检查组启用时走并行检核 + 负责人汇总，否则走单评审。
+   *
+   * 任何"组不可用"的情况都回退单评审，保证原有行为不被削弱。
+   */
+  private async evaluateRound(
+    current: GoalRecord,
+    judgeInput: JudgeEvaluateInput,
+    run: GoalRun,
+    round: number,
+  ): Promise<JudgeEvaluateResult> {
+    const inspection = current.configSnapshot.inspection;
+    const memberIds = inspection?.memberIds ?? [];
+    const useGroup = Boolean(
+      inspection?.enabled && memberIds.length > 0 && this.inspectorStore && this.inspectionRunner,
+    );
+    if (!useGroup) return this.judge.evaluate(judgeInput);
+
+    const members = this.loadMembers(memberIds, inspection.maxMembers);
+    if (members.length === 0) {
+      this.appendSystemMessage(current, '⚠️ 检查员均不可用，已回退单评审。');
+      return this.judge.evaluate(judgeInput);
+    }
+
+    this.emit('inspecting', current, { round, memberCount: members.length });
+    const result = await this.inspectionRunner!.inspect({
+      goalId: current.id,
+      round,
+      goal: judgeInput.goal,
+      supplement: judgeInput.supplement,
+      result: judgeInput.result,
+      evidence: judgeInput.evidence,
+      evidenceStatus: judgeInput.evidenceStatus,
+      members,
+      settings: { ...inspection, memberIds },
+      threshold: judgeInput.threshold,
+      subgoal: judgeInput.subgoal,
+      lastVerdict: judgeInput.lastVerdict,
+      signal: run.abort?.signal,
+      onCheck: (record) => {
+        this.dao.insertCheck(record);
+        this.emit('inspected', current, {
+          round,
+          partial: true,
+          checks: [summarizeCheck(record)],
+        });
+      },
+    });
+
+    const issues = sumIssues(result.checks);
+    this.appendSystemMessage(current, summarizeChecks({
+      total: members.length,
+      ok: result.checks.filter((check) => check.role === 'member' && check.status === 'ok').length,
+      failed: result.checks.filter((check) => check.role === 'member' && check.status === 'error').length,
+      blockers: issues.blocker,
+      majors: issues.major,
+      minors: issues.minor,
+      degraded: result.degraded,
+    }));
+    this.emit('inspected', current, {
+      round,
+      partial: false,
+      degraded: result.degraded,
+      checks: result.checks.map(summarizeCheck),
+    });
+
+    if (!result.verdict) {
+      // onMemberError=fail：成员失败即本轮失败，不能降级成单评审绕过配置。
+      if (result.error === 'INSPECTION_MEMBER_FAILED') {
+        throw new Error('INSPECTION_MEMBER_FAILED');
+      }
+      this.appendSystemMessage(current, '⚠️ 检查组未能给出结论，已回退单评审。');
+      this.log.warn('inspection degraded to single judge', {
+        goalId: current.id,
+        round,
+        error: result.error,
+      });
+      return this.judge.evaluate(judgeInput);
+    }
+    return { verdict: result.verdict, raw: result.raw, attempts: result.attempts };
+  }
+
+  /** 按快照里的 id 加载启用中的检查员；保留选择顺序。 */
+  private loadMembers(memberIds: string[], maxMembers: number): InspectorConfig[] {
+    if (!this.inspectorStore) return [];
+    const byId = new Map(this.inspectorStore.load().map((item) => [item.id, item]));
+    const members: InspectorConfig[] = [];
+    for (const id of memberIds) {
+      const item = byId.get(id);
+      if (!item?.enabled) continue;
+      members.push(item);
+      if (members.length >= maxMembers) break;
+    }
+    if (members.length === 0) {
+      const builtin = byId.get(BUILTIN_INSPECTOR_ID);
+      if (builtin) members.push(builtin);
+    }
+    return members;
   }
 
   private exhaustSubgoal(current: GoalRecord, subgoal: GoalSubgoalRecord, reason: string): void {
@@ -1331,6 +1499,7 @@ export class GoalManager {
       subgoalPassed: subgoals.filter((subgoal) => subgoal.status === 'passed' || subgoal.status === 'skipped').length,
       // 历史目标（创建于 subgoals 配置引入之前）的 configSnapshot 没有 subgoals 字段，必须容错
       allowSkip: record.configSnapshot.subgoals?.allowSkip ?? false,
+      inspectionMemberCount: record.configSnapshot.inspection?.memberIds?.length ?? 0,
       subgoals,
       error: record.error,
       createdAt: record.createdAt,
@@ -1368,7 +1537,17 @@ export class GoalManager {
   private emit(
     event: GoalEventName,
     record: GoalRecord,
-    extra: { round?: number; verdict?: GoalVerdict; message?: GoalSystemMessage; reason?: string; subgoals?: GoalSubgoalView[] } = {},
+    extra: {
+      round?: number;
+      verdict?: GoalVerdict;
+      message?: GoalSystemMessage;
+      reason?: string;
+      subgoals?: GoalSubgoalView[];
+      memberCount?: number;
+      partial?: boolean;
+      degraded?: boolean;
+      checks?: Array<{ inspectorId: string; role: string; status: string; issueCount: number; error?: string }>;
+    } = {},
   ): void {
     const payload: GoalEvent = {
       type: 'goal',
@@ -1447,4 +1626,35 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
   const numeric = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(numeric)) return fallback;
   return Math.min(max, Math.max(min, Math.round(numeric)));
+}
+
+/** 检查记录的前端摘要（隐藏完整 findings，减少事件体积）。 */
+function summarizeCheck(check: GoalCheckRecord): {
+  inspectorId: string;
+  role: string;
+  status: string;
+  issueCount: number;
+  error?: string;
+} {
+  return {
+    inspectorId: check.inspectorId,
+    role: check.role,
+    status: check.status,
+    issueCount: check.findings?.issues.length ?? 0,
+    error: check.error,
+  };
+}
+
+/** 统计各严重度的问题数（只看成功的成员检查）。 */
+function sumIssues(checks: GoalCheckRecord[]): { blocker: number; major: number; minor: number } {
+  const total = { blocker: 0, major: 0, minor: 0 };
+  for (const check of checks) {
+    if (check.role !== 'member' || check.status !== 'ok') continue;
+    for (const issue of check.findings?.issues ?? []) {
+      if (issue.severity === 'blocker') total.blocker += 1;
+      else if (issue.severity === 'major') total.major += 1;
+      else total.minor += 1;
+    }
+  }
+  return total;
 }

@@ -252,6 +252,7 @@ async function cmdServe(): Promise<void> {
     sessions: node.sessions,
     goals: node.goals,
     goalConfigs,
+    inspectors: node.inspectors,
     peers: node.peers,
     peerConfigs,
     profileConfigs,

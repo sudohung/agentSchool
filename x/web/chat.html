@@ -136,6 +136,10 @@
       <label id="splitGoalToggle" class="goal-split hidden" title="先由决策 Agent 拆分子目标，确认后再执行">
         <input id="splitGoal" type="checkbox"> 拆分子目标
       </label>
+      <div id="inspectorWrap" class="inspector-wrap hidden">
+        <button id="inspectorBtn" class="ghost goal-toggle" type="button" title="选择检查组：多个检查员并行检核">🛡 检查组</button>
+        <div id="inspectorPanel" class="inspector-panel hidden"></div>
+      </div>
       <button id="sendBtn" class="primary composer-action" type="submit" title="发送消息" aria-label="发送消息" data-mode="send">
         <svg class="action-icon icon-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.4 20 4l-7.1 16-2.2-6.4-6.2-1.2Z"/></svg>
         <svg class="action-icon icon-append" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10"/><path d="m8 10 4 4 4-4"/><path d="M5 19h14"/></svg>

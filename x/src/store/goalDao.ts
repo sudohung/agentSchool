@@ -12,6 +12,7 @@ import {
   type GoalSubgoalQuestion,
   type GoalSubgoalRecord,
   type GoalSubgoalView,
+  type GoalCheckRecord,
   type GoalToolEvidence,
   type GoalVerdict,
   type SubgoalStatus,
@@ -105,6 +106,26 @@ function mapRound(row: Record<string, unknown>): GoalRoundRecord {
     passed: row.passed === null || row.passed === undefined ? undefined : Boolean(row.passed),
     dimensions: parseJson<Record<GoalDimension, number>>(row.dimensions),
     verdict: parseJson<GoalVerdict>(row.verdict),
+    error: row.error ? String(row.error) : undefined,
+    startedAt: row.started_at ? Number(row.started_at) : undefined,
+    finishedAt: row.finished_at ? Number(row.finished_at) : undefined,
+  };
+}
+
+function mapCheck(row: Record<string, unknown>): GoalCheckRecord {
+  return {
+    id: String(row.id),
+    goalId: String(row.goal_id),
+    round: Number(row.round),
+    subgoalId: row.subgoal_id ? String(row.subgoal_id) : undefined,
+    subgoalSeq: row.subgoal_seq === null || row.subgoal_seq === undefined ? undefined : Number(row.subgoal_seq),
+    inspectorId: String(row.inspector_id),
+    role: row.role === 'lead' ? 'lead' : 'member',
+    status: (row.status === 'ok' || row.status === 'error' ? row.status : 'skipped') as GoalCheckRecord['status'],
+    summary: row.summary ? String(row.summary) : undefined,
+    findings: parseJson<GoalCheckRecord['findings']>(row.findings),
+    score: row.score === null || row.score === undefined ? undefined : Number(row.score),
+    dimensions: parseJson<Record<GoalDimension, number>>(row.dimensions),
     error: row.error ? String(row.error) : undefined,
     startedAt: row.started_at ? Number(row.started_at) : undefined,
     finishedAt: row.finished_at ? Number(row.finished_at) : undefined,
@@ -389,6 +410,46 @@ export class GoalDao {
         id,
       );
     return next;
+  }
+
+  // ==================== 检查记录 ====================
+
+  insertCheck(input: GoalCheckRecord): GoalCheckRecord {
+    this.db
+      .prepare(
+        `INSERT INTO goal_checks
+           (id, goal_id, round, subgoal_id, subgoal_seq, inspector_id, role, status, summary, findings, score, dimensions, error, started_at, finished_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status=excluded.status, summary=excluded.summary, findings=excluded.findings,
+           score=excluded.score, dimensions=excluded.dimensions, error=excluded.error,
+           finished_at=excluded.finished_at`,
+      )
+      .run(
+        input.id,
+        input.goalId,
+        input.round,
+        input.subgoalId ?? null,
+        input.subgoalSeq ?? null,
+        input.inspectorId,
+        input.role,
+        input.status,
+        input.summary ?? null,
+        input.findings ? JSON.stringify(input.findings) : null,
+        input.score ?? null,
+        input.dimensions ? JSON.stringify(input.dimensions) : null,
+        input.error ?? null,
+        input.startedAt ?? null,
+        input.finishedAt ?? null,
+      );
+    return input;
+  }
+
+  listChecks(goalId: string, round?: number): GoalCheckRecord[] {
+    const rows = (round === undefined
+      ? this.db.prepare('SELECT * FROM goal_checks WHERE goal_id=? ORDER BY round ASC, role ASC, inspector_id ASC').all(goalId)
+      : this.db.prepare('SELECT * FROM goal_checks WHERE goal_id=? AND round=? ORDER BY role ASC, inspector_id ASC').all(goalId, round)) as Record<string, unknown>[];
+    return rows.map(mapCheck);
   }
 
   listRounds(goalId: string): GoalRoundRecord[] {

@@ -16,7 +16,7 @@ export type SessionCommand =
   | { type: 'interaction.approve'; sessionId: string; permissionId: string; response: 'once' | 'always' | 'reject' }
   | { type: 'interaction.answer'; sessionId: string; questionId: string; text: string; answers?: Record<string, unknown> }
   | { type: 'interaction.respond'; sessionId: string; interactionId: string; input: Record<string, unknown> }
-  | { type: 'goal.start'; sessionId: string; goal: string; strictness?: number; maxRounds?: number; decompose?: boolean }
+  | { type: 'goal.start'; sessionId: string; goal: string; strictness?: number; maxRounds?: number; decompose?: boolean; memberIds?: string[] }
   | { type: 'goal.cancel'; goalId: string }
   | { type: 'goal.skip'; goalId: string }
   | { type: 'goal.supplement'; goalId: string; text: string }
@@ -119,6 +119,7 @@ export function commandFromWebMessage(message: Record<string, unknown>): Session
         strictness: typeof message.strictness === 'number' ? message.strictness : undefined,
         maxRounds: typeof message.maxRounds === 'number' ? message.maxRounds : undefined,
         decompose: message.decompose === true,
+        memberIds: Array.isArray(message.memberIds) ? message.memberIds.map(String) : undefined,
       };
     }
     case 'goal_cancel': {
@@ -280,6 +281,7 @@ export class WebSessionAdapter {
           strictness: command.strictness,
           maxRounds: command.maxRounds,
           decompose: command.decompose,
+          memberIds: command.memberIds,
         });
         return { replies: [], data: goal };
       }

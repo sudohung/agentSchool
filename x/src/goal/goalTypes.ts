@@ -112,10 +112,84 @@ export interface GoalSubgoalConfig {
   newWorkerSessionPerSubgoal: boolean;
 }
 
+/** 检查员：带领域视角的专职内 agent 配置。 */
+export interface InspectorConfig {
+  id: string;
+  name: string;
+  /** 领域标签，用于列表展示与提示词。 */
+  domain: string;
+  /** 一句话说明，供管理端与选择器展示。 */
+  description: string;
+  /** 检核要点（只描述重点，不包含公共提示词骨架）。 */
+  prompt: string;
+  profileId: string;
+  model: string;
+  enabled: boolean;
+  /** 内置评审员为 true，不可删除/停用。 */
+  builtin: boolean;
+  order: number;
+}
+
+/** 检查组策略（全局配置，成员选择随目标快照固化）。 */
+export interface InspectionConfig {
+  enabled: boolean;
+  defaultMemberIds: string[];
+  maxMembers: number;
+  maxParallel: number;
+  memberTimeoutMs: number;
+  totalTimeoutMs: number;
+  onMemberError: 'skip' | 'fail';
+  includeEvidence: boolean;
+  /** 目标启动时固化的实际成员；仅存在于 configSnapshot。 */
+  memberIds?: string[];
+  lead: {
+    profileId: string;
+    model: string;
+    timeoutMs: number;
+  };
+}
+
+export type CheckSeverity = 'blocker' | 'major' | 'minor';
+
+export interface CheckIssue {
+  severity: CheckSeverity;
+  area: string;
+  detail: string;
+  suggestion: string;
+}
+
+export interface CheckFindings {
+  summary: string;
+  issues: CheckIssue[];
+  positives?: string[];
+}
+
+export type CheckRole = 'member' | 'lead';
+export type CheckStatus = 'ok' | 'error' | 'skipped';
+
+export interface GoalCheckRecord {
+  id: string;
+  goalId: string;
+  round: number;
+  subgoalId?: string;
+  subgoalSeq?: number;
+  inspectorId: string;
+  role: CheckRole;
+  status: CheckStatus;
+  summary?: string;
+  findings?: CheckFindings;
+  score?: number;
+  dimensions?: Record<GoalDimension, number>;
+  error?: string;
+  startedAt?: number;
+  finishedAt?: number;
+}
+
 export interface GoalConfig {
   enabled: boolean;
   judge: GoalJudgeConfig;
   subgoals: GoalSubgoalConfig;
+  inspection: InspectionConfig;
   strictness: GoalStrictness;
   /** 自定义通过线；null 表示按 strictness 映射。 */
   passScore: number | null;
@@ -257,8 +331,12 @@ export interface GoalView {
   subgoalPassed: number;
   /** 当前目标配置是否允许跳过子目标。 */
   allowSkip: boolean;
+  /** 本次目标的检查组人数（0 = 走单评审）。 */
+  inspectionMemberCount?: number;
   subgoals?: GoalSubgoalView[];
   error?: string;
+  /** 启动时被忽略的检查员等提示。 */
+  warnings?: string[];
   createdAt: number;
   updatedAt: number;
   finishedAt?: number;
@@ -268,6 +346,8 @@ export interface GoalDetailView extends GoalView {
   rounds: GoalRoundRecord[];
   config: GoalConfig;
   subgoals: GoalSubgoalView[];
+  /** 检查记录（按轮次/成员），仅检查组模式有值。 */
+  checks: GoalCheckRecord[];
 }
 
 export type GoalEventName =
@@ -285,6 +365,8 @@ export type GoalEventName =
   | 'round'
   | 'waiting'
   | 'judging'
+  | 'inspecting'
+  | 'inspected'
   | 'verdict'
   | 'supplement'
   | 'done'
@@ -323,6 +405,8 @@ export interface GoalStartInput {
   strictness?: number;
   maxRounds?: number;
   decompose?: boolean;
+  /** 本次目标选中的检查员；省略/空数组表示走单评审。 */
+  memberIds?: string[];
 }
 
 export interface SubgoalConfirmInput {

@@ -118,6 +118,8 @@ export function buildWorkerPrompt(input: WorkerPromptInput): string {
 }
 
 export interface JudgeSubgoalContext {
+  /** 子目标 id，用于检查记录关联。 */
+  id?: string;
   seq: number;
   total: number;
   title: string;
@@ -166,7 +168,7 @@ export function buildJudgePrompt(input: JudgePromptInput): string {
   return renderJudgeTemplate(template, values);
 }
 
-function resolveEvidenceStatus(
+export function resolveEvidenceStatus(
   status: GoalEvidenceStatus | undefined,
   evidence: GoalToolEvidence[],
 ): GoalEvidenceStatus {
@@ -174,7 +176,7 @@ function resolveEvidenceStatus(
   return evidence.length > 0 ? 'ok' : 'unavailable';
 }
 
-function buildSubgoalBlock(subgoal?: JudgeSubgoalContext): string {
+export function buildSubgoalBlock(subgoal?: JudgeSubgoalContext): string {
   if (!subgoal) return '';
   return [
     `[当前验收对象] 子目标 ${subgoal.seq}/${subgoal.total}`,
@@ -188,7 +190,7 @@ function buildSubgoalBlock(subgoal?: JudgeSubgoalContext): string {
   ].join('\n');
 }
 
-function buildCompletedBlock(completed: Array<{ seq: number; title: string; summary: string; score: number }>): string {
+export function buildCompletedBlock(completed: Array<{ seq: number; title: string; summary: string; score: number }>): string {
   if (completed.length === 0) return '';
   return [
     '[已完成子目标（一致性约束）]',
