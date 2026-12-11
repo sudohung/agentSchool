@@ -7,33 +7,9 @@
       "provider": "fuyao",
       "model": "fuyao-coding-high",
       "description": ""
-    },
-    {
-      "key": "q4max",
-      "provider": "qianwen-token-plan-personal",
-      "model": "qwen4-max",
-      "description": "Qianwen Qwen4 Max"
-    },
-    {
-      "key": "q38max",
-      "provider": "qianwen-token-plan-personal",
-      "model": "deepseek-v4.1-flash",
-      "description": "deepseek-v4.1-flash"
-    },
-    {
-      "key": "glm",
-      "provider": "qianwen-token-plan-personal",
-      "model": "glm-5.3",
-      "description": "Qianwen GLM-5.3"
-    },
-    {
-      "key": "deepseek",
-      "provider": "qianwen-token-plan-personal",
-      "model": "deepseek-v4-pro",
-      "description": "Qianwen DeepSeek V4 Pro"
     }
   ],
   "security": {
-    "maskSensitive": false
+    "maskSensitive": true
   }
 }

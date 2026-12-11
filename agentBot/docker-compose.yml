@@ -7,7 +7,6 @@ services:
     ports:
       - "8082:8081"
       - "8083:8083"
-      - "8790:8790"
     env_file:
       - .env
       - /root/.config/agentConfig/feishu.env

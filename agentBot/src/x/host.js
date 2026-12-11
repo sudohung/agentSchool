@@ -1,13 +1,17 @@
 /**
- * agentBot 内嵌 X Core（peer 端点）。
+ * agentBot 内嵌 X Core（outbound peer client）。
  *
  * 仅当 X_PEER_ENABLED=1 时启用；X 的配置在 config/x/ 下：
  *   x.json / profiles.json / peers.json / keys/identity.json / data/
  *
+ * agentBot 不监听 peer 端口，只按 peers.json 中 direction=outbound 的对端
+ * 主动拨号；连接建立后通过 canServe=true 允许对端调用本机 role。
+ * 断线由 X Core 的 heartbeat + 指数退避重连负责。
+ *
  * 运行前需要：
  *   1. 在 x/ 项目执行 npm run build，并把 dist 以 x-agent-net 包提供给 agentBot；
  *   2. 生成身份密钥（x keygen --dir config/x）；
- *   3. 在 agentBot 的 config/x/peers.json 登记对端 X 节点公钥。
+ *   3. 在 agentBot 的 config/x/peers.json 登记对端 X 节点公钥与 url。
  *
  * 动态 import 是有意为之：未安装/未构建 X 时 agentBot 仍可只跑飞书链路。
  */
@@ -62,30 +66,20 @@ export async function startXPeer({ roleRegistry, configDir } = {}) {
     const store = new lib.Store(db);
     const node = lib.createXNode(config, { store, kind: 'agentbot' });
 
-    // 启动前把 DB 里上次未完成的绑定标记为 stale/failed（X Core 也会在 start 时做一次）。
+    // 不启动 peer listener；node.start() 会为 direction=outbound 的对端主动拨号，
+    // 失败/断开后按 X Core 的退避策略自动重连。
     node.start();
-    const server = lib.startPeerServer({
-        host: config.host,
-        port: config.port,
-        peers: node.peers,
-        logger,
-    });
-    try {
-        await server.ready;
-    } catch (error) {
-        server.close();
-        await node.stop().catch(() => undefined);
-        lib.closeDatabase(db);
-        throw error;
-    }
-    logger.info(`peer 已启动：${config.host}:${server.port}，nodeId=${config.nodeId}`);
+    const outbound = (config.peers || [])
+        .filter((peer) => peer.enabled && peer.direction === 'outbound')
+        .map((peer) => `${peer.id}=${peer.url}`);
+    logger.info(outbound.length
+        ? `peer client 已启动（outbound）：${outbound.join(', ')}`
+        : 'peer client 已启动，但 peers.json 中没有 direction=outbound 的对端');
 
     return {
         node,
-        server,
         ownsAgentSession: (agentSessionId) => node.sessions.ownsAgentSession(agentSessionId),
         async stop() {
-            server.close();
             await node.stop();
             lib.closeDatabase(db);
         },

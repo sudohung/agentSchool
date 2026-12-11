@@ -51,6 +51,7 @@ npx tsx src/main.ts keygen --dir ../agentBot/config/x
 }
 ```
 
+> `host` / `port` 是 X Core 的 schema 保留字段；agentBot 只拨出不监听，容器内不需要映射 8790。
 > `routing.peerSelection.provider` 必须是 `none`，否则 X 会尝试加载内置决策 profile（需要额外的 decisionBaseUrl）。
 
 `agentBot/config/x/profiles.json` 由 `roles.json` 自动生成（启动时 `syncProfiles`），无需手写。生成结构：
@@ -77,16 +78,16 @@ npx tsx src/main.ts keygen --dir ../agentBot/config/x
 
 ## 3. 登记对端 X
 
-在 `agentBot/config/x/peers.json` 写入调用方 X 的节点信息（只接收入站，不主动拨号）：
+在 `agentBot/config/x/peers.json` 写入对端 X 的节点信息。agentBot 只做主动拨号的 client，不监听 peer 端口：
 
 ```json
 {
   "peers": [
     {
       "id": "x-a",
-      "url": "ws://x-a:8788/peer",
+      "url": "ws://8.138.107.44:8788/peer",
       "publicKey": "-----BEGIN PUBLIC KEY-----\n...X-A 公钥...\n-----END PUBLIC KEY-----",
-      "direction": "inbound",
+      "direction": "outbound",
       "enabled": true,
       "policy": {
         "canServe": true,
@@ -101,6 +102,8 @@ npx tsx src/main.ts keygen --dir ../agentBot/config/x
 }
 ```
 
+`url` 必须从 agentBot 容器可达；`direction=outbound` 时断线会按 1s~30s 指数退避自动重连。
+
 X-A 的 `x.json` 需要打开绑定（否则仍走旧的单槽远端逻辑）：
 
 ```json
@@ -112,14 +115,14 @@ X-A 的 `x.json` 需要打开绑定（否则仍走旧的单槽远端逻辑）：
 }
 ```
 
-在 X-A 的 `peers.json` 加入 agentBot：
+在 X-A 的 `peers.json` 加入 agentBot（链路由 agentBot 拨入，X-A 只 accept；`url` 不参与拨号）：
 
 ```json
 {
   "id": "agentbot",
-  "url": "ws://agentbot:8790/peer",
+  "url": "ws://agentbot-unused/peer",
   "publicKey": "-----BEGIN PUBLIC KEY-----\n...agentBot 公钥...\n-----END PUBLIC KEY-----",
-  "direction": "outbound",
+  "direction": "inbound",
   "enabled": true,
   "policy": {
     "canCall": true,
@@ -141,7 +144,7 @@ X_PEER_ENABLED=1 node src/index.js
 
 1. 读取 `config/roles.json`，生成 `config/x/profiles.json` 与 `config/x/xagent.md`；
 2. `createXNode({ kind: 'agentbot' })` 启动 X Core；
-3. `startPeerServer` 监听 `8790/peer`；
+3. 按 `peers.json` 中 `direction=outbound` 的对端主动拨号，不启动 peer listener；
 4. 把 `ownsAgentSession` 注册给 `OpencodeListener`，避免远端会话的 question/permission 误发到飞书默认群。
 
 未启用或未加载到 X 时，`startXPeer` 返回 `undefined`，飞书链路不受影响。
@@ -198,11 +201,9 @@ cd agentSchool/agentBot
 
 `deploy-peer.sh` 会先打包 X，再构建镜像并以 `X_PEER_ENABLED=1` 启动。
 
-`docker-compose.yml` 已增加：
+`docker-compose.yml` 只需要启用开关，不需要映射 peer 端口（agentBot 不监听）：
 
 ```yaml
-ports:
-  - "8790:8790"
 environment:
   - X_PEER_ENABLED=${X_PEER_ENABLED:-0}
 ```
@@ -250,5 +251,5 @@ npm run smoke:peer
 | `X peer 未启动：缺少 config/x/x.json` | 未初始化 | 按第 2 节创建 |
 | `无法加载 x-agent-net` | 未 build / 未安装 | `cd x && npm run build`，并安装到 agentBot |
 | `missing identity` | 未生成密钥 | `x keygen --dir config/x` |
-| `peer agentbot 未就绪` | 公钥/PSK/网络不通 | 检查双方 `peers.json` 与 `wss/ws` |
+| `peer x-de7ede302653 未就绪` | 公钥/PSK/网络不通，或对端未登记 agentBot | 检查双方 `peers.json` 与 `wss/ws`，确认对端 `direction=inbound` |
 | 飞书群收到远端 question | 共享实例且未注册 owner | 确认 `X_PEER_ENABLED=1` 且 `startXPeer` 成功 |

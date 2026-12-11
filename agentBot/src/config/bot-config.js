@@ -6,7 +6,7 @@
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
-import { readFileSync, existsSync, writeFileSync, renameSync } from 'fs';
+import { readFileSync, existsSync, writeFileSync, renameSync, chmodSync } from 'fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -14,6 +14,9 @@ dotenv.config({ path: join(__dirname, '../../.env') });
 
 /** bot.json 路径（运行时可变配置：服务地址 + 模型列表 + 安全开关） */
 const BOT_JSON_PATH = join(__dirname, '../../config/bot.json');
+
+/** 运行时口令文件（管理页写入，不进版本库；启动时注入 OPENCODE_PASSWORD） */
+const SECRET_JSON_PATH = join(__dirname, '../../config/opencode-secret.json');
 
 /** 安全配置默认值：出站脱敏默认开启 */
 const SECURITY_DEFAULTS = { maskSensitive: true };
@@ -33,6 +36,18 @@ function readBotJson() {
         }
     } catch (error) {
         console.error(`[BotConfig] bot.json 读取失败: ${error.message}`);
+    }
+    return null;
+}
+
+/** 读取口令文件（不存在或损坏返回 null） */
+function readSecretJson() {
+    try {
+        if (existsSync(SECRET_JSON_PATH)) {
+            return JSON.parse(readFileSync(SECRET_JSON_PATH, 'utf-8'));
+        }
+    } catch (error) {
+        console.error(`[BotConfig] 口令文件读取失败: ${error.message}`);
     }
     return null;
 }
@@ -99,6 +114,53 @@ export const BotConfig = {
      */
     getOpencodeBaseUrl() {
         return readBotJson()?.opencodeBaseUrl || this.opencodeBaseUrl;
+    },
+
+    /**
+     * 获取 OpenCode 服务口令（管理页保存的口令文件优先，其次环境变量）
+     * 说明：管理页保存后立即持久化，因此优先级高于 .env，避免重启后被旧值覆盖
+     * @returns {string}
+     */
+    getOpencodePassword() {
+        const stored = readSecretJson()?.password;
+        if (stored) return stored;
+        return process.env.OPENCODE_PASSWORD || '';
+    },
+
+    /**
+     * 服务口令的来源，供管理页展示
+     * @returns {'file'|'env'|'none'}
+     */
+    getOpencodePasswordSource() {
+        if (readSecretJson()?.password) return 'file';
+        return process.env.OPENCODE_PASSWORD ? 'env' : 'none';
+    },
+
+    /**
+     * 保存 OpenCode 服务口令（写入 config/opencode-secret.json，权限 600，不进版本库）
+     * @param {string} password 传空字符串表示清除
+     * @returns {{configured:boolean}}
+     */
+    saveOpencodePassword(password) {
+        const pw = String(password || '').trim();
+        const tmp = `${SECRET_JSON_PATH}.tmp`;
+        writeFileSync(tmp, JSON.stringify({ password: pw }, null, 2), { mode: 0o600 });
+        renameSync(tmp, SECRET_JSON_PATH);
+        chmodSync(SECRET_JSON_PATH, 0o600);
+        return { configured: Boolean(pw) };
+    },
+
+    /**
+     * 启动时把口令文件注入 process.env.OPENCODE_PASSWORD，供 authHeaders 复用
+     * @returns {'env'|'file'|'none'}
+     */
+    applyStoredPassword() {
+        const stored = readSecretJson()?.password;
+        if (stored) {
+            process.env.OPENCODE_PASSWORD = stored;
+            return 'file';
+        }
+        return process.env.OPENCODE_PASSWORD ? 'env' : 'none';
     },
 
     /**

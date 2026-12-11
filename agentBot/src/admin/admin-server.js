@@ -8,6 +8,7 @@
  */
 
 import { createServer } from 'http';
+import { createHash } from 'node:crypto';
 import { BotConfig } from '../config/bot-config.js';
 import { LogPrefix } from '../constants.js';
 import { extractTextResponse } from '../handlers/commands.js';
@@ -22,7 +23,10 @@ const PROTOCOL_CACHE_TTL = 60_000;
 /** 模型列表缓存 TTL（毫秒） */
 const MODELS_CACHE_TTL = 60_000;
 
-/** 实例协议探测缓存：baseUrl -> { protocol, reason, expiresAt } */
+/** 口令指纹：只用于缓存键，不落盘不打印 */
+const passwordKey = (password) => (password ? createHash('sha256').update(password).digest('hex').slice(0, 8) : '-');
+
+/** 实例协议探测缓存：baseUrl::口令指纹 -> { protocol, reason, expiresAt } */
 const PROTOCOL_CACHE = new Map();
 /** 模型列表缓存：baseUrl -> { providers, protocol, expiresAt } */
 const MODELS_CACHE = new Map();
@@ -71,6 +75,9 @@ const ADMIN_HTML = `<!DOCTYPE html>
     <h2>OpenCode 服务</h2>
     <label>服务地址（Base URL）</label>
     <input type="text" id="baseUrl" placeholder="http://127.0.0.1:4096">
+    <label style="margin-top:10px">服务口令（OPENCODE_PASSWORD）</label>
+    <input type="password" id="password" autocomplete="new-password" placeholder="v2 实例必填；留空表示不修改已保存的口令">
+    <div class="meta" id="pwMeta" style="margin-top:4px"></div>
     <div style="margin-top:10px">
       <button class="btn btn-add" style="margin-top:0" onclick="fetchModels()">🔄 获取可用模型</button>
     </div>
@@ -215,7 +222,8 @@ async function fetchModels() {
   if (!(baseUrl.startsWith('http://') || baseUrl.startsWith('https://'))) { showMsg('请先输入以 http(s):// 开头的服务地址', false); return; }
   showMsg('正在从 ' + baseUrl + ' 获取可用模型...', true);
   try {
-    const r = await fetch('/api/models?baseUrl=' + encodeURIComponent(baseUrl));
+    const pw = $('#password').value;
+    const r = await fetch('/api/models?baseUrl=' + encodeURIComponent(baseUrl) + (pw ? '&password=' + encodeURIComponent(pw) : ''));
     const res = await r.json();
     if (!r.ok) { showMsg(res.error || ('获取失败: ' + r.status), false); return; }
     MODEL_DATA = res.providers || [];
@@ -250,6 +258,14 @@ async function load() {
     const r = await fetch('/api/config');
     const cfg = await r.json();
     $('#baseUrl').value = cfg.opencodeBaseUrl || '';
+    $('#password').value = '';
+    const pwSourceText = { env: '环境变量 OPENCODE_PASSWORD（优先）', file: '管理页保存的口令文件', none: '未配置' }[cfg.opencodePasswordSource] || '未知';
+    $('#pwMeta').textContent = cfg.hasOpenCodePassword
+      ? '当前口令来源：' + pwSourceText + '；如需更换，输入新口令后保存（留空则保持不变）'
+      : '当前未配置口令；v2 实例必须填写后才能获取模型/建立会话';
+    $('#password').placeholder = cfg.hasOpenCodePassword
+      ? '已配置，留空表示不修改'
+      : 'v2 实例必填，例如：opencode';
     $('#meta').textContent = '飞书 App: ' + (cfg.feishuAppId ? cfg.feishuAppId.slice(0,8)+'...' : '未配置') + ' ｜ 配置来源: ' + (cfg.source||'-');
     $('#tbl tbody').innerHTML = '';
     (cfg.agents||[]).forEach(addRow);
@@ -286,6 +302,7 @@ async function save() {
   }
   const body = {
     opencodeBaseUrl: $('#baseUrl').value.trim(),
+    opencodePassword: $('#password').value,
     defaultKey: $('#defaultKey').value || agents[0]?.key,
     agents,
     security: { maskSensitive: $('#maskSensitive').checked },
@@ -721,8 +738,11 @@ export function validateModelPresets(agents, defaultKey, providers) {
  */
 function cachedProvidersFor(baseUrl) {
     const base = String(baseUrl || '').replace(/\/+$/, '');
-    const cached = MODELS_CACHE.get(base);
-    if (cached && cached.expiresAt > Date.now() && Array.isArray(cached.providers)) return cached.providers;
+    // 缓存键为 baseUrl::口令指纹，这里按前缀匹配取未过期的一条
+    for (const [key, cached] of MODELS_CACHE) {
+        if (!key.startsWith(`${base}::`)) continue;
+        if (cached.expiresAt > Date.now() && Array.isArray(cached.providers)) return cached.providers;
+    }
     return null;
 }
 
@@ -797,8 +817,10 @@ export class AdminServer {
         if (req.method === 'GET' && url.pathname === '/api/models') {
             // baseUrl 可选：默认用当前配置的地址，便于修改前预览可用模型
             const baseUrl = url.searchParams.get('baseUrl') || BotConfig.getOpencodeBaseUrl();
+            // 口令优先用页面上输入的（保存前预览），缺省用已保存的口令
+            const password = url.searchParams.get('password') || BotConfig.getOpencodePassword();
             try {
-                const result = await this.#fetchProviders(baseUrl);
+                const result = await this.#fetchProviders(baseUrl, password);
                 return this.#json(res, 200, {
                     providers: result.providers,
                     protocol: result.protocol,
@@ -820,7 +842,8 @@ export class AdminServer {
                 agents: cfg.agents,
                 source: cfg.source,
                 security: BotConfig.getSecurityConfig(),
-                hasOpenCodePassword: Boolean(process.env.OPENCODE_PASSWORD),
+                hasOpenCodePassword: Boolean(BotConfig.getOpencodePassword()),
+                opencodePasswordSource: BotConfig.getOpencodePasswordSource(),
                 feishuAppId: process.env.FEISHU_APP_ID || '',
                 feishuWs: this.#gateway?.getConnectionStatus?.() || null,
                 modelIssues,
@@ -834,9 +857,12 @@ export class AdminServer {
                 // 保存前校验模型：实例可达时强校验 provider/model 是否真实存在（不可达时降级为告警）
                 const agents = Array.isArray(body.agents) ? body.agents : [];
                 const baseUrl = String(body.opencodeBaseUrl || BotConfig.getOpencodeBaseUrl() || '');
+                // 口令：本次提交的（若填写）优先于已保存的
+                const submittedPassword = String(body.opencodePassword || '').trim();
+                const effectivePassword = submittedPassword || BotConfig.getOpencodePassword();
                 let warning = '';
                 try {
-                    const { providers } = await this.#fetchProviders(baseUrl);
+                    const { providers } = await this.#fetchProviders(baseUrl, effectivePassword);
                     const modelErrors = validateModelPresets(agents, body.defaultKey, providers);
                     if (modelErrors.length) {
                         return this.#json(res, 400, {
@@ -850,9 +876,21 @@ export class AdminServer {
                 }
 
                 const { urlChanged } = BotConfig.saveBotConfig(body);
+
+                // 口令变更：写入口令文件并立即生效（无需重启）；留空表示保持不变
+                let passwordChanged = false;
+                if (submittedPassword) {
+                    BotConfig.saveOpencodePassword(submittedPassword);
+                    process.env.OPENCODE_PASSWORD = submittedPassword;
+                    PROTOCOL_CACHE.clear();
+                    MODELS_CACHE.clear();
+                    passwordChanged = true;
+                    console.log(`${LogPrefix.ADMIN} 服务口令已更新（来源：管理页）`);
+                }
+
                 const summary = this.#registry.reload();
                 console.log(`${LogPrefix.ADMIN} 配置已更新: ${summary.count} 个 Agent @ ${summary.baseUrl}`);
-                return this.#json(res, 200, { saved: true, urlChanged, summary, warning: warning || undefined });
+                return this.#json(res, 200, { saved: true, urlChanged, passwordChanged, summary, warning: warning || undefined });
             } catch (error) {
                 // 配置校验失败：返回 400，不触发重载
                 return this.#json(res, 400, { error: error.message });
@@ -873,8 +911,9 @@ export class AdminServer {
                 return this.#json(res, 400, { error: '服务地址必须以 http:// 或 https:// 开头' });
             }
             try {
-                const { protocol: version } = await this.#detectProtocol(baseUrl);
-                const data = await this.#getInstanceJson(baseUrl, version === 'v2' ? '/api/project' : '/project');
+                const password = BotConfig.getOpencodePassword();
+                const { protocol: version } = await this.#detectProtocol(baseUrl, password);
+                const data = await this.#getInstanceJson(baseUrl, version === 'v2' ? '/api/project' : '/project', password);
                 const projects = (Array.isArray(data) ? data : [])
                     .map((p) => ({
                         id: p.id,
@@ -896,17 +935,18 @@ export class AdminServer {
                 return this.#json(res, 400, { error: '服务地址必须以 http:// 或 https:// 开头' });
             }
             try {
-                const { protocol: version } = await this.#detectProtocol(baseUrl);
+                const password = BotConfig.getOpencodePassword();
+                const { protocol: version } = await this.#detectProtocol(baseUrl, password);
                 if (version === 'v2') {
                     // v2 用 /api/location 提供当前目录与项目根
-                    const data = await this.#getInstanceJson(baseUrl, '/api/location');
+                    const data = await this.#getInstanceJson(baseUrl, '/api/location', password);
                     return this.#json(res, 200, {
                         directory: data?.directory || '',
                         worktree: data?.project?.canonical || data?.project?.directory || '',
                         home: '',
                     });
                 }
-                const data = await this.#getInstanceJson(baseUrl, '/path');
+                const data = await this.#getInstanceJson(baseUrl, '/path', password);
                 return this.#json(res, 200, {
                     directory: data?.directory || '',
                     worktree: data?.worktree || '',
@@ -1018,29 +1058,34 @@ export class AdminServer {
      * 获取可用 provider 与模型列表（兼容 v1 /config/providers 与 v2 /api/provider + /api/model）
      * 返回紧凑结构：[{id, name, models:[{id, name}]}]
      */
-    async #fetchProviders(baseUrl) {
+    async #fetchProviders(baseUrl, password = '') {
         if (!baseUrl || !/^https?:\/\//.test(baseUrl)) {
             throw new Error('服务地址必须以 http:// 或 https:// 开头');
         }
         const base = baseUrl.replace(/\/+$/, '');
+        // 缓存键带口令指纹，避免切换口令后命中旧结果
+        const cacheKey = `${base}::${passwordKey(password)}`;
 
         // 命中缓存直接返回：配置页反复打开/切换行时无需重复请求实例
-        const cached = MODELS_CACHE.get(base);
+        const cached = MODELS_CACHE.get(cacheKey);
         if (cached && cached.expiresAt > Date.now()) {
             return { providers: cached.providers, protocol: cached.protocol, cached: true };
         }
 
-        const probe = await this.#detectProtocol(base);
+        const probe = await this.#detectProtocol(base, password);
+        if (probe.needsAuth) {
+            throw new Error(probe.reason || '实例要求认证，请检查服务口令');
+        }
         let providers;
 
         if (probe.protocol === 'v2') {
             const [providerData, modelData] = await Promise.all([
-                this.#getInstanceJson(base, '/api/provider'),
-                this.#getInstanceJson(base, '/api/model'),
+                this.#getInstanceJson(base, '/api/provider', password),
+                this.#getInstanceJson(base, '/api/model', password),
             ]);
             providers = buildV2Catalog(providerData, modelData);
         } else {
-            const data = await this.#getInstanceJson(base, '/config/providers').catch((error) => {
+            const data = await this.#getInstanceJson(base, '/config/providers', password).catch((error) => {
                 // v1 路径在 v2 实例上会命中 SPA 兜底并返回 HTML，补上可操作的提示
                 throw new Error(`${error.message}${probe.reason ? `；探测结论：${probe.reason}` : ''}`);
             });
@@ -1059,25 +1104,32 @@ export class AdminServer {
         if (providers.length === 0) {
             throw new Error(`OpenCode 未返回任何可用模型（协议 ${probe.protocol}）`);
         }
-        MODELS_CACHE.set(base, { providers, protocol: probe.protocol, expiresAt: Date.now() + MODELS_CACHE_TTL });
+        MODELS_CACHE.set(cacheKey, { providers, protocol: probe.protocol, expiresAt: Date.now() + MODELS_CACHE_TTL });
         return { providers, protocol: probe.protocol, cached: false };
     }
 
     /**
      * 探测实例协议（带 TTL 缓存，内部复用统一探测逻辑）
      * @param {string} baseUrl
-     * @returns {Promise<{protocol:'v1'|'v2', reason:string}>}
+     * @returns {Promise<{protocol:'v1'|'v2', reason:string, needsAuth:boolean}>}
      */
-    async #detectProtocol(baseUrl) {
+    async #detectProtocol(baseUrl, password = '') {
         const base = baseUrl.replace(/\/+$/, '');
-        const cached = PROTOCOL_CACHE.get(base);
+        // 缓存键包含口令指纹，避免换口令后命中旧结论
+        const cacheKey = `${base}::${passwordKey(password)}`;
+        const cached = PROTOCOL_CACHE.get(cacheKey);
         if (cached && cached.expiresAt > Date.now()) return cached;
 
-        const probe = await probeInstance(base);
-        const entry = { protocol: probe.protocol, reason: probe.reason, expiresAt: Date.now() + PROTOCOL_CACHE_TTL };
-        PROTOCOL_CACHE.set(base, entry);
+        const probe = await probeInstance(base, { password });
+        const entry = {
+            protocol: probe.protocol,
+            reason: probe.reason,
+            needsAuth: probe.needsAuth,
+            expiresAt: Date.now() + PROTOCOL_CACHE_TTL,
+        };
+        PROTOCOL_CACHE.set(cacheKey, entry);
         if (probe.needsAuth) {
-            console.warn(`${LogPrefix.ADMIN} ${base} 需要认证，请确认已配置 OPENCODE_PASSWORD`);
+            console.warn(`${LogPrefix.ADMIN} ${base} 需要认证，请检查管理页「服务口令」或 OPENCODE_PASSWORD`);
         }
         return entry;
     }
@@ -1088,9 +1140,12 @@ export class AdminServer {
      * @param {string} path
      * @returns {Promise<any>}
      */
-    async #getInstanceJson(baseUrl, path) {
+    async #getInstanceJson(baseUrl, path, password = '') {
         const url = `${baseUrl.replace(/\/+$/, '')}${path}`;
-        const resp = await fetch(url, { headers: authHeaders(), signal: AbortSignal.timeout(8000) });
+        const resp = await fetch(url, { headers: authHeaders(password), signal: AbortSignal.timeout(8000) });
+        if (resp.status === 401 || resp.status === 403) {
+            throw new Error(`OpenCode 鉴权失败（${resp.status}，${url}），请检查服务口令是否正确`);
+        }
         if (!resp.ok) {
             throw new Error(`OpenCode 返回 ${resp.status}（${url}）`);
         }

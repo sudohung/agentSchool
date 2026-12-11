@@ -21,7 +21,7 @@ COPY scripts ./scripts
 COPY config ./config
 
 ENV NODE_ENV=production
-EXPOSE 8081 8083 8790
+EXPOSE 8081 8083
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8081/api/config > /dev/null 2>&1 || exit 1

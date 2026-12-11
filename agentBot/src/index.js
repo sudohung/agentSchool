@@ -38,6 +38,15 @@ if (!BotConfig.isValid()) {
     process.exit(1);
 }
 
+// ==================== 步骤1.2：载入服务口令 ====================
+// 来源优先级：管理页保存的 config/opencode-secret.json > 环境变量 OPENCODE_PASSWORD
+const passwordSource = BotConfig.applyStoredPassword();
+if (passwordSource === 'file') {
+    console.log('[agentBot] 已从 config/opencode-secret.json 载入 OpenCode 服务口令');
+} else if (passwordSource === 'none') {
+    console.warn('[agentBot] 未配置 OpenCode 服务口令（v2 实例会鉴权失败），可在管理页「服务口令」处填写');
+}
+
 // ==================== 步骤1.5：OpenCode 实例自检 ====================
 // 启动即探测一次协议，避免"配错地址/漏配口令"一直跑到第一次对话才暴露
 (async () => {

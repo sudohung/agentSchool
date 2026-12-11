@@ -3,8 +3,8 @@
  * agentBot <-> X peer 联调 smoke test。
  *
  * 不依赖飞书、不依赖真实 opencode：
- *   1. 启动 agentBot 内嵌 X Core（inbound peer）；
- *   2. 启动一个 X-A 节点（outbound peer）；
+ *   1. 启动一个 X-A 节点（inbound，只负责 accept）；
+ *   2. 启动 agentBot 内嵌 X Core（outbound，主动拨 X-A）；
  *   3. 等待握手 + capability 同步；
  *   4. 检查 X-A 能看到 agentBot 的 role；
  *   5. 清理。
@@ -53,9 +53,9 @@ writeJson(join(botDir, 'peers.json'), {
   peers: [
     {
       id: 'x-smoke',
-      url: 'ws://127.0.0.1:1/peer',
+      url: `ws://127.0.0.1:${port + 2}/peer`,
       publicKey: xIdentity.publicKey,
-      direction: 'inbound',
+      direction: 'outbound',
       enabled: true,
       policy: { canServe: true, canCall: false, allowedAgentIds: ['troubleshooter'] },
     },
@@ -78,9 +78,9 @@ writeJson(join(xDir, 'peers.json'), {
   peers: [
     {
       id: 'agentbot-smoke',
-      url: `ws://127.0.0.1:${port}/peer`,
+      url: 'ws://127.0.0.1:1/peer',
       publicKey: botIdentity.publicKey,
-      direction: 'outbound',
+      direction: 'inbound',
       enabled: true,
       policy: { canCall: true, canServe: false, allowedAgentIds: ['troubleshooter'] },
     },
@@ -107,17 +107,21 @@ const roleRegistry = {
 let bot;
 let xNode;
 let xDb;
+let xServer;
 try {
-  console.log('>>> start agentBot peer');
-  bot = await startXPeer({ roleRegistry, configDir: botDir });
-  if (!bot) throw new Error('startXPeer returned undefined (X_PEER_ENABLED=1?)');
-
+  console.log('>>> start X-A peer server (inbound)');
   const xConfig = lib.loadConfig({ configDir: xDir });
   mkdirSync(xConfig.dataDir, { recursive: true });
   xDb = lib.openDatabase(join(xConfig.dataDir, 'x.db'));
   const store = new lib.Store(xDb);
   xNode = lib.createXNode(xConfig, { store, kind: 'x' });
   xNode.start();
+  xServer = lib.startPeerServer({ host: '127.0.0.1', port: port + 2, peers: xNode.peers });
+  await xServer.ready;
+
+  console.log('>>> start agentBot peer client (outbound)');
+  bot = await startXPeer({ roleRegistry, configDir: botDir });
+  if (!bot) throw new Error('startXPeer returned undefined (X_PEER_ENABLED=1?)');
 
   await waitFor(() => xNode.peers.isReady('agentbot-smoke'), 8000, 'peer ready');
   const findCapability = () => xNode.registry
@@ -130,6 +134,7 @@ try {
   console.log('✅ smoke test passed');
 } finally {
   await bot?.stop().catch(() => undefined);
+  xServer?.close();
   await xNode?.stop().catch(() => undefined);
   if (xDb) lib.closeDatabase(xDb);
   rmSync(dir, { recursive: true, force: true });

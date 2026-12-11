@@ -24,7 +24,7 @@ X_PEER_ENABLED=1 docker compose up -d
 echo ">>> 部署完成"
 echo "    配置管理页: http://<host>:8081"
 echo "    MCP:        http://<host>:8083/mcp"
-echo "    X peer:     ws://<host>:8790/peer"
+echo "    X peer:     outbound client（不监听端口）"
 echo "    查看日志:   docker logs -f agent-bot"
 echo
 echo "提示：还需在 agentBot 的 config/x/peers.json 登记对端 X 公钥，"

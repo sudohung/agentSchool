@@ -39,3 +39,10 @@ agents/agent-team-system/test_storage/
 
 # opencode docker local password
 /opencodeSpace-java/.opencode-password
+
+# admin-saved OpenCode service password (plaintext, do not commit)
+agentBot/config/opencode-secret.json
+
+# 本地备份（含明文口令，禁止提交）
+agentBot/.env.bak*
+backup-agentbot-*/
